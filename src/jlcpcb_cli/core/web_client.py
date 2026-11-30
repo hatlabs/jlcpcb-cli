@@ -65,6 +65,11 @@ class _Cookie:
         return _domain_matches(host, self.domain)
 
 
+def is_jlcpcb_cookie(saved: dict) -> bool:
+    """True if a browser cookie record belongs to jlcpcb.com or a subdomain."""
+    return _domain_matches(_Cookie.from_saved(saved).domain, JLCPCB_HOST)
+
+
 class WebClient:
     """Makes authenticated API calls to jlcpcb.com via direct HTTP."""
 

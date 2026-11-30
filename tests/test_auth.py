@@ -237,6 +237,61 @@ def test_login_clears_stale_auth_cookie_before_detecting_login(
     assert context.closed
 
 
+_SESSION_EXPIRY = -1
+_PERSISTENT_EXPIRY = 1_900_000_000
+
+
+def _browser_cookie(name, domain, expires=_SESSION_EXPIRY):
+    return {"name": name, "value": "x", "domain": domain, "expires": expires}
+
+
+_JLCPCB_COOKIES = [
+    _browser_cookie("JLCPCB_SESSION_ID", ".jlcpcb.com"),
+    _browser_cookie("XSRF-TOKEN", "jlcpcb.com"),
+    _browser_cookie("lang", "passport.jlcpcb.com", _PERSISTENT_EXPIRY),
+]
+_OTHER_COOKIES = [
+    _browser_cookie("SID", ".google.com"),
+    _browser_cookie("li_gc", ".linkedin.com", _PERSISTENT_EXPIRY),
+    _browser_cookie("lookalike", "evil-jlcpcb.com"),
+    _browser_cookie("lookalike", ".jlcpcb.com.example.org"),
+]
+
+
+def _expiries(cookies):
+    return {(c["name"], c["domain"]): c["expires"] for c in cookies}
+
+
+def test_login_saves_only_jlcpcb_cookies(monkeypatch, isolated_cookie_dir, capsys):
+    jar = _FakeJar(_JLCPCB_COOKIES + _OTHER_COOKIES)
+    context = _FakeLoginContext(jar, _FakeLoginPage())
+    monkeypatch.setattr(
+        "playwright.sync_api.sync_playwright",
+        lambda: _FakeSyncPlaywright(context),
+    )
+    auth_cookie = _browser_cookie(auth.AUTH_COOKIE, ".jlcpcb.com")
+    monkeypatch.setattr(
+        auth,
+        "_wait_for_login",
+        lambda ctx, page: ctx.add_cookies(ctx.cookies() + [auth_cookie]),
+    )
+
+    auth.login()
+
+    far = auth.FAR_FUTURE_EXPIRY
+    assert _expiries(json.loads(isolated_cookie_dir.read_text())) == {
+        ("JLCPCB_SESSION_ID", ".jlcpcb.com"): far,
+        ("XSRF-TOKEN", "jlcpcb.com"): far,
+        ("lang", "passport.jlcpcb.com"): _PERSISTENT_EXPIRY,
+        (auth.AUTH_COOKIE, ".jlcpcb.com"): far,
+    }
+    in_browser = _expiries(jar.cookies())
+    assert in_browser[("SID", ".google.com")] == _SESSION_EXPIRY
+    assert in_browser[("lookalike", "evil-jlcpcb.com")] == _SESSION_EXPIRY
+    assert in_browser[("JLCPCB_SESSION_ID", ".jlcpcb.com")] == far
+    assert "4 cookies saved" in capsys.readouterr().out
+
+
 # ---------------------------------------------------------------------------
 # save_browser_cookies / load_browser_cookies round-trip
 # ---------------------------------------------------------------------------
