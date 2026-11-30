@@ -7,15 +7,19 @@ No official API keys needed — this tool uses browser-based login for authentic
 ## Installation
 
 ```bash
-pip install git+https://github.com/hatlabs/jlcpcb-cli.git
+uv tool install --with-executables-from playwright "jlcpcb-cli[login] @ git+https://github.com/hatlabs/jlcpcb-cli.git"
+playwright install chromium
 ```
+
+Add `pdf` to the extras (`jlcpcb-cli[login,pdf]`) for `billing --download`.
 
 Or for development:
 
 ```bash
 git clone https://github.com/hatlabs/jlcpcb-cli.git
 cd jlcpcb-cli
-pip install -e ".[dev]"
+uv sync --extra dev
+uv run playwright install chromium
 ```
 
 ## Authentication
@@ -30,7 +34,7 @@ Only JLCPCB's cookies (jlcpcb.com and its subdomains) are saved, to `~/.jlcpcb-c
 
 Before the fix for [issue 15](https://github.com/hatlabs/jlcpcb-cli/issues/15), `jlcpcb-cli` saved every cookie of the login browser profile (`~/.jlcpcb-cli/chrome-profile`) and sent all of them to jlcpcb.com with every command. With such a saved file, the first command removes other sites' cookies from it. Any site you were signed in to inside that profile, such as Google or Apple through JLCPCB's sign-in buttons, had its session cookies sent: sign out of that site in the profile, or remove that browser from the account's device list, to revoke those sessions.
 
-Playwright is only needed for `login`: `pip install jlcpcb-cli[login]`
+Playwright is only needed for `login`; the `login` extra installs it.
 
 ## Usage
 
@@ -112,7 +116,7 @@ jlcpcb-cli billing invoice POB0202603031859897
 - `billing list` — Paginated payment history with Pay/Supplement/Refund transactions per batch
 - `billing get` — Full receipt/credit note detail for each transaction in a batch
 - `billing invoice` — Commercial invoice data (dispatches to correct endpoint by batch prefix)
-- `--download DIR` — Save PDF + JSON files to the given directory (requires `pip install jlcpcb-cli[pdf]`)
+- `--download DIR` — Save PDF + JSON files to the given directory (requires the `pdf` extra)
 
 ## Order Structure
 
@@ -127,6 +131,6 @@ JLCPCB groups orders into **batches** (prefixed `W`). A batch may contain multip
 ## Requirements
 
 - Python 3.10+
-- Playwright (only for `jlcpcb-cli login`): `pip install jlcpcb-cli[login]`
-- WeasyPrint (only for `--download` PDF generation): `pip install jlcpcb-cli[pdf]`
+- Playwright (only for `jlcpcb-cli login`): the `login` extra
+- WeasyPrint (only for `--download` PDF generation): the `pdf` extra
   - Requires system libraries: `brew install pango` (macOS) or `apt install libpango-1.0-0` (Debian/Ubuntu)
