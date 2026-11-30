@@ -6,12 +6,14 @@ import cost.
 """
 
 import json
+import os
 import time
 from pathlib import Path
 
 COOKIE_DIR = Path.home() / ".jlcpcb-cli"
 CHROME_PROFILE_DIR = COOKIE_DIR / "chrome-profile"
 COOKIES_FILE = COOKIE_DIR / "browser-cookies.json"
+COOKIES_FILE_MODE = 0o600
 STORAGE_STATE_FILE = COOKIE_DIR / "storage-state.json"
 
 ORDERS_URL = "https://jlcpcb.com/user-center/orders"
@@ -29,9 +31,15 @@ def _ensure_dirs() -> None:
 
 
 def save_browser_cookies(cookies: list[dict]) -> None:
-    """Save browser cookies to a JSON file."""
+    """Save browser cookies to a JSON file readable by the owner only."""
     _ensure_dirs()
-    COOKIES_FILE.write_text(json.dumps(cookies))
+    fd = os.open(
+        COOKIES_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, COOKIES_FILE_MODE
+    )
+    with os.fdopen(fd, "w") as f:
+        # The creation mode does not apply to a file that already exists.
+        os.fchmod(f.fileno(), COOKIES_FILE_MODE)
+        f.write(json.dumps(cookies))
 
 
 def load_browser_cookies() -> list[dict]:

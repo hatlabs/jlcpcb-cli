@@ -259,6 +259,17 @@ def test_save_then_load_round_trip(isolated_cookie_dir):
     assert load_browser_cookies() == payload
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_save_writes_file_readable_by_owner_only(isolated_cookie_dir, existing):
+    if existing:
+        isolated_cookie_dir.write_text("[]")
+        isolated_cookie_dir.chmod(0o644)
+
+    save_browser_cookies([{"name": "a", "value": "b", "domain": "jlcpcb.com"}])
+
+    assert isolated_cookie_dir.stat().st_mode & 0o777 == 0o600
+
+
 def test_load_returns_empty_when_file_missing(isolated_cookie_dir):
     assert not isolated_cookie_dir.exists()
     assert load_browser_cookies() == []
