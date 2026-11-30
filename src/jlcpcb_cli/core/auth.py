@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from jlcpcb_cli.core.web_client import is_jlcpcb_cookie
+from jlcpcb_cli.core.cookies import is_jlcpcb_cookie
 
 COOKIE_DIR = Path.home() / ".jlcpcb-cli"
 CHROME_PROFILE_DIR = COOKIE_DIR / "chrome-profile"

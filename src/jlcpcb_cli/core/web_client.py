@@ -10,7 +10,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from dataclasses import dataclass
+
+from jlcpcb_cli.core.cookies import JLCPCB_HOST, Cookie
 
 
 class JlcpcbAPIError(Exception):
@@ -20,7 +21,6 @@ class JlcpcbAPIError(Exception):
 class _StaleSecretKeyError(JlcpcbAPIError):
     """Raised when the secret key appears stale and should be refreshed."""
 
-JLCPCB_HOST = "jlcpcb.com"
 BASE_URL = f"https://{JLCPCB_HOST}"
 _XSRF_COOKIE = "XSRF-TOKEN"
 _USER_AGENT = (
@@ -32,52 +32,14 @@ _USER_AGENT = (
 _web_client_instance = None
 
 
-def _domain_matches(host: str, domain: str) -> bool:
-    """True if ``host`` is ``domain`` or a subdomain of it."""
-    return host == domain or host.endswith(f".{domain}")
-
-
-@dataclass(frozen=True)
-class _Cookie:
-    name: str
-    value: str
-    domain: str
-    host_only: bool
-
-    @classmethod
-    def from_saved(cls, saved: dict) -> "_Cookie":
-        """Build from a browser cookie record.
-
-        Browsers mark a cookie that also covers subdomains with a leading dot
-        on its domain. A record without a domain belongs to no host.
-        """
-        domain = saved.get("domain", "")
-        return cls(
-            name=saved["name"],
-            value=saved["value"],
-            domain=domain.removeprefix("."),
-            host_only=not domain.startswith("."),
-        )
-
-    def is_sent_to(self, host: str) -> bool:
-        if self.host_only:
-            return host == self.domain
-        return _domain_matches(host, self.domain)
-
-
-def is_jlcpcb_cookie(saved: dict) -> bool:
-    """True if a browser cookie record belongs to jlcpcb.com or a subdomain."""
-    return _domain_matches(_Cookie.from_saved(saved).domain, JLCPCB_HOST)
-
-
 class WebClient:
     """Makes authenticated API calls to jlcpcb.com via direct HTTP."""
 
     def __init__(self, cookies: list[dict]):
-        self._cookies = [_Cookie.from_saved(c) for c in cookies]
+        self._cookies = [Cookie.from_saved(c) for c in cookies]
         self._secret_key: str | None = None
 
-    def _cookies_for(self, url: str) -> list[_Cookie]:
+    def _cookies_for(self, url: str) -> list[Cookie]:
         host = urllib.parse.urlsplit(url).hostname or ""
         return [c for c in self._cookies if c.is_sent_to(host)]
 
