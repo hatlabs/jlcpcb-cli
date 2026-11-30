@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 import pytest
 
-from jlcpcb_cli.core.web_client import JlcpcbAPIError, WebClient
+from jlcpcb_cli.core import auth, web_client
+from jlcpcb_cli.core.web_client import JlcpcbAPIError, WebClient, get_web_client
 
 
 @pytest.fixture(autouse=True)
@@ -226,6 +227,23 @@ class TestCookieSelection:
         assert _sent_cookies(client, "https://cart.jlcpcb.com/api/x") == [
             ("XSRF-TOKEN", "cart")
         ]
+
+    def test_client_from_saved_file_never_sends_other_sites_cookies(
+        self, tmp_path, monkeypatch
+    ):
+        cookies_file = tmp_path / "browser-cookies.json"
+        cookies_file.write_text(json.dumps([_SESSION, _XSRF, _GOOGLE]))
+        monkeypatch.setattr(auth, "COOKIE_DIR", tmp_path)
+        monkeypatch.setattr(auth, "COOKIES_FILE", cookies_file)
+        monkeypatch.setattr(web_client, "_web_client_instance", None)
+        responses = [{"data": {"keyId": "secret"}}, {"success": True}]
+
+        with _capture_requests(responses) as urlopen:
+            get_web_client().api_get("/orders")
+
+        for call in urlopen.call_args_list:
+            assert ("SID", "google") not in _cookie_pairs(call.args[0])
+        assert _GOOGLE not in json.loads(cookies_file.read_text())
 
     def test_no_cookie_header_when_no_cookie_matches(self):
         client = WebClient([_SESSION, _XSRF])

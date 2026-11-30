@@ -7,6 +7,7 @@ import cost.
 
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -47,13 +48,29 @@ def save_browser_cookies(cookies: list[dict]) -> None:
 
 
 def load_browser_cookies() -> list[dict]:
-    """Load saved browser cookies."""
+    """Load saved JLCPCB cookies.
+
+    Earlier versions saved every cookie of the login profile. A file holding
+    other sites' cookies is rewritten without them, so their sessions leave
+    the disk without the user having to log in again.
+    """
     if not COOKIES_FILE.exists():
         return []
     try:
-        return json.loads(COOKIES_FILE.read_text())
+        cookies = json.loads(COOKIES_FILE.read_text())
     except (json.JSONDecodeError, OSError):
         return []
+    jlcpcb_cookies = [c for c in cookies if is_jlcpcb_cookie(c)]
+    if len(jlcpcb_cookies) != len(cookies):
+        try:
+            save_browser_cookies(jlcpcb_cookies)
+        except OSError as e:
+            print(
+                f"Warning: could not rewrite {COOKIES_FILE} without other sites' "
+                f"cookies ({e.strerror}); they are not sent anywhere.",
+                file=sys.stderr,
+            )
+    return jlcpcb_cookies
 
 
 def _has_auth_cookie(cookies: list[dict]) -> bool:
