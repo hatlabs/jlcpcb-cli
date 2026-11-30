@@ -26,7 +26,9 @@ Login via Google/Apple/password in a real Chrome window:
 jlcpcb-cli login
 ```
 
-Session cookies are persisted to `~/.jlcpcb-cli/browser-cookies.json`. Re-run `login` when the session expires.
+Only JLCPCB's cookies (jlcpcb.com and its subdomains) are saved, to `~/.jlcpcb-cli/browser-cookies.json`, readable by you only. Each cookie is sent only to the hosts its domain covers. Re-run `login` when the session expires.
+
+Before the fix for [issue 15](https://github.com/hatlabs/jlcpcb-cli/issues/15), `jlcpcb-cli` saved every cookie of the login browser profile (`~/.jlcpcb-cli/chrome-profile`) and sent all of them to jlcpcb.com with every command. With such a saved file, the first command removes other sites' cookies from it. Any site you were signed in to inside that profile, such as Google or Apple through JLCPCB's sign-in buttons, had its session cookies sent: sign out of that site in the profile, or remove that browser from the account's device list, to revoke those sessions.
 
 Playwright is only needed for `login`: `pip install jlcpcb-cli[login]`
 
