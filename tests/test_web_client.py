@@ -1,5 +1,6 @@
-"""Tests for WebClient auth error handling."""
+"""Tests for WebClient auth error handling and cookie selection."""
 
+import json
 from unittest.mock import patch
 
 import pytest
@@ -7,11 +8,21 @@ import pytest
 from jlcpcb_cli.core.web_client import JlcpcbAPIError, WebClient
 
 
+@pytest.fixture(autouse=True)
+def _no_network():
+    """Fail any test that would reach a real server; tests patch over this."""
+    with patch(
+        "jlcpcb_cli.core.web_client.urllib.request.urlopen",
+        side_effect=AssertionError("test attempted a real HTTP request"),
+    ):
+        yield
+
+
 def _make_client() -> WebClient:
     """Create a WebClient with fake cookies."""
     cookies = [
-        {"name": "XSRF-TOKEN", "value": "fake-xsrf"},
-        {"name": "JLCPCB_SESSION_ID", "value": "fake-session"},
+        {"name": "XSRF-TOKEN", "value": "fake-xsrf", "domain": "jlcpcb.com"},
+        {"name": "JLCPCB_SESSION_ID", "value": "fake-session", "domain": "jlcpcb.com"},
     ]
     return WebClient(cookies)
 
@@ -101,3 +112,172 @@ class TestApiGetErrorHandling:
         with _mock_http([secret_resp, fail_resp, new_secret_resp, fail_resp2]):
             with pytest.raises(JlcpcbAPIError, match="API error.*code=500"):
                 client.api_get("/test")
+
+
+# ---------------------------------------------------------------------------
+# Cookie selection: each cookie goes only to hosts its domain matches
+# ---------------------------------------------------------------------------
+
+
+def _saved(name: str, value: str, domain: str | None = None) -> dict:
+    cookie = {"name": name, "value": value}
+    if domain is not None:
+        cookie["domain"] = domain
+    return cookie
+
+
+class _FakeResponse:
+    def __init__(self, body: dict):
+        self._body = json.dumps(body).encode()
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _capture_requests(responses: list[dict]):
+    """Patch urlopen so the real request objects are built and recorded."""
+    return patch(
+        "jlcpcb_cli.core.web_client.urllib.request.urlopen",
+        side_effect=[_FakeResponse(r) for r in responses],
+    )
+
+
+def _cookie_pairs(request) -> list[tuple[str, str]]:
+    header = request.get_header("Cookie")
+    if header is None:
+        return []
+    return [tuple(pair.split("=", 1)) for pair in header.split("; ")]
+
+
+def _sent_cookies(client: WebClient, url: str) -> list[tuple[str, str]]:
+    with _capture_requests([{}]) as urlopen:
+        client._http_request(url)
+    return _cookie_pairs(urlopen.call_args.args[0])
+
+
+_SESSION = _saved("JLCPCB_SESSION_ID", "session", ".jlcpcb.com")
+_XSRF = _saved("XSRF-TOKEN", "xsrf", "jlcpcb.com")
+_GOOGLE = _saved("SID", "google", ".google.com")
+
+
+class TestCookieSelection:
+    def test_api_requests_to_jlcpcb_carry_only_jlcpcb_cookies(self):
+        client = WebClient([_SESSION, _XSRF, _GOOGLE])
+        responses = [{"data": {"keyId": "secret"}}, {"success": True}]
+
+        with _capture_requests(responses) as urlopen:
+            client.api_get("/orders")
+
+        requests = [c.args[0] for c in urlopen.call_args_list]
+        assert len(requests) == len(responses)
+        for request in requests:
+            assert _cookie_pairs(request) == [
+                ("JLCPCB_SESSION_ID", "session"),
+                ("XSRF-TOKEN", "xsrf"),
+            ]
+
+    def test_subdomain_gets_domain_cookie_but_not_host_only_cookie(self):
+        client = WebClient([_SESSION, _XSRF, _GOOGLE])
+
+        assert _sent_cookies(client, "https://cart.jlcpcb.com/api/x") == [
+            ("JLCPCB_SESSION_ID", "session")
+        ]
+
+    @pytest.mark.parametrize(
+        "domain",
+        [
+            "evil-jlcpcb.com",
+            ".evil-jlcpcb.com",
+            "jlcpcb.com.example.org",
+            ".jlcpcb.com.example.org",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "url", ["https://jlcpcb.com/api/x", "https://cart.jlcpcb.com/api/x"]
+    )
+    def test_lookalike_domains_never_reach_jlcpcb(self, domain, url):
+        client = WebClient([_SESSION, _saved("lookalike", "v", domain)])
+
+        assert ("lookalike", "v") not in _sent_cookies(client, url)
+
+    def test_cookie_without_domain_is_sent_nowhere(self):
+        client = WebClient([_saved("nodomain", "v")])
+
+        assert _sent_cookies(client, "https://jlcpcb.com/api/x") == []
+        assert _sent_cookies(client, "https://cart.jlcpcb.com/api/x") == []
+
+    def test_same_name_on_different_hosts_go_to_their_own_host(self):
+        client = WebClient(
+            [
+                _saved("XSRF-TOKEN", "main", "jlcpcb.com"),
+                _saved("XSRF-TOKEN", "cart", "cart.jlcpcb.com"),
+            ]
+        )
+
+        assert _sent_cookies(client, "https://jlcpcb.com/api/x") == [
+            ("XSRF-TOKEN", "main")
+        ]
+        assert _sent_cookies(client, "https://cart.jlcpcb.com/api/x") == [
+            ("XSRF-TOKEN", "cart")
+        ]
+
+    def test_no_cookie_header_when_no_cookie_matches(self):
+        client = WebClient([_SESSION, _XSRF])
+
+        with _capture_requests([{}]) as urlopen:
+            client._http_request("https://example.org/")
+
+        assert urlopen.call_args.args[0].get_header("Cookie") is None
+
+
+class TestXsrfToken:
+    @staticmethod
+    def _xsrf_header_sent(client: WebClient) -> str:
+        responses = [{"data": {"keyId": "secret"}}, {"success": True}]
+        with _capture_requests(responses) as urlopen:
+            client.api_get("/orders")
+        return urlopen.call_args.args[0].get_header("X-xsrf-token")
+
+    def test_uses_jlcpcb_token_not_another_hosts(self):
+        client = WebClient(
+            [
+                _saved("XSRF-TOKEN", "main", "jlcpcb.com"),
+                _saved("XSRF-TOKEN", "cart", "cart.jlcpcb.com"),
+            ]
+        )
+
+        assert self._xsrf_header_sent(client) == "main"
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_header_matches_first_token_cookie_sent(self, reverse):
+        cookies = [
+            _saved("XSRF-TOKEN", "parent", ".jlcpcb.com"),
+            _saved("XSRF-TOKEN", "host", "jlcpcb.com"),
+        ]
+        client = WebClient(cookies[::-1] if reverse else cookies)
+        responses = [{"data": {"keyId": "secret"}}, {"success": True}]
+
+        with _capture_requests(responses) as urlopen:
+            client.api_get("/orders")
+
+        request = urlopen.call_args.args[0]
+        first_token = next(v for n, v in _cookie_pairs(request) if n == "XSRF-TOKEN")
+        assert request.get_header("X-xsrf-token") == first_token
+
+    def test_raises_when_token_is_empty(self):
+        client = WebClient([_saved("XSRF-TOKEN", "", "jlcpcb.com")])
+
+        with pytest.raises(JlcpcbAPIError, match="No XSRF-TOKEN cookie"):
+            client.api_get("/orders")
+
+    def test_raises_when_only_another_host_has_a_token(self):
+        client = WebClient([_saved("XSRF-TOKEN", "cart", "cart.jlcpcb.com")])
+
+        with pytest.raises(JlcpcbAPIError, match="No XSRF-TOKEN cookie"):
+            client.api_get("/orders")
