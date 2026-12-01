@@ -1,0 +1,25 @@
+{
+ "fileAccessId": null,
+ "checkDesignatorFlag": true,
+ "checkSpellBordFlag": true,
+ "smtGoodsParam": {
+  "autoConfirmDfmFlag": true,
+  "bomFileNo": null,
+  "bomParsingTaskId": null,
+  "confirmFile": false,
+  "coordinateFileNo": null,
+  "fiducials": "yes",
+  "locaitonHole": "yes",
+  "pasteNumber": 5,
+  "patchLocation": "TB",
+  "patchType": "all",
+  "pcbAType": 0,
+  "pcbAchieveTime": 72,
+  "fixtureBackOrderFlag": false,
+  "steelBackOrderFlag": false,
+  "spellBoardType": 1,
+  "increaseWidth": 0,
+  "increaseLength": 0,
+  "smtPersonalConfigs": []
+ }
+}

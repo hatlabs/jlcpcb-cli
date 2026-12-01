@@ -26,3 +26,6 @@ version = {attr = "jlcpcb_cli.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+jlcpcb_cli = ["templates/*.json"]
