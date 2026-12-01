@@ -4,6 +4,7 @@ import email
 import email.message
 import email.policy
 import json
+import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -183,13 +184,16 @@ class _FakeResponse:
         return False
 
 
-def _capture_requests(responses: list[dict | _FakeResponse]):
-    """Fake the HTTPS transport, so urllib builds, sends and records requests."""
+def _capture_requests(responses: list[dict | _FakeResponse | Exception]):
+    """Fake the HTTPS transport, so urllib builds, sends and records requests.
+
+    An exception in ``responses`` is raised where its response would be.
+    """
     return patch.object(
         urllib.request.HTTPSHandler,
         "https_open",
         side_effect=[
-            r if isinstance(r, _FakeResponse) else _FakeResponse(r)
+            r if isinstance(r, (_FakeResponse, Exception)) else _FakeResponse(r)
             for r in responses
         ],
     )
@@ -893,3 +897,15 @@ class TestPollUntil:
 
         assert result["data"]["stencilLayer"] == "4"
         assert _hosts(transport) == [JLCPCB_HOST] + [CART_HOST] * 3
+
+
+class TestConnectionErrors:
+    def test_failure_to_send_raises_connection_error(self):
+        client = WebClient([_SESSION, _XSRF])
+        failure = urllib.error.URLError(OSError("Network is unreachable"))
+
+        with _capture_requests([_fixture("secret_update"), failure]):
+            with pytest.raises(
+                JlcpcbAPIError, match="Connection error: Network is unreachable"
+            ):
+                client.api_get("/orders")
