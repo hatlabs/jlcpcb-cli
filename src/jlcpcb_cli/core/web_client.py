@@ -1,8 +1,8 @@
 """HTTP client for JLCPCB web API endpoints.
 
 Uses cookies saved during interactive browser login to authenticate
-direct HTTP requests to jlcpcb.com. Each cookie is sent only to the hosts
-its domain matches (RFC 6265, section 5.1.3).
+direct HTTP requests to jlcpcb.com and cart.jlcpcb.com. Each cookie is sent
+only to the hosts its domain matches (RFC 6265, section 5.1.3).
 """
 
 import json
@@ -22,6 +22,8 @@ class _StaleSecretKeyError(JlcpcbAPIError):
     """Raised when the secret key appears stale and should be refreshed."""
 
 BASE_URL = f"https://{JLCPCB_HOST}"
+CART_HOST = f"cart.{JLCPCB_HOST}"
+_JSON = "application/json"
 _XSRF_COOKIE = "XSRF-TOKEN"
 _USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -33,7 +35,7 @@ _web_client_instance = None
 
 
 class WebClient:
-    """Makes authenticated API calls to jlcpcb.com via direct HTTP."""
+    """Makes authenticated API calls to JLCPCB hosts via direct HTTP."""
 
     def __init__(self, cookies: list[dict]):
         self._cookies = [Cookie.from_saved(c) for c in cookies]
@@ -47,8 +49,9 @@ class WebClient:
         return "; ".join(f"{c.name}={c.value}" for c in self._cookies_for(url))
 
     def _xsrf_token(self) -> str:
-        # The header must carry the token of the first XSRF-TOKEN cookie the
-        # request sends, which is the one the server compares it with.
+        # The token always comes from the cookies sent to jlcpcb.com, where the
+        # server compares the header with the first XSRF-TOKEN cookie. The
+        # cart host does not check it.
         token = next(
             (c for c in self._cookies_for(BASE_URL) if c.name == _XSRF_COOKIE),
             None,
@@ -79,6 +82,7 @@ class WebClient:
         url: str,
         *,
         data: bytes | None = None,
+        content_type: str = _JSON,
         headers: dict[str, str] | None = None,
     ) -> dict:
         hdrs: dict[str, str] = {}
@@ -87,7 +91,7 @@ class WebClient:
             hdrs["Cookie"] = cookie_header
         hdrs["User-Agent"] = _USER_AGENT
         if data is not None:
-            hdrs["Content-Type"] = "application/json"
+            hdrs["Content-Type"] = content_type
         if headers:
             hdrs.update(headers)
 
@@ -136,44 +140,52 @@ class WebClient:
                 f"API error (code={code}): {msg}"
             )
 
-    def api_post(self, path: str, data: dict) -> dict:
-        """Make an authenticated POST to a JLCPCB web API endpoint."""
+    def api_post(self, path: str, data: dict, *, host: str = JLCPCB_HOST) -> dict:
+        """Make an authenticated JSON POST to a JLCPCB web API endpoint."""
+        return self._api_request(
+            _api_url(host, path), json.dumps(data).encode(), _JSON
+        )
+
+    def api_get(
+        self,
+        path: str,
+        params: dict[str, str] | None = None,
+        *,
+        host: str = JLCPCB_HOST,
+    ) -> dict:
+        """Make an authenticated GET to a JLCPCB web API endpoint."""
+        return self._api_request(_api_url(host, path, params))
+
+    def _api_request(
+        self, url: str, data: bytes | None = None, content_type: str = _JSON
+    ) -> dict:
         self._ensure_secret_key()
         try:
-            result = self._do_api_post(path, data)
+            result = self._send_with_key(url, data, content_type)
         except _StaleSecretKeyError:
             self._refresh_secret_key()
-            result = self._do_api_post(path, data)
+            result = self._send_with_key(url, data, content_type)
         self._check_success(result)
         return result
 
-    def _do_api_post(self, path: str, data: dict) -> dict:
+    def _send_with_key(
+        self, url: str, data: bytes | None, content_type: str
+    ) -> dict:
         result = self._http_request(
-            f"{BASE_URL}/api{path}",
-            data=json.dumps(data).encode(),
+            url,
+            data=data,
+            content_type=content_type,
             headers=self._auth_headers(),
         )
         self._check_stale_key(result)
         return result
 
-    def api_get(self, path: str, params: dict[str, str] | None = None) -> dict:
-        """Make an authenticated GET to a JLCPCB web API endpoint."""
-        self._ensure_secret_key()
-        try:
-            result = self._do_api_get(path, params)
-        except _StaleSecretKeyError:
-            self._refresh_secret_key()
-            result = self._do_api_get(path, params)
-        self._check_success(result)
-        return result
 
-    def _do_api_get(self, path: str, params: dict[str, str] | None = None) -> dict:
-        url = f"{BASE_URL}/api{path}"
-        if params:
-            url += "?" + urllib.parse.urlencode(params)
-        result = self._http_request(url, headers=self._auth_headers())
-        self._check_stale_key(result)
-        return result
+def _api_url(host: str, path: str, params: dict[str, str] | None = None) -> str:
+    url = f"https://{host}/api{path}"
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    return url
 
 
 def get_web_client() -> WebClient:

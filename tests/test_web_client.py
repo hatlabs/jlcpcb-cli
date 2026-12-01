@@ -3,12 +3,25 @@
 import email.message
 import json
 import urllib.request
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from jlcpcb_cli.core import auth, web_client
-from jlcpcb_cli.core.web_client import JlcpcbAPIError, WebClient, get_web_client
+from jlcpcb_cli.core.web_client import (
+    CART_HOST,
+    JlcpcbAPIError,
+    WebClient,
+    get_web_client,
+)
+
+_CART_FIXTURES = Path(__file__).parent / "fixtures" / "cart"
+_CORE = "/overseas-core-platform"
+
+
+def _fixture(name: str) -> dict:
+    return json.loads((_CART_FIXTURES / f"{name}.json").read_text())
 
 
 @pytest.fixture(autouse=True)
@@ -385,3 +398,31 @@ class TestJlcpcbRequestShape:
             "X-xsrf-token": "xsrf",
             "Secretkey": "secret",
         }
+
+
+class TestCartHost:
+    def test_calls_go_to_cart_with_domain_cookies_and_the_one_key(self):
+        client = WebClient([_SESSION, _XSRF, _GOOGLE])
+        responses = [_fixture("secret_update"), {"success": True}, {"success": True}]
+
+        with _capture_requests(responses) as transport:
+            client.api_post(f"{_CORE}/temp/add", {"a": 1}, host=CART_HOST)
+            client.api_get(
+                f"{_CORE}/customer/customerInfo", {"_t": "1"}, host=CART_HOST
+            )
+
+        key_exchange, post, get = [c.args[0] for c in transport.call_args_list]
+        assert key_exchange.full_url == (
+            "https://jlcpcb.com/api/overseas-core-platform/secret/update"
+        )
+        assert post.full_url == (
+            "https://cart.jlcpcb.com/api/overseas-core-platform/temp/add"
+        )
+        assert get.full_url == (
+            "https://cart.jlcpcb.com/api/overseas-core-platform"
+            "/customer/customerInfo?_t=1"
+        )
+        for request in (post, get):
+            assert _cookie_pairs(request) == [("JLCPCB_SESSION_ID", "session")]
+            assert request.get_header("Secretkey") == "keyId-2"
+            assert request.get_header("X-xsrf-token") == "xsrf"
