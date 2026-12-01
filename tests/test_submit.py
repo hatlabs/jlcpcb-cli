@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
+from click.testing import CliRunner, Result
 
+from jlcpcb_cli import cli as cli_module
 from jlcpcb_cli.core import submit, web_client
 from jlcpcb_cli.core.project_config import ConfigError, load_project_config
 from jlcpcb_cli.core.web_client import CART_HOST, JlcpcbAPIError, JlcpcbRefusedError
@@ -1303,3 +1305,266 @@ class TestAfterTheDraft:
 
         assert error.step == "price"
         assert key in str(error)
+
+
+def _invoke(monkeypatch, client: FakeClient, *args: str) -> Result:
+    monkeypatch.setattr(cli_module, "get_web_client", lambda: client)
+    return CliRunner().invoke(cli_module.cli, ["submit", *args])
+
+
+def _bom_problem_run(tmp_path: Path):
+    return FakeClient(_responses(_fixture("bom_analyze_result"))), _project(
+        tmp_path, _lines()
+    )
+
+
+class TestSubmitCommand:
+    def test_ready_draft_exits_0_with_the_report_on_stdout(
+        self, tmp_path, monkeypatch
+    ):
+        client, config = _clean_run(tmp_path)
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == 0
+        expected = submit.submit(FakeClient(_responses(_clean_analysis())), config)
+        assert json.loads(result.stdout) == expected.report
+        assert json.loads(result.stdout)["draftUrl"] == _DRAFT_URL
+        assert result.stderr.splitlines()[-1] == f"Draft ready: {_DRAFT_URL}"
+
+    def test_draft_step_names_the_url_before_making_the_draft(
+        self, tmp_path, monkeypatch
+    ):
+        client, config = _clean_run(tmp_path)
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        lines = result.stderr.splitlines()
+        making = lines.index(f"Making the assembly draft at {_DRAFT_URL}")
+        assert lines[making + 1] == "Draft made"
+
+    def test_run_interrupted_at_the_draft_request_has_shown_its_url(
+        self, tmp_path, monkeypatch
+    ):
+        client, config = _clean_run(tmp_path)
+        post = client.api_post
+
+        def interrupted_at_the_draft(path, data, **kwargs):
+            if path == _ADD:
+                raise KeyboardInterrupt
+            return post(path, data, **kwargs)
+
+        monkeypatch.setattr(client, "api_post", interrupted_at_the_draft)
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        lines = result.stderr.splitlines()
+        assert f"Making the assembly draft at {_DRAFT_URL}" in lines
+        assert "Draft made" not in lines
+
+    def test_uses_the_config_in_the_working_directory(self, tmp_path, monkeypatch):
+        client, config = _clean_run(tmp_path)
+        monkeypatch.chdir(tmp_path)
+
+        result = _invoke(monkeypatch, client)
+
+        assert result.exit_code == 0
+        assert json.loads(result.stdout)["config"] == str(config.path)
+
+    def test_config_warnings_then_each_step_go_to_stderr(self, tmp_path, monkeypatch):
+        client, config = _clean_run(tmp_path)
+        later = config.bom.path.stat().st_mtime + 60
+        os.utime(tmp_path / "HALSPA.kicad_pcb", (later, later))
+        warnings = load_project_config(config.path).warnings
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        lines = result.stderr.splitlines()
+        assert warnings
+        assert lines[: len(warnings)] == [f"Warning: {w}" for w in warnings]
+        assert all(lines.count(f"Warning: {w}") == 1 for w in warnings)
+        assert lines[len(warnings)] == "Checking the session"
+        assert "Waiting for gerber detection" in lines
+        assert lines.index("Uploading gerbers") < lines.index("Getting the price")
+
+    @pytest.mark.parametrize("problems", [False, True])
+    def test_warnings_the_run_adds_go_to_stderr_before_the_last_line(
+        self, tmp_path, monkeypatch, problems
+    ):
+        client, config = (_bom_problem_run if problems else _clean_run)(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["newOption"] = "x"
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        (warning,) = json.loads(result.stdout)["warnings"]
+        assert "pcbGoods.newOption" in warning
+        lines = result.stderr.splitlines()
+        assert lines[-2] == f"Warning: {warning}"
+        assert lines[-1] == (
+            f"Stopped on 20 BOM problems, listed in the report. Draft: {_DRAFT_URL}"
+            if problems
+            else f"Draft ready: {_DRAFT_URL}"
+        )
+
+    def test_bom_problems_exit_3_with_the_report_on_stdout(
+        self, tmp_path, monkeypatch
+    ):
+        client, config = _bom_problem_run(tmp_path)
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == cli_module.EXIT_BOM_PROBLEMS
+        report = json.loads(result.stdout)
+        assert report["draftUrl"] == _DRAFT_URL
+        assert len(report["bom"]["problems"]) == 20
+        assert "price" not in report
+        summary = result.stderr.splitlines()[-1]
+        assert "20 BOM problems" in summary and _DRAFT_URL in summary
+
+    def test_one_bom_problem_is_named_in_the_singular(self, tmp_path, monkeypatch):
+        analysis = _clean_analysis()
+        analysis["data"]["componentList"][0]["matchStatus"] = 4
+        client = FakeClient(_responses(analysis))
+        config = _project(tmp_path, _clean_lines())
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == cli_module.EXIT_BOM_PROBLEMS
+        assert len(json.loads(result.stdout)["bom"]["problems"]) == 1
+        assert result.stderr.splitlines()[-1] == (
+            f"Stopped on 1 BOM problem, listed in the report. Draft: {_DRAFT_URL}"
+        )
+
+    def test_failure_after_the_draft_exits_1_with_the_report(
+        self, tmp_path, monkeypatch
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_STOCK]["data"] = False
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == 1
+        report = json.loads(result.stdout)
+        assert report["step"] == "stock check"
+        assert report["error"] == "JLCPCB did not confirm the stock of the selected parts"
+        assert report["draftUrl"] == _DRAFT_URL
+        assert report["bom"]["problems"] == []
+        assert result.stderr.splitlines()[-1] == (
+            "Error: stock check failed: "
+            "JLCPCB did not confirm the stock of the selected parts"
+        )
+
+    def test_failed_draft_request_says_the_draft_may_not_exist(
+        self, tmp_path, monkeypatch
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ADD] = JlcpcbAPIError("Connection error: timed out")
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == 1
+        report = json.loads(result.stdout)
+        assert (report["step"], report["draftUrl"]) == ("draft", _DRAFT_URL)
+        warning = "draftUrl: making the draft failed, so it may not exist"
+        assert report["warnings"] == [warning]
+        assert result.stderr.splitlines()[-2:] == [
+            f"Warning: {warning}",
+            "Error: draft failed: Connection error: timed out",
+        ]
+
+    def test_failure_outside_jlcpcbs_errors_after_the_draft_gives_the_report(
+        self, tmp_path, monkeypatch
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_PRICE] = TimeoutError("The read operation timed out")
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == 1
+        report = json.loads(result.stdout)
+        assert (report["step"], report["error"], report["draftUrl"]) == (
+            "price",
+            "The read operation timed out",
+            _DRAFT_URL,
+        )
+        assert result.stderr.splitlines()[-1] == (
+            "Error: price failed: The read operation timed out"
+        )
+
+    def test_failure_before_the_draft_prints_only_the_error(
+        self, tmp_path, monkeypatch
+    ):
+        client, config = _clean_run(tmp_path)
+        expired = "Session expired (code 460). Run 'jlcpcb-cli login'"
+        client.responses[_SESSION] = JlcpcbAPIError(expired)
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert result.stderr.splitlines()[-1] == f"Error: {expired}"
+
+    def test_config_error_exits_1_with_only_the_error(self, tmp_path, monkeypatch):
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(_CONFIG.replace('"Green"', '"Plaid"'))
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert result.stderr.startswith(f"Error: {config.path}:\n")
+        assert "pcb.color" in result.stderr
+        assert client.calls == []
+
+    @pytest.mark.parametrize(
+        ("args", "named"),
+        [
+            (("--config", "missing.toml"), "'missing.toml' does not exist"),
+            (("--conf", "other.toml"), "no such option"),
+            ((), "'jlcpcb.toml' does not exist"),
+        ],
+    )
+    def test_usage_errors_exit_2(self, tmp_path, monkeypatch, args, named):
+        client, _ = _clean_run(tmp_path)
+        (tmp_path / "jlcpcb.toml").rename(tmp_path / "other.toml")
+        monkeypatch.chdir(tmp_path)
+
+        result = _invoke(monkeypatch, client, *args)
+
+        assert result.exit_code == 2
+        assert result.stdout == ""
+        assert named in result.stderr.lower()
+        assert client.calls == []
+
+    @pytest.mark.parametrize(
+        ("path", "draft"), [(_UPLOAD_GERBER, False), (_PRICE, True)]
+    )
+    def test_refusal_says_to_finish_in_the_browser(
+        self, tmp_path, monkeypatch, path, draft
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[path] = JlcpcbRefusedError(
+            f"{CART_HOST}/api{path}", 403, "text/html"
+        )
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == 1
+        assert bool(result.stdout) == draft
+        error = result.stderr.splitlines()[-1]
+        assert error.startswith("Error: ")
+        assert "JLCPCB refused the request" in error
+        assert "finish the submission in the browser" in error.lower()
+
+    @pytest.mark.parametrize("problems", [False, True])
+    def test_no_call_goes_past_the_draft(self, tmp_path, monkeypatch, problems):
+        client, config = (_bom_problem_run if problems else _clean_run)(tmp_path)
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == (cli_module.EXIT_BOM_PROBLEMS if problems else 0)
+        assert set(client.paths()) <= set(_RECORDED_FLOW)
+        assert not [p for p in client.paths() for word in _FORBIDDEN if word in p]
+

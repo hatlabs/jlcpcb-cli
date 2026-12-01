@@ -2,10 +2,19 @@
 
 import json
 import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import NoReturn
 
 import click
 
-from jlcpcb_cli.core.web_client import get_web_client
+from jlcpcb_cli.core.project_config import (
+    DEFAULT_CONFIG,
+    ProjectConfig,
+    load_project_config,
+)
+from jlcpcb_cli.core.submit import Report, SubmitError, submit
+from jlcpcb_cli.core.web_client import JlcpcbRefusedError, get_web_client
 from jlcpcb_cli.core.billing import list_billing, get_billing_detail, get_billing_invoice
 from jlcpcb_cli.core.orders import get_order
 from jlcpcb_cli.core.parts import list_inventory
@@ -13,6 +22,8 @@ from jlcpcb_cli.core.smt import get_bom, get_usage
 from jlcpcb_cli.core.web_orders import list_orders
 from jlcpcb_cli.core.web_parts import list_parts_orders, get_parts_order
 from jlcpcb_cli.core import auth
+
+EXIT_BOM_PROBLEMS = 3
 
 
 def _output(data) -> None:
@@ -30,6 +41,74 @@ def cli(json_output):
 def login():
     """Login to JLCPCB via browser."""
     auth.login()
+
+
+@cli.command("submit")
+@click.option(
+    "--config",
+    "config_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=DEFAULT_CONFIG,
+    show_default=True,
+    help="Project config to submit.",
+)
+def submit_order(config_path: Path) -> None:
+    """Submit a board's PCB and PCBA order up to an assembly draft.
+
+    Prints the report as JSON and the draft's URL; the order goes on from
+    the draft in the browser. Exits 0 when the draft is ready, 3 when its
+    BOM has problems and 1 on any other failure.
+    """
+    try:
+        config = load_project_config(config_path)
+    except Exception as e:
+        _submit_failed(e)
+    _warn(config.warnings)
+    try:
+        result = submit(get_web_client(), config, progress=_progress)
+    except SubmitError as e:
+        _output({**e.report, "step": e.step, "error": str(e.cause)})
+        _warn(_run_warnings(e.report, config))
+        _submit_failed(e)
+    except Exception as e:
+        _submit_failed(e)
+    _output(result.report)
+    _warn(_run_warnings(result.report, config))
+    if result.ready:
+        click.echo(f"Draft ready: {result.draft_url}", err=True)
+        return
+    noun = "problem" if result.bom_problems == 1 else "problems"
+    click.echo(
+        f"Stopped on {result.bom_problems} BOM {noun}, listed in the report. "
+        f"Draft: {result.draft_url}",
+        err=True,
+    )
+    sys.exit(EXIT_BOM_PROBLEMS)
+
+
+def _progress(step: str) -> None:
+    click.echo(step, err=True)
+
+
+def _warn(warnings: Sequence[str]) -> None:
+    for warning in warnings:
+        click.echo(f"Warning: {warning}", err=True)
+
+
+def _run_warnings(report: Report, config: ProjectConfig) -> list[str]:
+    """The warnings the run added; the report starts with the config's."""
+    return report["warnings"][len(config.warnings) :]
+
+
+def _submit_failed(error: Exception) -> NoReturn:
+    cause = error.cause if isinstance(error, SubmitError) else error
+    message = f"Error: {error}"
+    if isinstance(cause, JlcpcbRefusedError):
+        message += (
+            " Finish the submission in the browser instead of running submit again."
+        )
+    click.echo(message, err=True)
+    sys.exit(1)
 
 
 @cli.group()
