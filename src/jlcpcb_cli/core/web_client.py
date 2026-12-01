@@ -28,6 +28,7 @@ class _StaleSecretKeyError(JlcpcbAPIError):
 BASE_URL = f"https://{JLCPCB_HOST}"
 CART_HOST = f"cart.{JLCPCB_HOST}"
 _JSON = "application/json"
+_SESSION_EXPIRED = 460
 _REQUEST_TIMEOUT = 30
 # urllib's timeout also bounds sending the body, and gerber zips run to
 # several megabytes.
@@ -130,13 +131,10 @@ class WebClient:
 
         try:
             with _opener.open(req, timeout=timeout) as resp:
-                return json.loads(resp.read())
+                body = json.loads(resp.read())
         except urllib.error.HTTPError as e:
-            if e.code == 460:
-                raise JlcpcbAPIError(
-                    "Session expired (HTTP 460). "
-                    "Run 'jlcpcb-cli login' to re-authenticate."
-                ) from e
+            if e.code == _SESSION_EXPIRED:
+                raise _session_expired(f"HTTP {e.code}") from e
             if 300 <= e.code < 400:
                 raise _redirect_error(url, e) from e
             raise JlcpcbAPIError(
@@ -144,6 +142,11 @@ class WebClient:
             ) from e
         except urllib.error.URLError as e:
             raise JlcpcbAPIError(f"Connection error: {e.reason}") from e
+        # Without a session the cart host answers HTTP 200 with the code in
+        # the body.
+        if not body.get("success") and body.get("code") == _SESSION_EXPIRED:
+            raise _session_expired(f"code {_SESSION_EXPIRED}")
+        return body
 
     def _auth_headers(self) -> dict[str, str]:
         return {
@@ -250,6 +253,12 @@ def _api_url(host: str, path: str, params: dict[str, str] | None = None) -> str:
     if params:
         url += "?" + urllib.parse.urlencode(params)
     return url
+
+
+def _session_expired(signal: str) -> JlcpcbAPIError:
+    return JlcpcbAPIError(
+        f"Session expired ({signal}). Run 'jlcpcb-cli login' to re-authenticate."
+    )
 
 
 def _endpoint(url: str) -> str:

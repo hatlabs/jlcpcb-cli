@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from jlcpcb_cli.core import auth, web_client
+from jlcpcb_cli.core.cookies import JLCPCB_HOST
 from jlcpcb_cli.core.web_client import (
     CART_HOST,
     JlcpcbAPIError,
@@ -594,3 +595,43 @@ class TestRedirects:
         with _capture_requests([_fixture("secret_update"), redirect]):
             with pytest.raises(JlcpcbAPIError, match="302.*without a Location"):
                 client.api_get("/orders")
+
+
+class TestSessionExpired:
+    _CUSTOMER_INFO = f"{_CORE}/customer/customerInfo"
+
+    @pytest.mark.parametrize("host", [JLCPCB_HOST, CART_HOST])
+    @pytest.mark.parametrize(
+        "logged_out",
+        [
+            _FakeResponse(_fixture("customer_info_logged_out")),
+            _FakeResponse(b"", status=460),
+        ],
+        ids=["body code 460", "HTTP 460"],
+    )
+    def test_raises_login_hint_without_retry(self, host, logged_out):
+        client = WebClient([_SESSION, _XSRF])
+
+        with _capture_requests([_fixture("secret_update"), logged_out]) as transport:
+            with pytest.raises(JlcpcbAPIError, match="Run 'jlcpcb-cli login'"):
+                client.api_get(self._CUSTOMER_INFO, {"_t": "1"}, host=host)
+
+        assert _hosts(transport) == [JLCPCB_HOST, host]
+
+    def test_logged_out_key_exchange_raises_login_hint(self):
+        client = WebClient([_SESSION, _XSRF])
+
+        with _capture_requests([_fixture("customer_info_logged_out")]) as transport:
+            with pytest.raises(JlcpcbAPIError, match="Run 'jlcpcb-cli login'"):
+                client.api_get(self._CUSTOMER_INFO, host=CART_HOST)
+
+        assert _hosts(transport) == [JLCPCB_HOST]
+
+    def test_logged_in_session_check_passes(self):
+        client = WebClient([_SESSION, _XSRF])
+        responses = [_fixture("secret_update"), _fixture("customer_info_ok")]
+
+        with _capture_requests(responses):
+            result = client.api_get(self._CUSTOMER_INFO, {"_t": "1"}, host=CART_HOST)
+
+        assert result == _fixture("customer_info_ok")
