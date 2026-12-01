@@ -1568,3 +1568,23 @@ class TestSubmitCommand:
         assert set(client.paths()) <= set(_RECORDED_FLOW)
         assert not [p for p in client.paths() for word in _FORBIDDEN if word in p]
 
+
+class TestReadme:
+    def test_sample_config_is_the_halspa_example(self, tmp_path):
+        readme = (Path(__file__).parents[1] / "README.md").read_text()
+        section = readme.split("\n## Submitting an order\n", 1)[1]
+        sample = re.search(r"```toml\n(.*?)```", section, re.S)
+        halspa = _project(tmp_path, _clean_lines())
+        assert sample
+        (tmp_path / "jlcpcb.toml").write_text(sample[1])
+
+        config = load_project_config(tmp_path / "jlcpcb.toml")
+
+        assert config.options == halspa.options
+        assert config.payload == halspa.payload
+        assert (config.board, config.gerbers.path, config.bom.path, config.cpl.path) == (
+            halspa.board,
+            halspa.gerbers.path,
+            halspa.bom.path,
+            halspa.cpl.path,
+        )
