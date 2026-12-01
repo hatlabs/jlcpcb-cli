@@ -4,13 +4,20 @@ Paths in the config are relative to the config file. Every option of
 ``form_options.OPTIONS`` that applies to the board must be set.
 """
 
+import csv
+import hashlib
+import re
 import tomllib
-from collections.abc import Mapping
+import zipfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from jlcpcb_cli.core.form_options import (
+    SMT_GOODS,
     ConfigValue,
+    EncodedOptions,
     OptionsError,
     Payload,
     encode_options,
@@ -18,12 +25,31 @@ from jlcpcb_cli.core.form_options import (
 
 DEFAULT_CONFIG = "jlcpcb.toml"
 
-_PATHS = {"board": ("kicad_pcb",), "files": ("gerbers", "bom", "cpl")}
+_OUTPUTS = ("gerbers", "bom", "cpl")
+_PATHS = {"board": ("kicad_pcb",), "files": _OUTPUTS}
 _OPTION_SECTIONS = ("pcb", "pcba")
+
+# CPL Layer values JLCPCB takes, as patchLocation letters.
+_CPL_SIDES = {"t": "T", "top": "T", "b": "B", "bottom": "B"}
+_SIDE_NAMES = {"T": "top", "B": "bottom"}
+
+# KiCad 7 and later write "Sheetfile"; KiCad 6 wrote "Sheet file".
+_SHEET_FILE = re.compile(r'\(property\s+"Sheet ?file"\s+"((?:[^"\\]|\\.)*)"')
+_ESCAPE = re.compile(r"\\(.)")
 
 
 class ConfigError(Exception):
     """The project config is missing, malformed or disagrees with the board."""
+
+
+@dataclass(frozen=True, slots=True)
+class OutputFile:
+    """A file to upload, as the report describes it."""
+
+    path: Path
+    size: int
+    modified: str
+    sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,9 +58,9 @@ class ProjectConfig:
 
     path: Path
     board: Path
-    gerbers: Path
-    bom: Path
-    cpl: Path
+    gerbers: OutputFile
+    bom: OutputFile
+    cpl: OutputFile
     layers: int
     options: dict[str, ConfigValue]
     payload: Payload
@@ -62,18 +88,24 @@ def load_project_config(path: Path) -> ProjectConfig:
         raise ConfigError(_message(path, problems + exc.problems)) from None
     if problems:
         raise ConfigError(_message(path, problems))
+    problems = _file_problems(paths, encoded)
+    if problems:
+        raise ConfigError(_message(path, problems))
+    board = paths["board.kicad_pcb"]
+    outputs = {key: paths[f"files.{key}"] for key in _OUTPUTS}
+    sources = [board, *_sheets(board.with_suffix(".kicad_sch"))]
     layers = encoded.options["pcb.layers"]
     assert isinstance(layers, int)
     return ProjectConfig(
         path=path,
-        board=paths["board.kicad_pcb"],
-        gerbers=paths["files.gerbers"],
-        bom=paths["files.bom"],
-        cpl=paths["files.cpl"],
+        board=board,
+        gerbers=_describe(outputs["gerbers"]),
+        bom=_describe(outputs["bom"]),
+        cpl=_describe(outputs["cpl"]),
         layers=layers,
         options=encoded.options,
         payload=encoded.payload,
-        warnings=(),
+        warnings=(*_stale(outputs, sources), *_unsaved(sources)),
     )
 
 
@@ -131,3 +163,120 @@ def _paths(
                 continue
             paths[f"{section}.{name}"] = base / value
     return paths, problems
+
+
+def _file_problems(paths: Mapping[str, Path], encoded: EncodedOptions) -> list[str]:
+    problems = []
+    for key, path in paths.items():
+        if not path.exists():
+            problems.append(f"{key}: {path} does not exist")
+        elif not path.is_file():
+            problems.append(f"{key}: {path} is not a file")
+    gerbers, bom, cpl = (paths[f"files.{key}"] for key in _OUTPUTS)
+    if gerbers.is_file() and not zipfile.is_zipfile(gerbers):
+        problems.append(f"files.gerbers: {gerbers} is not a zip file")
+    if bom.is_file():
+        try:
+            if len(_csv_rows(bom)) < 2:
+                problems.append(f"files.bom: {bom} has no data rows")
+        except ValueError as exc:
+            problems.append(f"files.bom: {exc}")
+    if not cpl.is_file():
+        return problems
+    try:
+        placements = _placements(cpl)
+    except ValueError as exc:
+        problems.append(f"files.cpl: {exc}")
+        return problems
+    assembled = str(encoded.payload[SMT_GOODS]["patchLocation"])
+    for side, count in placements.items():
+        if side not in assembled:
+            problems.append(
+                f'pcba.side: "{encoded.options["pcba.side"]}" leaves out the '
+                f"{count} {_SIDE_NAMES[side]}-side placements in {cpl}"
+            )
+    return problems
+
+
+def _csv_rows(path: Path) -> list[list[str]]:
+    """The non-blank rows of a CSV file, header included."""
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            return [row for row in csv.reader(f) if any(c.strip() for c in row)]
+    except (UnicodeDecodeError, csv.Error):
+        raise ValueError(f"{path} is not a UTF-8 CSV file") from None
+
+
+def _placements(cpl: Path) -> dict[str, int]:
+    """The number of placements on each side, by patchLocation letter."""
+    rows = _csv_rows(cpl)
+    if len(rows) < 2:
+        raise ValueError(f"{cpl} has no data rows")
+    header = [name.strip().lower() for name in rows[0]]
+    if "layer" not in header:
+        raise ValueError(f"{cpl} has no Layer column")
+    column = header.index("layer")
+    counts: dict[str, int] = {}
+    unknown = set()
+    for row in rows[1:]:
+        value = row[column].strip() if column < len(row) else ""
+        side = _CPL_SIDES.get(value.lower())
+        if side is None:
+            unknown.add(value)
+        else:
+            counts[side] = counts.get(side, 0) + 1
+    if unknown:
+        raise ValueError(
+            f"{cpl} has unknown Layer values {', '.join(map(repr, sorted(unknown)))}"
+            "; JLCPCB takes T, B, Top or Bottom"
+        )
+    return counts
+
+
+def _sheets(root: Path) -> list[Path]:
+    """The schematic hierarchy under a root sheet, as far as its files exist."""
+    sheets: list[Path] = []
+    seen: set[Path] = set()
+    pending = [root]
+    while pending:
+        sheet = pending.pop(0)
+        if not sheet.is_file() or sheet.resolve() in seen:
+            continue
+        seen.add(sheet.resolve())
+        sheets.append(sheet)
+        text = sheet.read_text(encoding="utf-8", errors="replace")
+        pending += [
+            sheet.parent / _ESCAPE.sub(r"\1", name)
+            for name in _SHEET_FILE.findall(text)
+        ]
+    return sheets
+
+
+def _stale(outputs: Mapping[str, Path], sources: Sequence[Path]) -> list[str]:
+    warnings = []
+    for key, output in outputs.items():
+        made = output.stat().st_mtime_ns
+        newer = [s for s in sources if s.stat().st_mtime_ns > made]
+        if newer:
+            newest = max(newer, key=lambda s: s.stat().st_mtime_ns)
+            warnings.append(
+                f"files.{key}: {output} is older than {newest}; "
+                "regenerate the outputs"
+            )
+    return warnings
+
+
+def _unsaved(sources: Sequence[Path]) -> list[str]:
+    return [
+        f"{autosave}: KiCad holds unsaved edits to {source.name}"
+        for source in sources
+        if (autosave := source.with_name(f"_autosave-{source.name}")).exists()
+    ]
+
+
+def _describe(path: Path) -> OutputFile:
+    stat = path.stat()
+    with path.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    modified = datetime.fromtimestamp(stat.st_mtime, UTC).isoformat()
+    return OutputFile(path, stat.st_size, modified, digest)

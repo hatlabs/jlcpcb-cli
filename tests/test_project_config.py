@@ -1,8 +1,10 @@
 """Tests for loading and checking a project's jlcpcb.toml."""
 
 import copy
+import hashlib
 import json
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -216,9 +218,9 @@ class TestHalspa:
 
         assert loaded.path == tmp_path / "jlcpcb.toml"
         assert loaded.board == tmp_path / "HALSPA.kicad_pcb"
-        assert loaded.gerbers == tmp_path / "assembly-panel" / "gerbers.zip"
-        assert loaded.bom == tmp_path / "assembly-panel" / "bom.csv"
-        assert loaded.cpl == tmp_path / "assembly-panel" / "pos.csv"
+        assert loaded.gerbers.path == tmp_path / "assembly-panel" / "gerbers.zip"
+        assert loaded.bom.path == tmp_path / "assembly-panel" / "bom.csv"
+        assert loaded.cpl.path == tmp_path / "assembly-panel" / "pos.csv"
 
     def test_exposes_the_configured_layer_count(self, tmp_path):
         assert load_project_config(_project(tmp_path)).layers == 4
@@ -249,7 +251,7 @@ class TestHalspa:
 
         assert loaded.board.resolve() == (project / "HALSPA.kicad_pcb").resolve()
         cpl = project / "assembly-panel" / "pos.csv"
-        assert loaded.cpl.resolve() == cpl.resolve()
+        assert loaded.cpl.path.resolve() == cpl.resolve()
 
 
 class TestConfigFile:
@@ -729,3 +731,231 @@ class TestMessages:
         config["pcb"]["color"] = "Pink"
 
         assert str(tmp_path / "jlcpcb.toml") in _load_error(tmp_path, config)
+
+
+def _touch(path: Path, mtime: int) -> None:
+    os.utime(path, (mtime, mtime))
+
+
+class TestOutputFiles:
+    def test_missing_gerber_zip_is_reported_by_path(self, tmp_path):
+        path = _project(tmp_path)
+        gerbers = tmp_path / "assembly-panel" / "gerbers.zip"
+        gerbers.unlink()
+
+        with pytest.raises(ConfigError, match="files.gerbers") as exc:
+            load_project_config(path)
+
+        assert str(gerbers) in str(exc.value)
+
+    def test_missing_board_is_reported_by_path(self, tmp_path):
+        path = _project(tmp_path)
+        (tmp_path / "HALSPA.kicad_pcb").unlink()
+
+        with pytest.raises(ConfigError, match="board.kicad_pcb") as exc:
+            load_project_config(path)
+
+        assert str(tmp_path / "HALSPA.kicad_pcb") in str(exc.value)
+
+    def test_gerbers_that_are_not_a_zip_are_rejected(self, tmp_path):
+        path = _project(tmp_path)
+        gerbers = tmp_path / "assembly-panel" / "gerbers.zip"
+        gerbers.write_text("G04 not a zip*\n", encoding="utf-8")
+
+        with pytest.raises(ConfigError) as exc:
+            load_project_config(path)
+
+        assert f"files.gerbers: {gerbers} is not a zip file" in str(exc.value)
+
+    def test_directory_in_place_of_a_file_is_rejected(self, tmp_path):
+        path = _project(tmp_path)
+        bom = tmp_path / "assembly-panel" / "bom.csv"
+        bom.unlink()
+        bom.mkdir()
+
+        with pytest.raises(ConfigError, match="files.bom"):
+            load_project_config(path)
+
+    def test_cpl_without_data_rows_is_rejected_by_name(self, tmp_path):
+        path = _project(tmp_path, cpl=_CPL_HEADER + "\r\n")
+
+        with pytest.raises(ConfigError, match="files.cpl") as exc:
+            load_project_config(path)
+
+        assert "pos.csv" in str(exc.value)
+        assert "no data rows" in str(exc.value)
+
+    def test_bom_without_data_rows_is_rejected_by_name(self, tmp_path):
+        path = _project(tmp_path, bom="Comment,Designator,Footprint,LCSC\r\n")
+
+        with pytest.raises(ConfigError, match="files.bom") as exc:
+            load_project_config(path)
+
+        assert "bom.csv" in str(exc.value)
+
+    def test_empty_bom_is_rejected(self, tmp_path):
+        path = _project(tmp_path, bom="")
+
+        with pytest.raises(ConfigError, match="files.bom"):
+            load_project_config(path)
+
+    def test_bom_that_is_not_text_is_rejected(self, tmp_path):
+        path = _project(tmp_path)
+        (tmp_path / "assembly-panel" / "bom.csv").write_bytes(b"PK\x03\x04\xff\xfe")
+
+        with pytest.raises(ConfigError, match="files.bom"):
+            load_project_config(path)
+
+    def test_cpl_without_a_layer_column_is_rejected(self, tmp_path):
+        path = _project(tmp_path, cpl="Designator,Mid X,Mid Y,Rotation\r\nR1,1,1,0\r\n")
+
+        with pytest.raises(ConfigError, match="files.cpl") as exc:
+            load_project_config(path)
+
+        assert "Layer" in str(exc.value)
+
+    def test_cpl_with_an_unknown_layer_is_rejected(self, tmp_path):
+        path = _project(tmp_path, cpl=_CPL_HEADER + "R1,1,1,Inner1,0\r\n")
+
+        with pytest.raises(ConfigError, match="files.cpl") as exc:
+            load_project_config(path)
+
+        assert "Inner1" in str(exc.value)
+
+    def test_bottom_placements_with_top_only_assembly_are_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["side"] = "Top Side"
+
+        message = _load_error(tmp_path, config)
+
+        assert "pcba.side" in message
+        assert "bottom" in message
+
+    def test_both_sides_cover_a_top_only_cpl(self, tmp_path):
+        loaded = load_project_config(
+            _project(tmp_path, cpl=_CPL_HEADER + "R1,1,1,T,0\r\n")
+        )
+
+        assert loaded.options["pcba.side"] == "Both Sides"
+
+    def test_layer_names_are_read_in_any_spelling(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["side"] = "Bottom Side"
+        cpl = _CPL_HEADER + "R1,1,1,Bottom,0\r\nR2,1,1,b,0\r\n"
+
+        loaded = load_project_config(_project(tmp_path, config, cpl=cpl))
+
+        assert loaded.options["pcba.side"] == "Bottom Side"
+
+    def test_file_problems_are_reported_together(self, tmp_path):
+        path = _project(tmp_path, bom="")
+        (tmp_path / "assembly-panel" / "gerbers.zip").unlink()
+
+        with pytest.raises(ConfigError) as exc:
+            load_project_config(path)
+
+        assert "files.gerbers" in str(exc.value)
+        assert "files.bom" in str(exc.value)
+
+    def test_each_output_is_described_for_the_report(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        bom = tmp_path / "assembly-panel" / "bom.csv"
+        assert loaded.bom.path == bom
+        assert loaded.bom.size == len(_BOM.encode())
+        assert loaded.bom.sha256 == hashlib.sha256(_BOM.encode()).hexdigest()
+        assert loaded.bom.modified == datetime.fromtimestamp(
+            _OUTPUT_TIME, UTC
+        ).isoformat()
+        assert loaded.gerbers.size == 22
+        assert loaded.cpl.sha256 == hashlib.sha256(_CPL.encode()).hexdigest()
+
+
+class TestStaleness:
+    def test_bom_older_than_a_sheet_warns_and_still_loads(self, tmp_path):
+        path = _project(tmp_path)
+        _touch(tmp_path / "power.kicad_sch", _OUTPUT_TIME + 60)
+
+        loaded = load_project_config(path)
+
+        stale = [w for w in loaded.warnings if "bom.csv" in w]
+        assert len(stale) == 1
+        assert "power.kicad_sch" in stale[0]
+
+    def test_outputs_older_than_the_board_warn(self, tmp_path):
+        path = _project(tmp_path)
+        _touch(tmp_path / "HALSPA.kicad_pcb", _OUTPUT_TIME + 60)
+
+        warnings = load_project_config(path).warnings
+
+        assert len(warnings) == 3
+        assert all("HALSPA.kicad_pcb" in w for w in warnings)
+
+    def test_sheet_two_levels_down_counts(self, tmp_path):
+        path = _project(tmp_path)
+        _touch(tmp_path / "sub" / "buck.kicad_sch", _OUTPUT_TIME + 60)
+
+        warnings = load_project_config(path).warnings
+
+        assert len(warnings) == 3
+        assert all("buck.kicad_sch" in w for w in warnings)
+
+    def test_newer_board_of_another_project_gives_no_warning(self, tmp_path):
+        path = _project(tmp_path)
+        _write(tmp_path / "HALSPA-protos.kicad_pcb", "(kicad_pcb)\n", _OUTPUT_TIME + 60)
+        _write(tmp_path / "HALSPA-protos.kicad_sch", _LEAF_SCH, _OUTPUT_TIME + 60)
+
+        assert load_project_config(path).warnings == ()
+
+    def test_newer_sheet_outside_the_hierarchy_gives_no_warning(self, tmp_path):
+        path = _project(tmp_path)
+        _write(tmp_path / "unused.kicad_sch", _LEAF_SCH, _OUTPUT_TIME + 60)
+
+        assert load_project_config(path).warnings == ()
+
+    def test_board_without_a_schematic_loads(self, tmp_path):
+        path = _project(tmp_path)
+        for sheet in tmp_path.rglob("*.kicad_sch"):
+            sheet.unlink()
+
+        assert load_project_config(path).warnings == ()
+
+    def test_missing_sub_sheet_is_skipped(self, tmp_path):
+        path = _project(tmp_path)
+        (tmp_path / "sub" / "buck.kicad_sch").unlink()
+
+        assert load_project_config(path).warnings == ()
+
+    def test_autosave_of_the_board_warns_of_unsaved_edits(self, tmp_path):
+        path = _project(tmp_path)
+        _write(tmp_path / "_autosave-HALSPA.kicad_pcb", "(kicad_pcb)\n", _SOURCE_TIME)
+
+        warnings = load_project_config(path).warnings
+
+        assert len(warnings) == 1
+        assert "unsaved" in warnings[0]
+        assert "_autosave-HALSPA.kicad_pcb" in warnings[0]
+
+    def test_autosave_of_a_sheet_warns_of_unsaved_edits(self, tmp_path):
+        path = _project(tmp_path)
+        _write(tmp_path / "sub" / "_autosave-buck.kicad_sch", _LEAF_SCH, _SOURCE_TIME)
+
+        warnings = load_project_config(path).warnings
+
+        assert len(warnings) == 1
+        assert "_autosave-buck.kicad_sch" in warnings[0]
+
+    def test_autosave_of_another_board_gives_no_warning(self, tmp_path):
+        path = _project(tmp_path)
+        other = tmp_path / "_autosave-HALSPA-protos.kicad_pcb"
+        _write(other, "(kicad_pcb)\n", _SOURCE_TIME)
+
+        assert load_project_config(path).warnings == ()
+
+    def test_older_kicad_sheet_property_name_is_followed(self, tmp_path):
+        path = _project(tmp_path)
+        root = tmp_path / "HALSPA.kicad_sch"
+        _write(root, _ROOT_SCH.replace('"Sheetfile"', '"Sheet file"'), _SOURCE_TIME)
+        _touch(tmp_path / "power.kicad_sch", _OUTPUT_TIME + 60)
+
+        assert len(load_project_config(path).warnings) == 3
