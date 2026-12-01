@@ -3,7 +3,9 @@
 ``OPTIONS`` maps each config key to the fields it sets in the form state that
 ``newShoppingCart/temp/pcbGoods/add`` takes: ``pcbGoods`` and, for assembly,
 ``smtGoodsParam``. Every other field of the form state keeps the value of the
-form template.
+form template. ``READBACK`` says how ``newShoppingCart/pcbGoods/temp/info``
+reports each stored field, and ``compare_readback`` checks a read-back against
+what was sent.
 
 Allowed values come from the cart page's JavaScript bundles, cited by file
 and identifier, or from the form state of the HALSPA submission JLCPCB
@@ -18,6 +20,8 @@ import difflib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from enum import StrEnum
 
 type ConfigValue = str | int | float | bool
 type JsonValue = (
@@ -707,3 +711,357 @@ def _payload(fields: Mapping[str, JsonValue]) -> Payload:
         target, name = path.split(".", 1)
         payload[target][name] = copy.deepcopy(value)
     return payload
+
+
+class Stored(StrEnum):
+    """How the read-back reports a stored field."""
+
+    # Compared with the sent value.
+    ECHOED = "echoed"
+    # Compared with JLCPCB's code for the sent value; unverified when the
+    # code for that value is not known.
+    RECODED = "recoded"
+    # Null passes; any other value is compared with the sent value.
+    NULL_OR_ECHOED = "null or echoed"
+    # Not compared.
+    SET_BY_JLCPCB = "set by JLCPCB"
+
+
+@dataclass(frozen=True, slots=True)
+class Readback:
+    """The read-back's expectation for one stored field."""
+
+    stored: Stored
+    # The sent field it reflects, as "pcbGoods.name" or "smtGoodsParam.name".
+    sent: str | None = None
+    # For RECODED: JLCPCB's stored code for each sent value seen so far.
+    recoding: Mapping[ConfigValue, JsonValue] = field(default_factory=dict)
+
+
+def _echoed(section: str, sent: str, *names: str) -> dict[str, Readback]:
+    return {
+        f"{section}.{name}": Readback(Stored.ECHOED, f"{sent}.{name}")
+        for name in names
+    }
+
+
+def _null_or_echoed(*names: str) -> dict[str, Readback]:
+    return {
+        f"{PCB_GOODS}.{name}": Readback(
+            Stored.NULL_OR_ECHOED, f"{PCB_GOODS}.{name}"
+        )
+        for name in names
+    }
+
+
+def _set_by_jlcpcb(section: str, *names: str) -> dict[str, Readback]:
+    return {f"{section}.{name}": Readback(Stored.SET_BY_JLCPCB) for name in names}
+
+
+SMT_CACHE = "smtGoodsCache"
+
+# Every field of the HALSPA read-back of 2026-12-01. The read-back answers
+# with data.pcbGoods and, once the BOM and CPL are uploaded,
+# data.smtGoodsCache; nested objects are compared field by field.
+READBACK: dict[str, Readback] = {
+    **_echoed(
+        PCB_GOODS,
+        PCB_GOODS,
+        "fileAccessId",
+        "stencilLayer",
+        "hdiGradeLevel",
+        "stencilPly",
+        "stencilNumber",
+        "stencilWidth",
+        "stencilLength",
+        "stencilCounts",
+        "adornColor",
+        "charFontColor",
+        "testProduct",
+        "needTechnics",
+        "sestencilCountX",
+        "sestencilCountY",
+        "halfHole",
+        "halfHoleNumber",
+        "goldFingerBevel",
+        "impedanceFlag",
+        "cuprumThickness",
+        "insideCuprumThickness",
+        "goldThickness",
+        "adornPut",
+        "orderRemark",
+        "technologyDiscernNum",
+        "stencilCompany",
+        "stencilLengthInch",
+        "stencilWidthInch",
+        "promptLanguageType",
+        "customerSestencilType",
+        "customerSestencilX",
+        "customerSestencilY",
+        "plateType",
+        "backToSingle",
+        "orderProductType",
+        "impedanceTemplateCode",
+        "stiffener",
+        "showTagValue",
+        "smtExclusiveAchieve",
+        "edaSoftware",
+        "autoConfirmProductionFile",
+        "columnSpacing",
+        "rowSpacing",
+        "columnSpacingInch",
+        "rowSpacingInch",
+        "qcShortFallHandling",
+        "shortFallQtyCondition",
+        "pcbCountersinkHoleInfo",
+        "backDrillingVO",
+        "markOnPcb.markOnPcbType",
+    ),
+    f"{PCB_GOODS}.isAddCustomerCode": Readback(
+        Stored.RECODED, f"{PCB_GOODS}.isAddCustomerCode", {"no": "nocode"}
+    ),
+    f"{PCB_GOODS}.adornBestrow": Readback(
+        Stored.RECODED, f"{PCB_GOODS}.adornBestrow", {3: "过孔塞油"}
+    ),
+    f"{PCB_GOODS}.goodsType": Readback(
+        Stored.RECODED, f"{PCB_GOODS}.goodsType", {4: 1}
+    ),
+    **_null_or_echoed(
+        "agreeShrinkHole",
+        "agreeSplitHole",
+        "edgeGrindingFlag",
+        "orderType",
+        "orderPlateBrandName",
+        "pcbAType",
+        "pcbBlindViaHoleInfoDTOList",
+    ),
+    **_set_by_jlcpcb(
+        PCB_GOODS,
+        "pcbGoodsAccessId",
+        "customerId",
+        "customerCode",
+        "technicsSize",
+        "technicsSizeInch",
+        "goldfingerThickness",
+        "shopCartPcbProcessEditorInfo",
+        "markOnPcb.serialQrCodeConfig",
+        "pressNumber",
+        "buriedNumber",
+        "historyStencilCounts",
+        "historyStencilWitdh",
+        "historyStencilLength",
+        "historyStencilType",
+        "stencilType",
+        "boardGrade",
+        "cascadeStructure",
+        "processGrade",
+        "deliveryExtend",
+        "productWeight",
+        "madeSmt",
+        "shoppingCartKeyId",
+        "gerberName",
+        "pcbAchieveTime",
+        "levelOne",
+        "levelTwo",
+        "levelThree",
+        "levelFour",
+        "levelFive",
+        "levelSix",
+        "batCountRemark",
+        "repeatOrderSceneCode",
+        "pcybColor",
+        "originFileAccessId",
+        "edaFileUuid",
+    ),
+    **_echoed(
+        SMT_CACHE,
+        SMT_GOODS,
+        "locaitonHole",
+        "patchType",
+        "patchLocation",
+        "spellBoardType",
+        "pcbAType",
+        "fiducials",
+        "confirmFile",
+        "increaseWidth",
+        "increaseLength",
+        "fixtureBackOrderFlag",
+        "steelBackOrderFlag",
+    ),
+    f"{SMT_CACHE}.allPatchNum": Readback(Stored.ECHOED, f"{SMT_GOODS}.pasteNumber"),
+    f"{SMT_CACHE}.pcbAchieveTime": Readback(
+        Stored.ECHOED, f"{PCB_GOODS}.achieveDate"
+    ),
+    f"{SMT_CACHE}.relevanceFileAccessId": Readback(
+        Stored.ECHOED, f"{PCB_GOODS}.fileAccessId"
+    ),
+    f"{SMT_CACHE}.autoConfirmDfmFlag": Readback(
+        Stored.ECHOED, f"{PCB_GOODS}.autoConfirmDfmFlag"
+    ),
+    **_set_by_jlcpcb(
+        SMT_CACHE,
+        "smtGoodsCacheKeyId",
+        "customerId",
+        "customerCode",
+        "smtGoodsCacheAccessId",
+        "relevanceGoodsKeyId",
+        "relevanceGoodsType",
+        "matchColumn",
+        "bomFileId",
+        "coordinateFileId",
+        "pasterFileId",
+        "createTime",
+        "updateTime",
+        "smtAchieveTime",
+        "matchStartTime",
+        "smtCategoryKeyId",
+        "smtCategoryEn",
+        "deleted",
+        "version",
+        "personalRemark",
+        "smtPersonalFileId",
+        "assistOrderCode",
+        "storeFixtureNum",
+        "reduceFixtureFeeFlag",
+        "reduceSteelFeeFlag",
+        "reorderSceneCode",
+        "reorderSceneDesc",
+        "relevanceOrderId",
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Mismatch:
+    """A stored field that differs from what was sent."""
+
+    field: str
+    sent: JsonValue
+    expected: JsonValue
+    stored: JsonValue
+
+
+@dataclass(frozen=True, slots=True)
+class ReadbackCheck:
+    """The outcome of comparing a read-back with what was sent."""
+
+    mismatches: tuple[Mismatch, ...]
+    # Stored fields READBACK does not know: the form has changed.
+    unknown: tuple[str, ...]
+    # Fields that could not be compared: absent from the read-back or from
+    # what was sent, or sent with a value whose stored code is not known.
+    unverified: tuple[str, ...]
+    # Read-back sections missing or null although their counterpart was
+    # sent: nothing in them was compared.
+    absent_sections: tuple[str, ...]
+
+
+# Each read-back section and the sent section it reports.
+_SECTIONS = {PCB_GOODS: PCB_GOODS, SMT_CACHE: SMT_GOODS}
+
+
+class _Absent:
+    """A field missing from what was sent, which may itself hold null."""
+
+
+_ABSENT = _Absent()
+
+
+def compare_readback(
+    sent: Mapping[str, Mapping[str, JsonValue]], stored: Mapping[str, JsonValue]
+) -> ReadbackCheck:
+    """Compare a read-back's ``data`` with the form state that was sent.
+
+    ``sent`` holds the ``pcbGoods`` and ``smtGoodsParam`` of the request.
+    """
+    fields: dict[str, JsonValue] = {}
+    sections = [name for name in _SECTIONS if isinstance(stored.get(name), dict)]
+    absent = [
+        name
+        for name, sent_name in _SECTIONS.items()
+        if name not in sections and sent_name in sent
+    ]
+    for name in sections:
+        _flatten(name, stored[name], fields)
+    mismatches: list[Mismatch] = []
+    unknown: list[str] = []
+    unverified: list[str] = []
+    for path, value in fields.items():
+        readback = READBACK.get(path)
+        if readback is None:
+            unknown.append(path)
+            continue
+        if readback.sent is None:
+            continue
+        sent_value = _lookup(sent, readback.sent)
+        if isinstance(sent_value, _Absent):
+            unverified.append(path)
+            continue
+        expected = sent_value
+        if readback.stored is Stored.RECODED:
+            if (
+                not isinstance(sent_value, (str, int, float))
+                or sent_value not in readback.recoding
+            ):
+                unverified.append(path)
+                continue
+            expected = readback.recoding[sent_value]
+        if readback.stored is Stored.NULL_OR_ECHOED and value is None:
+            continue
+        if not _same(value, expected):
+            mismatches.append(Mismatch(path, sent_value, expected, value))
+    for path, readback in READBACK.items():
+        if (
+            path not in fields
+            and path.split(".", 1)[0] in sections
+            and readback.stored in (Stored.ECHOED, Stored.RECODED)
+            and readback.sent
+            and not isinstance(_lookup(sent, readback.sent), _Absent)
+        ):
+            unverified.append(path)
+    return ReadbackCheck(
+        tuple(mismatches), tuple(unknown), tuple(unverified), tuple(absent)
+    )
+
+
+def _flatten(prefix: str, value: JsonValue, into: dict[str, JsonValue]) -> None:
+    if isinstance(value, dict):
+        for name, item in value.items():
+            _flatten(f"{prefix}.{name}", item, into)
+    else:
+        into[prefix] = value
+
+
+def _lookup(
+    sent: Mapping[str, Mapping[str, JsonValue]], path: str
+) -> JsonValue | _Absent:
+    section, *names = path.split(".")
+    if section not in sent:
+        return _ABSENT
+    value: JsonValue = dict(sent[section])
+    for name in names:
+        if not isinstance(value, dict) or name not in value:
+            return _ABSENT
+        value = value[name]
+    return value
+
+
+def _number(value: JsonValue) -> Decimal | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def _same(stored: JsonValue, expected: JsonValue) -> bool:
+    """Equal, reading numbers and numeric text alike: JLCPCB stores the
+    sent "1.6" as 1.6 and 2 as "2"."""
+    if isinstance(stored, bool) or isinstance(expected, bool):
+        return type(stored) is type(expected) and stored == expected
+    a, b = _number(stored), _number(expected)
+    if a is not None and b is not None:
+        return a == b
+    return stored == expected
