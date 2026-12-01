@@ -1,6 +1,8 @@
 """Tests for WebClient auth error handling and cookie selection."""
 
+import email
 import email.message
+import email.policy
 import json
 import urllib.request
 from pathlib import Path
@@ -451,3 +453,110 @@ class TestFormPost:
         assert request.data == b"fileId=fileId-2&calculationCostsType=1"
         assert request.get_header("Secretkey") == "keyId-2"
         assert result["data"]["head"] == "timeout"
+
+
+def _form_parts(request) -> list[tuple[str, str | None, str, bytes]]:
+    """Parse a multipart/form-data request into (name, filename, type, body)."""
+    head = f"Content-Type: {request.get_header('Content-type')}\r\n\r\n"
+    message = email.message_from_bytes(
+        head.encode() + request.data, policy=email.policy.HTTP
+    )
+    assert message.get_content_type() == "multipart/form-data"
+    return [
+        (
+            part.get_param("name", header="content-disposition"),
+            part.get_filename(),
+            part.get_content_type(),
+            part.get_payload(decode=True),
+        )
+        for part in message.iter_parts()
+    ]
+
+
+class TestUpload:
+    _CONTENT = b"PK\x03\x04 binary \xff\x00\r\n--not-a-boundary\r\n"
+
+    def _upload(self, tmp_path, filename: str, **kwargs):
+        file = tmp_path / filename
+        file.write_bytes(self._CONTENT)
+        client = WebClient([_SESSION, _XSRF])
+        responses = [_fixture("secret_update"), _fixture("upload_gerber")]
+        with _capture_requests(responses) as transport:
+            result = client.api_upload(file=file, host=CART_HOST, **kwargs)
+        return result, transport.call_args.args[0]
+
+    def test_gerber_zip(self, tmp_path):
+        result, request = self._upload(
+            tmp_path,
+            "gerbers.zip",
+            path=f"{_CORE}/file/uploadGerber",
+            file_field="gerberFile",
+            fields={"calculationCostsType": "1"},
+        )
+
+        assert request.full_url == (
+            "https://cart.jlcpcb.com/api/overseas-core-platform/file/uploadGerber"
+        )
+        assert request.get_method() == "POST"
+        assert _form_parts(request) == [
+            ("gerberFile", "gerbers.zip", "application/zip", self._CONTENT),
+            ("calculationCostsType", None, "text/plain", b"1"),
+        ]
+        assert request.get_header("Secretkey") == "keyId-2"
+        assert _cookie_pairs(request) == [("JLCPCB_SESSION_ID", "session")]
+        assert result["data"]["fileId"] == "fileId-2"
+
+    def test_bom_with_query_parameter(self, tmp_path):
+        _, request = self._upload(
+            tmp_path,
+            "bom.csv",
+            path=f"{_CORE}/bomCpl/upload/file",
+            params={"fileType": "bom"},
+            file_field="bomCplFile",
+            fields={"multiSheetCheckFlag": "true"},
+        )
+
+        assert request.full_url == (
+            "https://cart.jlcpcb.com/api/overseas-core-platform"
+            "/bomCpl/upload/file?fileType=bom"
+        )
+        assert _form_parts(request) == [
+            ("bomCplFile", "bom.csv", "text/csv", self._CONTENT),
+            ("multiSheetCheckFlag", None, "text/plain", b"true"),
+        ]
+
+    def test_upload_gets_a_longer_timeout_than_other_calls(self, tmp_path):
+        file = tmp_path / "gerbers.zip"
+        file.write_bytes(self._CONTENT)
+        client = WebClient([_SESSION, _XSRF])
+        responses = [
+            _fixture("secret_update"),
+            _fixture("upload_gerber"),
+            {"success": True},
+        ]
+
+        with _capture_requests(responses) as transport:
+            client.api_upload(
+                f"{_CORE}/file/uploadGerber",
+                file_field="gerberFile",
+                file=file,
+                fields={},
+                host=CART_HOST,
+            )
+            client.api_get("/orders")
+
+        timeouts = [c.args[0].timeout for c in transport.call_args_list]
+        assert timeouts == [30, 300, 30]
+
+    def test_unknown_file_type_is_sent_as_octet_stream(self, tmp_path):
+        _, request = self._upload(
+            tmp_path,
+            "board.gerbers",
+            path=f"{_CORE}/file/uploadGerber",
+            file_field="gerberFile",
+            fields={},
+        )
+
+        assert _form_parts(request) == [
+            ("gerberFile", "board.gerbers", "application/octet-stream", self._CONTENT),
+        ]

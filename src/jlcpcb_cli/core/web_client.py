@@ -6,10 +6,12 @@ only to the hosts its domain matches (RFC 6265, section 5.1.3).
 """
 
 import json
+import mimetypes
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from pathlib import Path
 
 from jlcpcb_cli.core.cookies import JLCPCB_HOST, Cookie
 
@@ -24,6 +26,10 @@ class _StaleSecretKeyError(JlcpcbAPIError):
 BASE_URL = f"https://{JLCPCB_HOST}"
 CART_HOST = f"cart.{JLCPCB_HOST}"
 _JSON = "application/json"
+_REQUEST_TIMEOUT = 30
+# urllib's timeout also bounds sending the body, and gerber zips run to
+# several megabytes.
+_UPLOAD_TIMEOUT = 300
 _XSRF_COOKIE = "XSRF-TOKEN"
 _USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -84,6 +90,7 @@ class WebClient:
         data: bytes | None = None,
         content_type: str = _JSON,
         headers: dict[str, str] | None = None,
+        timeout: float = _REQUEST_TIMEOUT,
     ) -> dict:
         hdrs: dict[str, str] = {}
         cookie_header = self._cookie_header(url)
@@ -98,7 +105,7 @@ class WebClient:
         req = urllib.request.Request(url, data=data, headers=hdrs)
 
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as e:
             if e.code == 460:
@@ -156,6 +163,22 @@ class WebClient:
             "application/x-www-form-urlencoded",
         )
 
+    def api_upload(
+        self,
+        path: str,
+        *,
+        file_field: str,
+        file: Path,
+        fields: dict[str, str],
+        params: dict[str, str] | None = None,
+        host: str = JLCPCB_HOST,
+    ) -> dict:
+        """Upload a file and form fields as an authenticated multipart POST."""
+        body, content_type = _multipart_form(file_field, file, fields)
+        return self._api_request(
+            _api_url(host, path, params), body, content_type, _UPLOAD_TIMEOUT
+        )
+
     def api_get(
         self,
         path: str,
@@ -167,25 +190,30 @@ class WebClient:
         return self._api_request(_api_url(host, path, params))
 
     def _api_request(
-        self, url: str, data: bytes | None = None, content_type: str = _JSON
+        self,
+        url: str,
+        data: bytes | None = None,
+        content_type: str = _JSON,
+        timeout: float = _REQUEST_TIMEOUT,
     ) -> dict:
         self._ensure_secret_key()
         try:
-            result = self._send_with_key(url, data, content_type)
+            result = self._send_with_key(url, data, content_type, timeout)
         except _StaleSecretKeyError:
             self._refresh_secret_key()
-            result = self._send_with_key(url, data, content_type)
+            result = self._send_with_key(url, data, content_type, timeout)
         self._check_success(result)
         return result
 
     def _send_with_key(
-        self, url: str, data: bytes | None, content_type: str
+        self, url: str, data: bytes | None, content_type: str, timeout: float
     ) -> dict:
         result = self._http_request(
             url,
             data=data,
             content_type=content_type,
             headers=self._auth_headers(),
+            timeout=timeout,
         )
         self._check_stale_key(result)
         return result
@@ -196,6 +224,29 @@ def _api_url(host: str, path: str, params: dict[str, str] | None = None) -> str:
     if params:
         url += "?" + urllib.parse.urlencode(params)
     return url
+
+
+def _multipart_form(
+    file_field: str, file: Path, fields: dict[str, str]
+) -> tuple[bytes, str]:
+    """Encode a file part, then the fields, as multipart/form-data."""
+    boundary = uuid.uuid4().hex
+    file_type = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+    file_head = (
+        f'Content-Disposition: form-data; name="{file_field}"; '
+        f'filename="{file.name}"\r\n'
+        f"Content-Type: {file_type}"
+    )
+    parts = [(file_head, file.read_bytes())] + [
+        (f'Content-Disposition: form-data; name="{name}"', value.encode())
+        for name, value in fields.items()
+    ]
+    body = b"".join(
+        f"--{boundary}\r\n{head}\r\n\r\n".encode() + content + b"\r\n"
+        for head, content in parts
+    )
+    body += f"--{boundary}--\r\n".encode()
+    return body, f"multipart/form-data; boundary={boundary}"
 
 
 def get_web_client() -> WebClient:
