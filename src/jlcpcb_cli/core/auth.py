@@ -6,12 +6,17 @@ import cost.
 """
 
 import json
+import os
+import sys
 import time
 from pathlib import Path
+
+from jlcpcb_cli.core.cookies import is_jlcpcb_cookie
 
 COOKIE_DIR = Path.home() / ".jlcpcb-cli"
 CHROME_PROFILE_DIR = COOKIE_DIR / "chrome-profile"
 COOKIES_FILE = COOKIE_DIR / "browser-cookies.json"
+COOKIES_FILE_MODE = 0o600
 STORAGE_STATE_FILE = COOKIE_DIR / "storage-state.json"
 
 ORDERS_URL = "https://jlcpcb.com/user-center/orders"
@@ -23,25 +28,49 @@ ORDERS_URL = "https://jlcpcb.com/user-center/orders"
 # is in fact authenticated).
 AUTH_COOKIE = "jlc_session_customer_code"
 
+FAR_FUTURE_EXPIRY = 2147483647  # 2038-01-19
+
 
 def _ensure_dirs() -> None:
     COOKIE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
 
 
 def save_browser_cookies(cookies: list[dict]) -> None:
-    """Save browser cookies to a JSON file."""
+    """Save browser cookies to a JSON file readable by the owner only."""
     _ensure_dirs()
-    COOKIES_FILE.write_text(json.dumps(cookies))
+    fd = os.open(
+        COOKIES_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, COOKIES_FILE_MODE
+    )
+    with os.fdopen(fd, "w") as f:
+        # The creation mode does not apply to a file that already exists.
+        os.fchmod(f.fileno(), COOKIES_FILE_MODE)
+        f.write(json.dumps(cookies))
 
 
 def load_browser_cookies() -> list[dict]:
-    """Load saved browser cookies."""
+    """Load saved JLCPCB cookies.
+
+    Earlier versions saved every cookie of the login profile. A file holding
+    other sites' cookies is rewritten without them, so their sessions leave
+    the disk without the user having to log in again.
+    """
     if not COOKIES_FILE.exists():
         return []
     try:
-        return json.loads(COOKIES_FILE.read_text())
+        cookies = json.loads(COOKIES_FILE.read_text())
     except (json.JSONDecodeError, OSError):
         return []
+    jlcpcb_cookies = [c for c in cookies if is_jlcpcb_cookie(c)]
+    if len(jlcpcb_cookies) != len(cookies):
+        try:
+            save_browser_cookies(jlcpcb_cookies)
+        except OSError as e:
+            print(
+                f"Warning: could not rewrite {COOKIES_FILE} without other sites' "
+                f"cookies ({e.strerror}); they are not sent anywhere.",
+                file=sys.stderr,
+            )
+    return jlcpcb_cookies
 
 
 def _has_auth_cookie(cookies: list[dict]) -> bool:
@@ -52,7 +81,7 @@ def _has_auth_cookie(cookies: list[dict]) -> bool:
 def login() -> None:
     """Launch browser for interactive JLCPCB login.
 
-    Saves all cookies (including httpOnly) to a JSON file
+    Saves JLCPCB's cookies (including httpOnly) to a JSON file
     that the HTTP client can load for subsequent API calls.
     """
     from playwright.sync_api import sync_playwright
@@ -88,21 +117,26 @@ def login() -> None:
             # Wait for post-login API calls to complete
             page.wait_for_timeout(2000)
 
+            # The profile also holds other sites' cookies (Google sign-in,
+            # trackers); only JLCPCB's are made persistent and saved.
+            cookies = context.cookies()
+            jlcpcb_cookies = [c for c in cookies if is_jlcpcb_cookie(c)]
+
             # Convert session cookies (expires=-1) to persistent cookies
             # so they survive browser restarts. Playwright's persistent
             # context doesn't restore session cookies (unlike Chrome).
-            FAR_FUTURE = 2147483647  # 2038-01-19
-            cookies = context.cookies()
-            session_cookies = [c for c in cookies if c.get("expires", -1) <= 0]
+            session_cookies = [
+                c for c in jlcpcb_cookies if c.get("expires", -1) <= 0
+            ]
             if session_cookies:
                 for c in session_cookies:
-                    c["expires"] = FAR_FUTURE
+                    c["expires"] = FAR_FUTURE_EXPIRY
                 context.clear_cookies()
                 context.add_cookies(cookies)
 
             # Save cookies to JSON for the HTTP client
-            save_browser_cookies(cookies)
-            print(f"Login successful. {len(cookies)} cookies saved.")
+            save_browser_cookies(jlcpcb_cookies)
+            print(f"Login successful. {len(jlcpcb_cookies)} cookies saved.")
         finally:
             context.close()
 

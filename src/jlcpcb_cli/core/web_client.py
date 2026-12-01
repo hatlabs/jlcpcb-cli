@@ -1,7 +1,8 @@
 """HTTP client for JLCPCB web API endpoints.
 
 Uses cookies saved during interactive browser login to authenticate
-direct HTTP requests to jlcpcb.com.
+direct HTTP requests to jlcpcb.com. Each cookie is sent only to the hosts
+its domain matches (RFC 6265, section 5.1.3).
 """
 
 import json
@@ -9,6 +10,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+
+from jlcpcb_cli.core.cookies import JLCPCB_HOST, Cookie
 
 
 class JlcpcbAPIError(Exception):
@@ -18,7 +21,8 @@ class JlcpcbAPIError(Exception):
 class _StaleSecretKeyError(JlcpcbAPIError):
     """Raised when the secret key appears stale and should be refreshed."""
 
-BASE_URL = "https://jlcpcb.com"
+BASE_URL = f"https://{JLCPCB_HOST}"
+_XSRF_COOKIE = "XSRF-TOKEN"
 _USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -32,19 +36,28 @@ class WebClient:
     """Makes authenticated API calls to jlcpcb.com via direct HTTP."""
 
     def __init__(self, cookies: list[dict]):
-        self._cookies = {c["name"]: c["value"] for c in cookies}
+        self._cookies = [Cookie.from_saved(c) for c in cookies]
         self._secret_key: str | None = None
 
-    def _cookie_header(self) -> str:
-        return "; ".join(f"{k}={v}" for k, v in self._cookies.items())
+    def _cookies_for(self, url: str) -> list[Cookie]:
+        host = urllib.parse.urlsplit(url).hostname or ""
+        return [c for c in self._cookies if c.is_sent_to(host)]
+
+    def _cookie_header(self, url: str) -> str:
+        return "; ".join(f"{c.name}={c.value}" for c in self._cookies_for(url))
 
     def _xsrf_token(self) -> str:
-        token = self._cookies.get("XSRF-TOKEN")
-        if not token:
+        # The header must carry the token of the first XSRF-TOKEN cookie the
+        # request sends, which is the one the server compares it with.
+        token = next(
+            (c for c in self._cookies_for(BASE_URL) if c.name == _XSRF_COOKIE),
+            None,
+        )
+        if token is None or not token.value:
             raise JlcpcbAPIError(
                 "No XSRF-TOKEN cookie. Run 'jlcpcb-cli login' to re-authenticate."
             )
-        return urllib.parse.unquote(token)
+        return urllib.parse.unquote(token.value)
 
     def _refresh_secret_key(self) -> str:
         key_id = uuid.uuid4().hex
@@ -68,10 +81,11 @@ class WebClient:
         data: bytes | None = None,
         headers: dict[str, str] | None = None,
     ) -> dict:
-        hdrs = {
-            "Cookie": self._cookie_header(),
-            "User-Agent": _USER_AGENT,
-        }
+        hdrs: dict[str, str] = {}
+        cookie_header = self._cookie_header(url)
+        if cookie_header:
+            hdrs["Cookie"] = cookie_header
+        hdrs["User-Agent"] = _USER_AGENT
         if data is not None:
             hdrs["Content-Type"] = "application/json"
         if headers:

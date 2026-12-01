@@ -1,6 +1,7 @@
 """Tests for jlcpcb_cli.core.auth."""
 
 import json
+import os
 
 import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -237,6 +238,61 @@ def test_login_clears_stale_auth_cookie_before_detecting_login(
     assert context.closed
 
 
+_SESSION_EXPIRY = -1
+_PERSISTENT_EXPIRY = 1_900_000_000
+
+
+def _browser_cookie(name, domain, expires=_SESSION_EXPIRY):
+    return {"name": name, "value": "x", "domain": domain, "expires": expires}
+
+
+_JLCPCB_COOKIES = [
+    _browser_cookie("JLCPCB_SESSION_ID", ".jlcpcb.com"),
+    _browser_cookie("XSRF-TOKEN", "jlcpcb.com"),
+    _browser_cookie("lang", "passport.jlcpcb.com", _PERSISTENT_EXPIRY),
+]
+_OTHER_COOKIES = [
+    _browser_cookie("SID", ".google.com"),
+    _browser_cookie("li_gc", ".linkedin.com", _PERSISTENT_EXPIRY),
+    _browser_cookie("lookalike", "evil-jlcpcb.com"),
+    _browser_cookie("lookalike", ".jlcpcb.com.example.org"),
+]
+
+
+def _expiries(cookies):
+    return {(c["name"], c["domain"]): c["expires"] for c in cookies}
+
+
+def test_login_saves_only_jlcpcb_cookies(monkeypatch, isolated_cookie_dir, capsys):
+    jar = _FakeJar(_JLCPCB_COOKIES + _OTHER_COOKIES)
+    context = _FakeLoginContext(jar, _FakeLoginPage())
+    monkeypatch.setattr(
+        "playwright.sync_api.sync_playwright",
+        lambda: _FakeSyncPlaywright(context),
+    )
+    auth_cookie = _browser_cookie(auth.AUTH_COOKIE, ".jlcpcb.com")
+    monkeypatch.setattr(
+        auth,
+        "_wait_for_login",
+        lambda ctx, page: ctx.add_cookies(ctx.cookies() + [auth_cookie]),
+    )
+
+    auth.login()
+
+    far = auth.FAR_FUTURE_EXPIRY
+    assert _expiries(json.loads(isolated_cookie_dir.read_text())) == {
+        ("JLCPCB_SESSION_ID", ".jlcpcb.com"): far,
+        ("XSRF-TOKEN", "jlcpcb.com"): far,
+        ("lang", "passport.jlcpcb.com"): _PERSISTENT_EXPIRY,
+        (auth.AUTH_COOKIE, ".jlcpcb.com"): far,
+    }
+    in_browser = _expiries(jar.cookies())
+    assert in_browser[("SID", ".google.com")] == _SESSION_EXPIRY
+    assert in_browser[("lookalike", "evil-jlcpcb.com")] == _SESSION_EXPIRY
+    assert in_browser[("JLCPCB_SESSION_ID", ".jlcpcb.com")] == far
+    assert "4 cookies saved" in capsys.readouterr().out
+
+
 # ---------------------------------------------------------------------------
 # save_browser_cookies / load_browser_cookies round-trip
 # ---------------------------------------------------------------------------
@@ -257,6 +313,56 @@ def test_save_then_load_round_trip(isolated_cookie_dir):
     ]
     save_browser_cookies(payload)
     assert load_browser_cookies() == payload
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_save_writes_file_readable_by_owner_only(isolated_cookie_dir, existing):
+    if existing:
+        isolated_cookie_dir.write_text("[]")
+        isolated_cookie_dir.chmod(0o644)
+
+    save_browser_cookies([{"name": "a", "value": "b", "domain": "jlcpcb.com"}])
+
+    assert isolated_cookie_dir.stat().st_mode & 0o777 == 0o600
+
+
+def test_load_drops_other_sites_cookies_and_rewrites_file(isolated_cookie_dir):
+    isolated_cookie_dir.write_text(json.dumps(_JLCPCB_COOKIES + _OTHER_COOKIES))
+    isolated_cookie_dir.chmod(0o644)
+
+    assert load_browser_cookies() == _JLCPCB_COOKIES
+    assert json.loads(isolated_cookie_dir.read_text()) == _JLCPCB_COOKIES
+    assert isolated_cookie_dir.stat().st_mode & 0o777 == 0o600
+
+
+def test_load_does_not_rewrite_file_holding_only_jlcpcb_cookies(
+    isolated_cookie_dir,
+):
+    isolated_cookie_dir.write_text(json.dumps(_JLCPCB_COOKIES))
+    os.utime(isolated_cookie_dir, ns=(0, 0))
+
+    assert load_browser_cookies() == _JLCPCB_COOKIES
+    assert isolated_cookie_dir.stat().st_mtime_ns == 0
+
+
+def test_load_drops_cookie_records_without_a_domain(isolated_cookie_dir):
+    isolated_cookie_dir.write_text(
+        json.dumps(_JLCPCB_COOKIES + [{"name": "nodomain", "value": "v"}])
+    )
+
+    assert load_browser_cookies() == _JLCPCB_COOKIES
+
+
+def test_load_keeps_going_when_rewrite_fails(isolated_cookie_dir, monkeypatch, capsys):
+    isolated_cookie_dir.write_text(json.dumps(_JLCPCB_COOKIES + _OTHER_COOKIES))
+
+    def denied(_cookies):
+        raise PermissionError(13, "Permission denied", str(isolated_cookie_dir))
+
+    monkeypatch.setattr(auth, "save_browser_cookies", denied)
+
+    assert load_browser_cookies() == _JLCPCB_COOKIES
+    assert "other sites' cookies" in capsys.readouterr().err
 
 
 def test_load_returns_empty_when_file_missing(isolated_cookie_dir):
