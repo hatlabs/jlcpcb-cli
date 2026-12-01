@@ -458,6 +458,67 @@ class TestFormPost:
         assert result["data"]["head"] == "timeout"
 
 
+class TestStaleKeyRetry:
+    """A body code 401 or 403 makes the client fetch a new key and resend."""
+
+    _STALE = {"success": False, "code": 401}
+    _NEW_KEY = {"success": True, "code": 200, "data": {"keyId": "keyId-3"}}
+
+    def _attempts(self, call) -> list:
+        client = WebClient([_SESSION, _XSRF])
+        responses = [
+            _fixture("secret_update"),
+            self._STALE,
+            self._NEW_KEY,
+            {"success": True},
+        ]
+        with _capture_requests(responses) as transport:
+            call(client)
+        assert _hosts(transport) == [JLCPCB_HOST, CART_HOST] * 2
+        requests = [c.args[0] for c in transport.call_args_list]
+        return [r for r in requests if r.host == CART_HOST]
+
+    @staticmethod
+    def _assert_resent_with_new_key(first, retried, content_type: str) -> None:
+        assert retried.full_url == first.full_url
+        assert retried.data == first.data
+        assert first.get_header("Content-type").startswith(content_type)
+        assert retried.get_header("Content-type") == first.get_header("Content-type")
+        assert first.get_header("Secretkey") == "keyId-2"
+        assert retried.get_header("Secretkey") == "keyId-3"
+
+    def test_form_post_is_resent(self):
+        first, retried = self._attempts(
+            lambda c: c.api_post_form(
+                f"{_CORE}/order/analysisGerber",
+                {"fileId": "fileId-2", "calculationCostsType": "1"},
+                host=CART_HOST,
+            )
+        )
+
+        assert first.data == b"fileId=fileId-2&calculationCostsType=1"
+        self._assert_resent_with_new_key(
+            first, retried, "application/x-www-form-urlencoded"
+        )
+
+    def test_upload_is_resent(self, tmp_path):
+        file = tmp_path / "gerbers.zip"
+        file.write_bytes(b"PK\x03\x04 gerbers")
+
+        first, retried = self._attempts(
+            lambda c: c.api_upload(
+                f"{_CORE}/file/uploadGerber",
+                file_field="gerberFile",
+                file=file,
+                fields={"calculationCostsType": "1"},
+                host=CART_HOST,
+            )
+        )
+
+        assert b"PK\x03\x04 gerbers" in first.data
+        self._assert_resent_with_new_key(first, retried, "multipart/form-data")
+
+
 def _form_parts(request) -> list[tuple[str, str | None, str, bytes]]:
     """Parse a multipart/form-data request into (name, filename, type, body)."""
     head = f"Content-Type: {request.get_header('Content-type')}\r\n\r\n"
