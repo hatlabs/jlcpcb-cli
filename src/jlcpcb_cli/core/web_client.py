@@ -8,10 +8,12 @@ only to the hosts its domain matches (RFC 6265, section 5.1.3).
 import http.client
 import json
 import mimetypes
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import IO
 
@@ -341,6 +343,32 @@ def _multipart_form(
     )
     body += f"--{boundary}--\r\n".encode()
     return body, f"multipart/form-data; boundary={boundary}"
+
+
+def poll_until(
+    fetch: Callable[[], dict],
+    done: Callable[[dict], bool],
+    *,
+    job: str,
+    interval: float,
+    timeout: float,
+) -> dict:
+    """Call ``fetch`` every ``interval`` seconds until ``done`` accepts its result.
+
+    Errors from ``fetch`` end the polling. Raises JlcpcbAPIError naming the
+    job once ``timeout`` seconds have passed without a done result.
+    """
+    start = time.monotonic()
+    while True:
+        result = fetch()
+        if done(result):
+            return result
+        waited = time.monotonic() - start
+        if waited >= timeout:
+            raise JlcpcbAPIError(
+                f"Timed out waiting for {job} after {waited:.0f} s."
+            )
+        time.sleep(interval)
 
 
 def get_web_client() -> WebClient:

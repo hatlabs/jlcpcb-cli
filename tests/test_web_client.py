@@ -6,7 +6,7 @@ import email.policy
 import json
 import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -18,6 +18,7 @@ from jlcpcb_cli.core.web_client import (
     JlcpcbRefusedError,
     WebClient,
     get_web_client,
+    poll_until,
 )
 
 _CART_FIXTURES = Path(__file__).parent / "fixtures" / "cart"
@@ -719,3 +720,115 @@ class TestRefusals:
                 client.api_get("/orders")
 
         assert not isinstance(raised.value, JlcpcbRefusedError)
+
+
+class _FakeClock:
+    """Stands in for the time module: sleeping advances the clock."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch) -> _FakeClock:
+    fake = _FakeClock()
+    monkeypatch.setattr(web_client, "time", fake)
+    return fake
+
+
+_RUNNING = _fixture("analysis_gerber_running")
+_DETECTED = _fixture("analysis_gerber_done")
+
+
+def _gerber_detected(response: dict) -> bool:
+    return response["data"]["head"] != "timeout"
+
+
+class TestPollUntil:
+    def test_returns_the_done_response_after_two_running(self, clock):
+        responses = iter([_RUNNING, _RUNNING, _DETECTED])
+
+        result = poll_until(
+            lambda: next(responses),
+            _gerber_detected,
+            job="gerber detection",
+            interval=2,
+            timeout=300,
+        )
+
+        assert result == _DETECTED
+        assert clock.sleeps == [2, 2]
+
+    def test_done_at_once_does_not_sleep(self, clock):
+        result = poll_until(
+            lambda: _DETECTED,
+            _gerber_detected,
+            job="gerber detection",
+            interval=2,
+            timeout=300,
+        )
+
+        assert result == _DETECTED
+        assert clock.sleeps == []
+
+    def test_timeout_names_the_job_and_time_waited(self, clock):
+        fetched_at: list[float] = []
+
+        def fetch() -> dict:
+            fetched_at.append(clock.now)
+            return _RUNNING
+
+        with pytest.raises(JlcpcbAPIError, match=r"gerber detection.* 10 s"):
+            poll_until(
+                fetch,
+                _gerber_detected,
+                job="gerber detection",
+                interval=2,
+                timeout=10,
+            )
+
+        assert fetched_at == [1000, 1002, 1004, 1006, 1008, 1010]
+
+    def test_an_error_while_polling_ends_it(self, clock):
+        refusal = JlcpcbRefusedError("cart.jlcpcb.com/api/x", 403, "text/html")
+        fetch = Mock(side_effect=[_RUNNING, refusal, _DETECTED])
+
+        with pytest.raises(JlcpcbRefusedError):
+            poll_until(
+                fetch,
+                _gerber_detected,
+                job="gerber detection",
+                interval=2,
+                timeout=300,
+            )
+
+        assert fetch.call_count == 2
+        assert clock.sleeps == [2]
+
+    def test_polls_gerber_detection_through_the_client(self, clock):
+        client = WebClient([_SESSION, _XSRF])
+        responses = [_fixture("secret_update"), _RUNNING, _RUNNING, _DETECTED]
+
+        with _capture_requests(responses) as transport:
+            result = poll_until(
+                lambda: client.api_post_form(
+                    f"{_CORE}/order/analysisGerber",
+                    {"fileId": "fileId-2", "calculationCostsType": "1"},
+                    host=CART_HOST,
+                ),
+                _gerber_detected,
+                job="gerber detection",
+                interval=2,
+                timeout=300,
+            )
+
+        assert result["data"]["stencilLayer"] == "4"
+        assert _hosts(transport) == [JLCPCB_HOST] + [CART_HOST] * 3
