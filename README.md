@@ -130,7 +130,7 @@ JLCPCB groups orders into **batches** (prefixed `W`). A batch may contain multip
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.14+
 - Playwright (only for `jlcpcb-cli login`): the `login` extra
 - WeasyPrint (only for `--download` PDF generation): the `pdf` extra
   - Requires system libraries: `brew install pango` (macOS) or `apt install libpango-1.0-0` (Debian/Ubuntu)
