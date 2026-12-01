@@ -61,6 +61,10 @@ class ProjectConfig:
     gerbers: OutputFile
     bom: OutputFile
     cpl: OutputFile
+    # The LCSC number the BOM gives each designator, "" for none.
+    bom_parts: Mapping[str, str]
+    # The designators the CPL places, in its order.
+    cpl_designators: tuple[str, ...]
     layers: int
     options: dict[str, ConfigValue]
     payload: Payload
@@ -88,7 +92,7 @@ def load_project_config(path: Path) -> ProjectConfig:
         raise ConfigError(_message(path, problems + exc.problems)) from None
     if problems:
         raise ConfigError(_message(path, problems))
-    problems = _file_problems(paths, encoded)
+    problems, bom_parts, cpl_designators = _check_files(paths, encoded)
     if problems:
         raise ConfigError(_message(path, problems))
     board = paths["board.kicad_pcb"]
@@ -102,6 +106,8 @@ def load_project_config(path: Path) -> ProjectConfig:
         gerbers=_describe(outputs["gerbers"]),
         bom=_describe(outputs["bom"]),
         cpl=_describe(outputs["cpl"]),
+        bom_parts=bom_parts,
+        cpl_designators=cpl_designators,
         layers=layers,
         options=encoded.options,
         payload=encoded.payload,
@@ -165,7 +171,11 @@ def _paths(
     return paths, problems
 
 
-def _file_problems(paths: Mapping[str, Path], encoded: EncodedOptions) -> list[str]:
+def _check_files(
+    paths: Mapping[str, Path], encoded: EncodedOptions
+) -> tuple[list[str], dict[str, str], tuple[str, ...]]:
+    """The problems with the files the config names, the BOM's parts and the
+    designators the CPL places."""
     problems = []
     for key, path in paths.items():
         if not path.exists():
@@ -175,19 +185,19 @@ def _file_problems(paths: Mapping[str, Path], encoded: EncodedOptions) -> list[s
     gerbers, bom, cpl = (paths[f"files.{key}"] for key in _OUTPUTS)
     if gerbers.is_file() and not zipfile.is_zipfile(gerbers):
         problems.append(f"files.gerbers: {gerbers} is not a zip file")
+    bom_parts: dict[str, str] = {}
     if bom.is_file():
         try:
-            if len(_csv_rows(bom)) < 2:
-                problems.append(f"files.bom: {bom} has no data rows")
+            bom_parts = _bom_parts(bom)
         except ValueError as exc:
             problems.append(f"files.bom: {exc}")
     if not cpl.is_file():
-        return problems
+        return problems, bom_parts, ()
     try:
-        placements = _placements(cpl)
+        placements, placed = _placements(cpl)
     except ValueError as exc:
         problems.append(f"files.cpl: {exc}")
-        return problems
+        return problems, bom_parts, ()
     assembled = str(encoded.payload[SMT_GOODS]["patchLocation"])
     for side, count in placements.items():
         if side not in assembled:
@@ -195,7 +205,7 @@ def _file_problems(paths: Mapping[str, Path], encoded: EncodedOptions) -> list[s
                 f'pcba.side: "{encoded.options["pcba.side"]}" leaves out the '
                 f"{count} {_SIDE_NAMES[side]}-side placements in {cpl}"
             )
-    return problems
+    return problems, bom_parts, placed
 
 
 def _csv_rows(path: Path) -> list[list[str]]:
@@ -207,18 +217,48 @@ def _csv_rows(path: Path) -> list[list[str]]:
         raise ValueError(f"{path} is not a UTF-8 CSV file") from None
 
 
-def _placements(cpl: Path) -> dict[str, int]:
-    """The number of placements on each side, by patchLocation letter."""
+def _bom_parts(bom: Path) -> dict[str, str]:
+    """The LCSC number the BOM gives each designator, "" for none.
+
+    JLCPCB's BOM analysis names only the part it matched; the submission
+    checks that part against these.
+    """
+    rows = _csv_rows(bom)
+    if len(rows) < 2:
+        raise ValueError(f"{bom} has no data rows")
+    header = [name.strip().lower() for name in rows[0]]
+    missing = [name for name in ("Designator", "LCSC") if name.lower() not in header]
+    if missing:
+        raise ValueError(f"{bom} has no {' or '.join(missing)} column")
+    designators, lcsc = header.index("designator"), header.index("lcsc")
+    parts: dict[str, str] = {}
+    for row in rows[1:]:
+        number = row[lcsc].strip() if lcsc < len(row) else ""
+        names = row[designators] if designators < len(row) else ""
+        for name in names.split(","):
+            if name.strip():
+                parts[name.strip()] = number
+    return parts
+
+
+def _placements(cpl: Path) -> tuple[dict[str, int], tuple[str, ...]]:
+    """The number of placements on each side, by patchLocation letter, and
+    the designators placed, in CPL order."""
     rows = _csv_rows(cpl)
     if len(rows) < 2:
         raise ValueError(f"{cpl} has no data rows")
     header = [name.strip().lower() for name in rows[0]]
-    if "layer" not in header:
-        raise ValueError(f"{cpl} has no Layer column")
-    column = header.index("layer")
+    missing = [name for name in ("Designator", "Layer") if name.lower() not in header]
+    if missing:
+        raise ValueError(f"{cpl} has no {' or '.join(missing)} column")
+    column, designator = header.index("layer"), header.index("designator")
     counts: dict[str, int] = {}
+    placed: list[str] = []
     unknown = set()
     for row in rows[1:]:
+        name = row[designator].strip() if designator < len(row) else ""
+        if name:
+            placed.append(name)
         value = row[column].strip() if column < len(row) else ""
         side = _CPL_SIDES.get(value.lower())
         if side is None:
@@ -230,7 +270,7 @@ def _placements(cpl: Path) -> dict[str, int]:
             f"{cpl} has unknown Layer values {', '.join(map(repr, sorted(unknown)))}"
             "; JLCPCB takes T, B, Top or Bottom"
         )
-    return counts
+    return counts, tuple(placed)
 
 
 def _sheets(root: Path) -> list[Path]:

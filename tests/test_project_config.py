@@ -812,12 +812,51 @@ class TestOutputFiles:
             load_project_config(path)
 
         assert "bom.csv" in str(exc.value)
+        assert "no data rows" in str(exc.value)
 
     def test_empty_bom_is_rejected(self, tmp_path):
         path = _project(tmp_path, bom="")
 
-        with pytest.raises(ConfigError, match="files.bom"):
+        with pytest.raises(ConfigError, match="files.bom") as exc:
             load_project_config(path)
+
+        assert "no data rows" in str(exc.value)
+
+    @pytest.mark.parametrize(
+        ("header", "missing"),
+        [
+            ("Comment,Designator,Footprint", "LCSC"),
+            ("Comment,Footprint,LCSC", "Designator"),
+        ],
+    )
+    def test_bom_without_designator_or_lcsc_column_is_rejected(
+        self, tmp_path, header, missing
+    ):
+        bom = f"{header}\r\n3.3k,R1,C22978\r\n"
+        path = _project(tmp_path, bom=bom)
+
+        with pytest.raises(ConfigError, match="files.bom") as exc:
+            load_project_config(path)
+
+        assert f"no {missing} column" in str(exc.value)
+
+    def test_bom_column_problem_is_reported_with_the_others(self, tmp_path):
+        bom = "Comment,Designator,Footprint\r\n3.3k,R1,R_0603\r\n"
+        path = _project(tmp_path, bom=bom, cpl=_CPL_HEADER + "\r\n")
+
+        with pytest.raises(ConfigError) as exc:
+            load_project_config(path)
+
+        assert "files.bom" in str(exc.value)
+        assert "files.cpl" in str(exc.value)
+
+    def test_bom_parts_map_each_designator_to_its_lcsc_number(self, tmp_path):
+        bom = 'Comment,Designator,Footprint,LCSC\r\n3.3k,"R1, R2",R_0603,C22978\r\n'
+        bom += "TP,TP1,TestPoint,\r\n"
+
+        loaded = load_project_config(_project(tmp_path, bom=bom))
+
+        assert loaded.bom_parts == {"R1": "C22978", "R2": "C22978", "TP1": ""}
 
     def test_bom_that_is_not_text_is_rejected(self, tmp_path):
         path = _project(tmp_path)
@@ -833,6 +872,19 @@ class TestOutputFiles:
             load_project_config(path)
 
         assert "Layer" in str(exc.value)
+
+    def test_cpl_without_a_designator_column_is_rejected(self, tmp_path):
+        path = _project(tmp_path, cpl="Mid X,Mid Y,Layer,Rotation\r\n1,1,T,0\r\n")
+
+        with pytest.raises(ConfigError, match="files.cpl") as exc:
+            load_project_config(path)
+
+        assert "no Designator column" in str(exc.value)
+
+    def test_cpl_designators_are_read_in_order(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        assert loaded.cpl_designators == ("C1", "R1")
 
     def test_cpl_with_an_unknown_layer_is_rejected(self, tmp_path):
         path = _project(tmp_path, cpl=_CPL_HEADER + "R1,1,1,Inner1,0\r\n")
