@@ -22,6 +22,33 @@ class JlcpcbAPIError(Exception):
     """Error from JLCPCB API."""
 
 
+class JlcpcbRefusedError(JlcpcbAPIError):
+    """JLCPCB refused a request: an HTTP 403 or a body that is not JSON.
+
+    Never retried, not even by the stale-key retry. What the user does next
+    is for the command that made the request to say.
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        status: int,
+        content_type: str | None,
+        body: str | None = None,
+    ):
+        self.endpoint = endpoint
+        self.status = status
+        self.content_type = content_type
+        message = (
+            f"JLCPCB refused the request to {endpoint} "
+            f"(HTTP {status}, {content_type or 'no content type'}); "
+            "it was not retried."
+        )
+        if body:
+            message += f" Response: {body}"
+        super().__init__(message)
+
+
 class _StaleSecretKeyError(JlcpcbAPIError):
     """Raised when the secret key appears stale and should be refreshed."""
 
@@ -131,10 +158,20 @@ class WebClient:
 
         try:
             with _opener.open(req, timeout=timeout) as resp:
-                body = json.loads(resp.read())
+                raw = resp.read()
+                status = resp.status
+                response_type = resp.headers.get("Content-Type")
         except urllib.error.HTTPError as e:
             if e.code == _SESSION_EXPIRED:
                 raise _session_expired(f"HTTP {e.code}") from e
+            if e.code == http.HTTPStatus.FORBIDDEN:
+                is_json = e.headers.get_content_type() == _JSON
+                raise JlcpcbRefusedError(
+                    _endpoint(url),
+                    e.code,
+                    e.headers.get("Content-Type"),
+                    e.read().decode()[:200] if is_json else None,
+                ) from e
             if 300 <= e.code < 400:
                 raise _redirect_error(url, e) from e
             raise JlcpcbAPIError(
@@ -142,6 +179,10 @@ class WebClient:
             ) from e
         except urllib.error.URLError as e:
             raise JlcpcbAPIError(f"Connection error: {e.reason}") from e
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            raise JlcpcbRefusedError(_endpoint(url), status, response_type) from None
         # Without a session the cart host answers HTTP 200 with the code in
         # the body.
         if not body.get("success") and body.get("code") == _SESSION_EXPIRED:

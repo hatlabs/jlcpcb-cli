@@ -15,6 +15,7 @@ from jlcpcb_cli.core.cookies import JLCPCB_HOST
 from jlcpcb_cli.core.web_client import (
     CART_HOST,
     JlcpcbAPIError,
+    JlcpcbRefusedError,
     WebClient,
     get_web_client,
 )
@@ -635,3 +636,86 @@ class TestSessionExpired:
             result = client.api_get(self._CUSTOMER_INFO, {"_t": "1"}, host=CART_HOST)
 
         assert result == _fixture("customer_info_ok")
+
+
+_HTML = b"<!DOCTYPE html><html><body>Access Denied</body></html>"
+
+
+class TestRefusals:
+    @pytest.mark.parametrize(
+        ("refusal", "named"),
+        [
+            (
+                _FakeResponse(_HTML, headers={"Content-Type": "text/html"}),
+                "HTTP 200, text/html",
+            ),
+            (
+                _FakeResponse(_HTML, status=403, headers={"Content-Type": "text/html"}),
+                "HTTP 403, text/html",
+            ),
+            (_FakeResponse(b""), "HTTP 200, no content type"),
+        ],
+        ids=["HTML with HTTP 200", "HTTP 403", "empty body"],
+    )
+    def test_raises_after_one_request(self, refusal, named):
+        client = WebClient([_SESSION, _XSRF])
+        retry = [_fixture("secret_update"), {"success": True}]
+        responses = [_fixture("secret_update"), refusal, *retry]
+
+        with _capture_requests(responses) as transport:
+            with pytest.raises(JlcpcbRefusedError) as raised:
+                client.api_post(f"{_CORE}/temp/add", {}, host=CART_HOST)
+
+        assert _hosts(transport) == [JLCPCB_HOST, CART_HOST]
+        message = str(raised.value)
+        assert "refused" in message
+        assert "cart.jlcpcb.com/api/overseas-core-platform/temp/add" in message
+        assert named in message
+        assert "not retried" in message
+        assert "Access Denied" not in message
+        assert "browser" not in message
+        assert isinstance(raised.value, JlcpcbAPIError)
+
+    def test_403_with_json_body_names_its_start(self):
+        client = WebClient([_SESSION, _XSRF])
+        body = json.dumps({"success": False, "message": "denied " + "x" * 300})
+        refusal = _FakeResponse(
+            body.encode(),
+            status=403,
+            headers={"Content-Type": "application/json;charset=UTF-8"},
+        )
+        retry = [_fixture("secret_update"), {"success": True}]
+        responses = [_fixture("secret_update"), refusal, *retry]
+
+        with _capture_requests(responses) as transport:
+            with pytest.raises(JlcpcbRefusedError) as raised:
+                client.api_post(f"{_CORE}/temp/add", {}, host=CART_HOST)
+
+        assert _hosts(transport) == [JLCPCB_HOST, CART_HOST]
+        message = str(raised.value)
+        assert "HTTP 403, application/json;charset=UTF-8" in message
+        assert "not retried" in message
+        assert message.endswith(body[:200])
+        assert body[:201] not in message
+
+    def test_refused_key_exchange_raises(self):
+        client = WebClient([_SESSION, _XSRF])
+        refusal = _FakeResponse(
+            _HTML, status=403, headers={"Content-Type": "text/html"}
+        )
+
+        with _capture_requests([refusal]) as transport:
+            with pytest.raises(JlcpcbRefusedError, match="secret/update"):
+                client.api_get("/orders")
+
+        assert _hosts(transport) == [JLCPCB_HOST]
+
+    def test_other_http_errors_keep_their_message(self):
+        client = WebClient([_SESSION, _XSRF])
+        error = _FakeResponse(b"Bad Gateway", status=502)
+
+        with _capture_requests([_fixture("secret_update"), error]):
+            with pytest.raises(JlcpcbAPIError, match="HTTP 502: Bad Gateway") as raised:
+                client.api_get("/orders")
+
+        assert not isinstance(raised.value, JlcpcbRefusedError)
