@@ -694,6 +694,29 @@ class TestCleanRun:
 
         assert not [p for p in client.paths() for word in _FORBIDDEN if word in p]
 
+    def test_reports_each_step_as_it_starts(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        steps: list[tuple[str, int]] = []
+
+        submit.submit(
+            client, config, progress=lambda step: steps.append((step, len(client.calls)))
+        )
+
+        assert steps == [
+            ("Checking the session", 0),
+            ("Uploading gerbers", 1),
+            ("Waiting for gerber detection", 2),
+            (f"Making the assembly draft at {_DRAFT_URL}", 4),
+            ("Draft made", 5),
+            ("Uploading the BOM", 5),
+            ("Uploading the CPL", 6),
+            ("Waiting for BOM matching", 7),
+            ("Reading back the stored options", 12),
+            ("Checking the BOM", 13),
+            ("Checking stock", 13),
+            ("Getting the price", 14),
+        ]
+
 
 class TestDraftForm:
     def _form(self, tmp_path, detection=None) -> dict:

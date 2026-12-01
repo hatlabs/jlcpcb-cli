@@ -14,7 +14,7 @@ import hashlib
 import json
 import time
 import urllib.parse
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import resources
@@ -209,16 +209,30 @@ class SubmitError(Exception):
         self.report = report
 
 
-def submit(client: WebClient, config: ProjectConfig) -> SubmitResult:
+def _quiet(step: str) -> None:
+    pass
+
+
+def submit(
+    client: WebClient,
+    config: ProjectConfig,
+    *,
+    progress: Callable[[str], None] = _quiet,
+) -> SubmitResult:
     """Submit the config's board and options up to the assembly draft.
 
     Errors before the draft is made propagate unchanged; any failure from
-    making it on raises SubmitError.
+    making it on raises SubmitError. ``progress`` is called with a short
+    description of each step as it starts; the draft step names the draft's
+    URL before making it, so an interrupted run still hands it over.
     """
     report = _report(config)
+    progress("Checking the session")
     client.api_get(_SESSION_PATH, _stamped({}), host=CART_HOST)
+    progress("Uploading gerbers")
     upload = _upload_gerbers(client, config.gerbers)
     file_id = _text(upload, "fileId", "gerber upload")
+    progress("Waiting for gerber detection")
     detection = _detect(client, file_id)
     detected = _detected(detection, config)
     report["detected"] = detected
@@ -226,6 +240,7 @@ def submit(client: WebClient, config: ProjectConfig) -> SubmitResult:
     draft = _Draft(_draft_url(file_id), report)
     report["draftUrl"] = draft.url
     with draft.step("draft"):
+        progress(f"Making the assembly draft at {draft.url}")
         try:
             added = client.api_post(_DRAFT_PATH, form, host=CART_HOST)
         except Exception:
@@ -234,13 +249,17 @@ def submit(client: WebClient, config: ProjectConfig) -> SubmitResult:
                 "draftUrl: making the draft failed, so it may not exist"
             )
             raise
+        progress("Draft made")
         goods_id = _text(added, "message", "draft")
         goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
     with draft.step("BOM upload"):
+        progress("Uploading the BOM")
         bom_no = _upload_bom_cpl(client, config.bom, "bom")
     with draft.step("CPL upload"):
+        progress("Uploading the CPL")
         cpl_no = _upload_bom_cpl(client, config.cpl, "coordinate")
     with draft.step("BOM analysis"):
+        progress("Waiting for BOM matching")
         analysis = _analyse(
             client,
             config,
@@ -252,19 +271,23 @@ def submit(client: WebClient, config: ProjectConfig) -> SubmitResult:
         )
         lines = _bom_lines(analysis.result)
     with draft.step("read-back"):
+        progress("Reading back the stored options")
         # The analysis request writes the assembly options after the draft.
         smt = _object(form, SMT_GOODS, _DRAFT_TEMPLATE) | analysis.sent
         stored = _read_back(
             client, config, file_id, {PCB_GOODS: goods, SMT_GOODS: smt}, report
         )
     with draft.step("BOM check"):
+        progress("Checking the BOM")
         problems = analysis.problems + _bom_problems(lines, config.bom_parts)
         report["bom"] = _bom_report(analysis.result, problems)
     if report["bom"]["problems"]:
         return SubmitResult(ready=False, report=report)
     with draft.step("stock check"):
+        progress("Checking stock")
         _check_stock(client, config, stored, lines)
     with draft.step("price"):
+        progress("Getting the price")
         _price(
             client,
             config,
