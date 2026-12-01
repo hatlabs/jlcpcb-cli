@@ -1,0 +1,22 @@
+{
+ "success": true,
+ "code": 200,
+ "message": null,
+ "errorCode": null,
+ "data": {
+  "fileId": "fileId-2",
+  "fileName": "gerbers.zip",
+  "calculationCostsType": 180.0,
+  "result": "success",
+  "resultStatus": null,
+  "s3SignatureResponse": {
+   "local": true,
+   "uploadFileToS3Url": null,
+   "httpStatusCode": null,
+   "signature": null,
+   "uploadBySignatureRequest": null
+  },
+  "fileSystemAccessId": "fileSystemAccessId-2",
+  "uid": null
+ }
+}
