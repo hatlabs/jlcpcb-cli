@@ -303,7 +303,26 @@ class TestConfigFile:
         config = _halspa()
         del config["pcba"]
 
-        assert "pcba" in _load_error(tmp_path, config)
+        assert "pcba: missing section" in _problems(tmp_path, config)
+
+    def test_missing_files_section_is_rejected(self, tmp_path):
+        config = _halspa()
+        del config["files"]
+
+        assert "files: missing section" in _problems(tmp_path, config)
+
+    def test_board_written_as_a_plain_key_is_rejected(self, tmp_path):
+        config = _halspa()
+        del config["board"]
+        path = _project(tmp_path, config)
+        path.write_text(
+            'board = "HALSPA.kicad_pcb"\n' + _toml(config), encoding="utf-8"
+        )
+
+        with pytest.raises(ConfigError) as exc:
+            load_project_config(path)
+
+        assert "  board: must be a table" in str(exc.value).splitlines()
 
 
 class TestOptionKeys:
@@ -311,9 +330,16 @@ class TestOptionKeys:
         config = _halspa()
         config["pcb"]["thicknes"] = config["pcb"].pop("thickness")
 
-        message = _load_error(tmp_path, config)
+        assert (
+            "pcb.thicknes: unknown option; did you mean pcb.thickness?"
+            in _problems(tmp_path, config)
+        )
 
-        assert "pcb.thicknes" in message
+    def test_stray_key_with_no_close_match_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["x_ray_inspection"] = True
+
+        assert _problems(tmp_path, config) == ["pcb.x_ray_inspection: unknown option"]
 
     def test_unknown_files_key_is_rejected(self, tmp_path):
         config = _halspa()
@@ -710,12 +736,6 @@ class TestMessages:
         config["pcb"]["layers"] = 4.0
 
         assert _problems(tmp_path, config) == ["pcb.layers: 4.0 is not a whole number"]
-
-    def test_misspelled_key_suggests_the_known_one(self, tmp_path):
-        config = _halspa()
-        config["pcb"]["thicknes"] = config["pcb"].pop("thickness")
-
-        assert "did you mean pcb.thickness?" in _load_error(tmp_path, config)
 
     def test_missing_option_lists_its_values(self, tmp_path):
         config = _halspa()
