@@ -506,6 +506,7 @@ class TestCleanRun:
 
         report = result.report
         assert result.ready
+        assert (result.draft_url, result.bom_problems) == (_DRAFT_URL, 0)
         assert report["draftUrl"] == _DRAFT_URL
         assert report["detected"] == {"layers": 4, "lengthMm": 255.3, "widthMm": 194.34}
         assert report["bom"] == {
@@ -972,7 +973,7 @@ class TestDesignatorsMissingFromTheBom:
         error = _submit_error(client, config)
 
         assert error.step == "BOM analysis"
-        assert error.__cause__.code == 605
+        assert error.cause.code == 605
 
     def test_other_failure_code_is_an_error(self, tmp_path):
         client, config = self._run(tmp_path, _clean_analysis(), _clean_lines())
@@ -982,7 +983,7 @@ class TestDesignatorsMissingFromTheBom:
         error = _submit_error(client, config)
 
         assert error.step == "BOM analysis"
-        assert error.__cause__ is failure
+        assert error.cause is failure
         assert client.paths().count(_RESULT) == 1
 
 
@@ -995,6 +996,7 @@ class TestBomProblemRun:
         client, result = self._run(tmp_path)
 
         assert not result.ready
+        assert (result.draft_url, result.bom_problems) == (_DRAFT_URL, 20)
         assert result.report["draftUrl"] == _DRAFT_URL
         assert client.paths() == _RECORDED_FLOW[:-2]
         assert "price" not in result.report
@@ -1099,7 +1101,7 @@ class TestAfterTheDraft:
         error = _submit_error(client, config)
 
         assert error.step == "read-back"
-        assert error.draft_url == _DRAFT_URL
+        assert error.report["draftUrl"] == _DRAFT_URL
         assert "pcb.color" in str(error)
         assert '"Green"' in str(error) and '"Black"' in str(error)
         assert error.report["storedOptions"]["pcb.color"] == {
@@ -1177,8 +1179,7 @@ class TestAfterTheDraft:
         error = _submit_error(client, config)
 
         assert error.step == "price"
-        assert error.draft_url == _DRAFT_URL
-        assert error.__cause__ is refusal
+        assert error.cause is refusal
         assert error.report["draftUrl"] == _DRAFT_URL
         assert error.report["bom"]["problems"] == []
 
@@ -1189,8 +1190,8 @@ class TestAfterTheDraft:
         error = _submit_error(client, config)
 
         assert error.step == "BOM upload"
-        assert error.draft_url == _DRAFT_URL
-        assert isinstance(error.__cause__, ConfigError)
+        assert error.report["draftUrl"] == _DRAFT_URL
+        assert isinstance(error.cause, ConfigError)
         assert "changed since the config was loaded" in str(error)
         assert client.paths()[-1] == _ADD
 
@@ -1201,8 +1202,8 @@ class TestAfterTheDraft:
         error = _submit_error(client, config)
 
         assert error.step == "CPL upload"
-        assert error.draft_url == _DRAFT_URL
-        assert isinstance(error.__cause__, ConfigError)
+        assert error.report["draftUrl"] == _DRAFT_URL
+        assert isinstance(error.cause, ConfigError)
         assert client.paths()[-1] == _UPLOAD_BOM_CPL
 
     def test_draft_answer_without_its_id_is_an_error(self, tmp_path):
@@ -1212,7 +1213,7 @@ class TestAfterTheDraft:
         error = _submit_error(client, config)
 
         assert error.step == "draft"
-        assert error.draft_url == _DRAFT_URL
+        assert error.report["draftUrl"] == _DRAFT_URL
         assert not [w for w in error.report["warnings"] if "may not exist" in w]
 
     @pytest.mark.parametrize(
@@ -1231,8 +1232,7 @@ class TestAfterTheDraft:
         error = _submit_error(client, config)
 
         assert error.step == "draft"
-        assert error.draft_url == _DRAFT_URL
-        assert error.__cause__ is failure
+        assert error.cause is failure
         assert error.report["draftUrl"] == _DRAFT_URL
         assert [w for w in error.report["warnings"] if "may not exist" in w]
         assert client.paths()[-1] == _ADD

@@ -190,23 +190,27 @@ class Report(TypedDict):
 class SubmitResult:
     """A draft on the account; not ready while its BOM has problems."""
 
-    ready: bool
     report: Report
+    draft_url: str
+    bom_problems: int
+
+    @property
+    def ready(self) -> bool:
+        return self.bom_problems == 0
 
 
 class SubmitError(Exception):
     """A step failed from making the draft on; the draft stays on the account.
 
-    Raised from the failure. ``report`` holds what the run found before it.
+    Raised from ``cause``. ``report`` holds what the run found before it,
+    the draft's URL included.
     """
 
-    def __init__(
-        self, step: str, draft_url: str, report: Report, cause: Exception
-    ) -> None:
+    def __init__(self, step: str, report: Report, cause: Exception) -> None:
         super().__init__(f"{step} failed: {cause}")
         self.step = step
-        self.draft_url = draft_url
         self.report = report
+        self.cause = cause
 
 
 def _quiet(step: str) -> None:
@@ -281,8 +285,10 @@ def submit(
         progress("Checking the BOM")
         problems = analysis.problems + _bom_problems(lines, config.bom_parts)
         report["bom"] = _bom_report(analysis.result, problems)
-    if report["bom"]["problems"]:
-        return SubmitResult(ready=False, report=report)
+    if problems:
+        return SubmitResult(
+            report=report, draft_url=draft.url, bom_problems=len(problems)
+        )
     with draft.step("stock check"):
         progress("Checking stock")
         _check_stock(client, config, stored, lines)
@@ -300,7 +306,7 @@ def submit(
             cpl_no=cpl_no,
             detected=detected,
         )
-    return SubmitResult(ready=True, report=report)
+    return SubmitResult(report=report, draft_url=draft.url, bom_problems=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,7 +321,7 @@ class _Draft:
         try:
             yield
         except Exception as exc:
-            raise SubmitError(name, self.url, self.report, exc) from exc
+            raise SubmitError(name, self.report, exc) from exc
 
 
 def _report(config: ProjectConfig) -> Report:
