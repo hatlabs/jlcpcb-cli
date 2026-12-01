@@ -1,6 +1,8 @@
 """Tests for WebClient auth error handling and cookie selection."""
 
+import email.message
 import json
+import urllib.request
 from unittest.mock import patch
 
 import pytest
@@ -12,9 +14,10 @@ from jlcpcb_cli.core.web_client import JlcpcbAPIError, WebClient, get_web_client
 @pytest.fixture(autouse=True)
 def _no_network():
     """Fail any test that would reach a real server; tests patch over this."""
-    with patch(
-        "jlcpcb_cli.core.web_client.urllib.request.urlopen",
-        side_effect=AssertionError("test attempted a real HTTP request"),
+    refuse = AssertionError("test attempted a real HTTP request")
+    with (
+        patch.object(urllib.request.HTTPSHandler, "https_open", side_effect=refuse),
+        patch.object(urllib.request.HTTPHandler, "http_open", side_effect=refuse),
     ):
         yield
 
@@ -128,11 +131,32 @@ def _saved(name: str, value: str, domain: str | None = None) -> dict:
 
 
 class _FakeResponse:
-    def __init__(self, body: dict):
-        self._body = json.dumps(body).encode()
+    """A response as urllib's HTTPS handler returns it, without a connection."""
 
-    def read(self) -> bytes:
+    def __init__(
+        self,
+        body: dict | bytes,
+        status: int = 200,
+        headers: dict[str, str] | None = None,
+    ):
+        if isinstance(body, dict):
+            body = json.dumps(body).encode()
+            headers = {"Content-Type": "application/json", **(headers or {})}
+        self._body = body
+        self.code = self.status = status
+        self.msg = ""
+        self.headers = email.message.Message()
+        for name, value in (headers or {}).items():
+            self.headers[name] = value
+
+    def info(self) -> email.message.Message:
+        return self.headers
+
+    def read(self, *_args) -> bytes:
         return self._body
+
+    def close(self) -> None:
+        pass
 
     def __enter__(self):
         return self
@@ -141,11 +165,15 @@ class _FakeResponse:
         return False
 
 
-def _capture_requests(responses: list[dict]):
-    """Patch urlopen so the real request objects are built and recorded."""
-    return patch(
-        "jlcpcb_cli.core.web_client.urllib.request.urlopen",
-        side_effect=[_FakeResponse(r) for r in responses],
+def _capture_requests(responses: list[dict | _FakeResponse]):
+    """Fake the HTTPS transport, so urllib builds, sends and records requests."""
+    return patch.object(
+        urllib.request.HTTPSHandler,
+        "https_open",
+        side_effect=[
+            r if isinstance(r, _FakeResponse) else _FakeResponse(r)
+            for r in responses
+        ],
     )
 
 
@@ -157,9 +185,9 @@ def _cookie_pairs(request) -> list[tuple[str, str]]:
 
 
 def _sent_cookies(client: WebClient, url: str) -> list[tuple[str, str]]:
-    with _capture_requests([{}]) as urlopen:
+    with _capture_requests([{}]) as transport:
         client._http_request(url)
-    return _cookie_pairs(urlopen.call_args.args[0])
+    return _cookie_pairs(transport.call_args.args[0])
 
 
 _SESSION = _saved("JLCPCB_SESSION_ID", "session", ".jlcpcb.com")
@@ -172,10 +200,10 @@ class TestCookieSelection:
         client = WebClient([_SESSION, _XSRF, _GOOGLE])
         responses = [{"data": {"keyId": "secret"}}, {"success": True}]
 
-        with _capture_requests(responses) as urlopen:
+        with _capture_requests(responses) as transport:
             client.api_get("/orders")
 
-        requests = [c.args[0] for c in urlopen.call_args_list]
+        requests = [c.args[0] for c in transport.call_args_list]
         assert len(requests) == len(responses)
         for request in requests:
             assert _cookie_pairs(request) == [
@@ -238,29 +266,29 @@ class TestCookieSelection:
         monkeypatch.setattr(web_client, "_web_client_instance", None)
         responses = [{"data": {"keyId": "secret"}}, {"success": True}]
 
-        with _capture_requests(responses) as urlopen:
+        with _capture_requests(responses) as transport:
             get_web_client().api_get("/orders")
 
-        for call in urlopen.call_args_list:
+        for call in transport.call_args_list:
             assert ("SID", "google") not in _cookie_pairs(call.args[0])
         assert _GOOGLE not in json.loads(cookies_file.read_text())
 
     def test_no_cookie_header_when_no_cookie_matches(self):
         client = WebClient([_SESSION, _XSRF])
 
-        with _capture_requests([{}]) as urlopen:
+        with _capture_requests([{}]) as transport:
             client._http_request("https://example.org/")
 
-        assert urlopen.call_args.args[0].get_header("Cookie") is None
+        assert transport.call_args.args[0].get_header("Cookie") is None
 
 
 class TestXsrfToken:
     @staticmethod
     def _xsrf_header_sent(client: WebClient) -> str:
         responses = [{"data": {"keyId": "secret"}}, {"success": True}]
-        with _capture_requests(responses) as urlopen:
+        with _capture_requests(responses) as transport:
             client.api_get("/orders")
-        return urlopen.call_args.args[0].get_header("X-xsrf-token")
+        return transport.call_args.args[0].get_header("X-xsrf-token")
 
     def test_uses_jlcpcb_token_not_another_hosts(self):
         client = WebClient(
@@ -281,10 +309,10 @@ class TestXsrfToken:
         client = WebClient(cookies[::-1] if reverse else cookies)
         responses = [{"data": {"keyId": "secret"}}, {"success": True}]
 
-        with _capture_requests(responses) as urlopen:
+        with _capture_requests(responses) as transport:
             client.api_get("/orders")
 
-        request = urlopen.call_args.args[0]
+        request = transport.call_args.args[0]
         first_token = next(v for n, v in _cookie_pairs(request) if n == "XSRF-TOKEN")
         assert request.get_header("X-xsrf-token") == first_token
 
@@ -299,3 +327,61 @@ class TestXsrfToken:
 
         with pytest.raises(JlcpcbAPIError, match="No XSRF-TOKEN cookie"):
             client.api_get("/orders")
+
+
+class TestJlcpcbRequestShape:
+    """The URLs, bodies and headers jlcpcb.com calls send."""
+
+    _COOKIE = "JLCPCB_SESSION_ID=session; XSRF-TOKEN=xsrf"
+
+    @staticmethod
+    def _requests(call) -> list:
+        client = WebClient([_SESSION, _XSRF, _GOOGLE])
+        responses = [{"data": {"keyId": "secret"}}, {"success": True}]
+        with _capture_requests(responses) as transport:
+            call(client)
+        return [c.args[0] for c in transport.call_args_list]
+
+    def test_key_exchange(self):
+        key_exchange, _ = self._requests(lambda c: c.api_get("/orders"))
+
+        assert key_exchange.full_url == (
+            "https://jlcpcb.com/api/overseas-core-platform/secret/update"
+        )
+        assert key_exchange.get_method() == "POST"
+        assert json.loads(key_exchange.data).keys() == {"keyId"}
+        assert key_exchange.headers == {
+            "Cookie": self._COOKIE,
+            "User-agent": web_client._USER_AGENT,
+            "Content-type": "application/json",
+            "X-xsrf-token": "xsrf",
+        }
+
+    def test_get(self):
+        _, call = self._requests(
+            lambda c: c.api_get("/orders/list", {"page": "1", "q": "a b"})
+        )
+
+        assert call.full_url == "https://jlcpcb.com/api/orders/list?page=1&q=a+b"
+        assert call.get_method() == "GET"
+        assert call.data is None
+        assert call.headers == {
+            "Cookie": self._COOKIE,
+            "User-agent": web_client._USER_AGENT,
+            "X-xsrf-token": "xsrf",
+            "Secretkey": "secret",
+        }
+
+    def test_post(self):
+        _, call = self._requests(lambda c: c.api_post("/billing/list", {"page": 1}))
+
+        assert call.full_url == "https://jlcpcb.com/api/billing/list"
+        assert call.get_method() == "POST"
+        assert call.data == b'{"page": 1}'
+        assert call.headers == {
+            "Cookie": self._COOKIE,
+            "User-agent": web_client._USER_AGENT,
+            "Content-type": "application/json",
+            "X-xsrf-token": "xsrf",
+            "Secretkey": "secret",
+        }
