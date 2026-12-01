@@ -426,3 +426,28 @@ class TestCartHost:
             assert _cookie_pairs(request) == [("JLCPCB_SESSION_ID", "session")]
             assert request.get_header("Secretkey") == "keyId-2"
             assert request.get_header("X-xsrf-token") == "xsrf"
+
+
+class TestFormPost:
+    def test_sends_a_form_encoded_body(self):
+        client = WebClient([_SESSION, _XSRF])
+        responses = [_fixture("secret_update"), _fixture("analysis_gerber_running")]
+
+        with _capture_requests(responses) as transport:
+            result = client.api_post_form(
+                f"{_CORE}/order/analysisGerber",
+                {"fileId": "fileId-2", "calculationCostsType": "1"},
+                host=CART_HOST,
+            )
+
+        request = transport.call_args.args[0]
+        assert request.full_url == (
+            "https://cart.jlcpcb.com/api/overseas-core-platform/order/analysisGerber"
+        )
+        assert request.get_method() == "POST"
+        assert request.get_header("Content-type") == (
+            "application/x-www-form-urlencoded"
+        )
+        assert request.data == b"fileId=fileId-2&calculationCostsType=1"
+        assert request.get_header("Secretkey") == "keyId-2"
+        assert result["data"]["head"] == "timeout"

@@ -146,6 +146,16 @@ class WebClient:
             _api_url(host, path), json.dumps(data).encode(), _JSON
         )
 
+    def api_post_form(
+        self, path: str, fields: dict[str, str], *, host: str = JLCPCB_HOST
+    ) -> dict:
+        """Make an authenticated form-encoded POST to a JLCPCB web API endpoint."""
+        return self._api_request(
+            _api_url(host, path),
+            urllib.parse.urlencode(fields).encode(),
+            "application/x-www-form-urlencoded",
+        )
+
     def api_get(
         self,
         path: str,
