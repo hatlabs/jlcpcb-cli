@@ -1,0 +1,709 @@
+"""JLCPCB's PCB and PCBA order form, as a project config drives it.
+
+``OPTIONS`` maps each config key to the fields it sets in the form state that
+``newShoppingCart/temp/pcbGoods/add`` takes: ``pcbGoods`` and, for assembly,
+``smtGoodsParam``. Every other field of the form state keeps the value of the
+form template.
+
+Allowed values come from the cart page's JavaScript bundles, cited by file
+and identifier, or from the form state of the HALSPA submission JLCPCB
+accepted on 2026-12-01, cited as "HALSPA form". The bundles are
+``efabb27055d0124497bc.js`` (the form), ``bbdf95849233537a0d90.js``
+(``i18n_shared_*`` labels), ``8285f2f0220f71f05eaf.js`` (``i18n_cart_*``
+labels) and ``06a7d14270681318b0c2.js`` (HDI defaults).
+"""
+
+import copy
+import difflib
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+
+type ConfigValue = str | int | float | bool
+type JsonValue = (
+    str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]
+)
+type Fields = Mapping[str, JsonValue]
+type Selection = Mapping[str, ConfigValue]
+type Payload = dict[str, dict[str, JsonValue]]
+
+PCB_GOODS = "pcbGoods"
+SMT_GOODS = "smtGoodsParam"
+
+
+class OptionsError(Exception):
+    """The config's options are not an order the form accepts."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("\n".join(problems))
+        self.problems = problems
+
+
+def _show(value: object) -> str:
+    match value:
+        case bool():
+            return "true" if value else "false"
+        case str():
+            return json.dumps(value, ensure_ascii=False)
+        case _:
+            return repr(value)
+
+
+def _is_whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _same_kind(value: object, sample: ConfigValue) -> bool:
+    match sample:
+        case bool():
+            return isinstance(value, bool)
+        case str():
+            return isinstance(value, str)
+        case int():
+            return _is_whole(value)
+        case float():
+            return _is_whole(value) or isinstance(value, float)
+
+
+@dataclass(frozen=True, slots=True)
+class Choices:
+    """A fixed set of config values, each setting some payload fields."""
+
+    by_value: Mapping[ConfigValue, Fields]
+
+    def parse(self, value: object) -> ConfigValue:
+        sample = next(iter(self.by_value))
+        if _same_kind(value, sample):
+            for allowed in self.by_value:
+                if allowed == value:
+                    return allowed
+        raise ValueError(f"{_show(value)} is not one of: {self.describe()}")
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        return self.by_value[value]
+
+    def describe(self) -> str:
+        return ", ".join(_show(v) for v in self.by_value)
+
+
+def _whole_number(value: object, minimum: int) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"{_show(value)} is not a whole number")
+    if value < minimum:
+        raise ValueError(f"{value} is less than {minimum}")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class Count:
+    """A whole number written as is into a pcbGoods field."""
+
+    name: str
+    allowed: tuple[int, ...] = ()
+
+    def parse(self, value: object) -> ConfigValue:
+        number = _whole_number(value, 1)
+        if self.allowed and number not in self.allowed:
+            raise ValueError(f"{number} is not one of: {self.describe()}")
+        return number
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        return _pcb(**{self.name: value})
+
+    def describe(self) -> str:
+        if self.allowed:
+            return ", ".join(str(n) for n in self.allowed)
+        return "a whole number of at least 1"
+
+
+@dataclass(frozen=True, slots=True)
+class AssemblyQuantity:
+    """The number of boards to assemble, out of the PCB quantity."""
+
+    def parse(self, value: object) -> ConfigValue:
+        return _whole_number(value, 1)
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        # efabb SmtQty: assembling every board is patchType "all", where the
+        # Economic button sets pasteNumber to the PCB quantity and the
+        # Standard one clears it; a custom count is patchType "no".
+        if value != selection["pcb.quantity"]:
+            return _pcba(patchType="no", pasteNumber=value)
+        economic = selection["pcba.type"] == "Economic"
+        return _pcba(patchType="all") | {
+            f"{PCB_GOODS}.pasteNumber": value if economic else None,
+            f"{SMT_GOODS}.pasteNumber": value,
+        }
+
+    def describe(self) -> str:
+        return "a whole number up to pcb.quantity"
+
+
+@dataclass(frozen=True, slots=True)
+class Condition:
+    """When an option applies; otherwise the config leaves it out."""
+
+    depends_on: tuple[str, ...]
+    holds: Callable[[Selection], bool]
+    description: str
+    otherwise: Fields = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Option:
+    """One order-form option the config sets."""
+
+    key: str
+    values: Choices | Count | AssemblyQuantity
+    when: Condition | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    """A constraint the form puts between options."""
+
+    depends_on: tuple[str, ...]
+    problem: Callable[[Selection], str | None]
+
+
+def _pcb(**values: JsonValue) -> Fields:
+    return {f"{PCB_GOODS}.{name}": value for name, value in values.items()}
+
+
+def _pcba(**values: JsonValue) -> dict[str, JsonValue]:
+    """PCBA fields: the form sends them in smtGoodsParam and pcbGoods."""
+    return {
+        f"{target}.{name}": value
+        for target in (PCB_GOODS, SMT_GOODS)
+        for name, value in values.items()
+    }
+
+
+_PCB_QUANTITIES = (
+    5, 10, 15, 20, 25, 30, 50, 75, 100, 125, 150, 200, 250, 300, 350, 400,
+    450, 500, 600, 700, 750, 800, 900, 1000, 1200, 1250, 1400, 1500, 1600,
+    1750, 1800, 2000, 2400, 2500, 2800, 3000, 3500, 4000, 4500, 5000, 5500,
+    6000, 6500, 7000, 7500, 8000, 8500, 9000, 9500, 10000, 11000, 12000,
+    13000, 14000, 15000, 16000, 17000, 18000, 19000, 25000, 30000, 40000,
+    50000, 60000, 70000,
+)
+# HALSPA form smt_least_paste: the fewest boards a Standard order assembles.
+_MIN_STANDARD_ASSEMBLY = 2
+# efabb: SmtQty Economic buttons, shown with smtFiveChoiceTwoSwitch "yes".
+_ECONOMIC_PARTIAL = (5, 2)
+
+_COLOURS = ("Green", "Purple", "Red", "Yellow", "Blue", "White", "Black")
+
+_PANEL_BY_CUSTOMER = Condition(
+    ("pcb.delivery_format",),
+    lambda s: s["pcb.delivery_format"] == "Panel by Customer",
+    'pcb.delivery_format is "Panel by Customer"',
+)
+
+OPTIONS: tuple[Option, ...] = (
+    # efabb: layerAllListServer, rendered by the server and not in the
+    # bundles; the submission checks the count against gerber detection.
+    Option("pcb.layers", Count("stencilLayer")),
+    # efabb: material buttons, plateType 1 = i18n_shared_284 "FR-4". Flex (7),
+    # Aluminum (2), Copper Core (4), Rogers (5) and PTFE Teflon (6) need
+    # material fields the HALSPA form does not settle.
+    Option("pcb.base_material", Choices({"FR-4": _pcb(plateType=1)})),
+    # HALSPA form pcbThickness, entries with chooseFlag; it is the 4-layer
+    # FR-4 list, and efabb Ya() takes each layer count's list from the server.
+    Option(
+        "pcb.thickness",
+        Choices(
+            {
+                mm: _pcb(stencilPly=f"{mm:.1f}")
+                for mm in (0.6, 0.8, 1.0, 1.2, 1.6, 2.0)
+            }
+        ),
+    ),
+    # HALSPA form selectqtylist.
+    Option(
+        "pcb.quantity",
+        Count("stencilCounts", _PCB_QUANTITIES),
+    ),
+    # efabb Aa(): customerSestencilType 1 = i18n_shared_231 "Single PCB",
+    # 2 = i18n_shared_232 "Panel by Customer". The HALSPA form sends X and Y 1
+    # for a single PCB. 3 "Panel by JLCPCB" needs rails, spacing and fiducial
+    # settings and is left out.
+    Option(
+        "pcb.delivery_format",
+        Choices(
+            {
+                "Single PCB": _pcb(
+                    customerSestencilType=1,
+                    customerSestencilX=1,
+                    customerSestencilY=1,
+                    Panel="No",
+                ),
+                "Panel by Customer": _pcb(customerSestencilType=2, Panel="No"),
+            }
+        ),
+    ),
+    # efabb: Panel by Customer inputs customerSestencilX (i18n_cart_123
+    # "Column") and customerSestencilY (i18n_cart_124 "Row").
+    Option(
+        "pcb.panel_columns",
+        Count("customerSestencilX"),
+        when=_PANEL_BY_CUSTOMER,
+    ),
+    Option(
+        "pcb.panel_rows",
+        Count("customerSestencilY"),
+        when=_PANEL_BY_CUSTOMER,
+    ),
+    # 06a7d1 colour list d; HALSPA form colorListArr; labels i18n_shared_354-359
+    # and 282. The form keeps preAdornColor equal to adornColor.
+    Option(
+        "pcb.color",
+        Choices({c: _pcb(adornColor=c, preAdornColor=c) for c in _COLOURS}),
+    ),
+    # efabb setSelectedColor(): charFontColor follows the mask colour.
+    Option(
+        "pcb.silkscreen",
+        Choices({c: _pcb(charFontColor=c) for c in ("White", "Black")}),
+    ),
+    # efabb adornputDisabled() buttons; labels from the adornPut Map in
+    # colorSilkScreenLimitList (i18n_cart_65, i18n_cart_66).
+    Option(
+        "pcb.surface_finish",
+        Choices(
+            {
+                "HASL(with lead)": _pcb(adornPut="HASL(with lead)"),
+                "LeadFree HASL": _pcb(adornPut="LeadFree HASL-RoHS"),
+                "ENIG": _pcb(adornPut="ENIG-RoHS"),
+                "OSP": _pcb(adornPut="OSP"),
+            }
+        ),
+    ),
+    # efabb Ki: FR-4 outer copper "1 oz", "2 oz" (i18n_shared_302); heavier
+    # copper is offered only to whitelisted accounts.
+    Option(
+        "pcb.outer_copper_weight",
+        Choices({1.0: _pcb(cuprumThickness=1), 2.0: _pcb(cuprumThickness=2)}),
+    ),
+    # efabb Ji: inner copper 0.5, 1, 2 oz (i18n_shared_304), shown when
+    # stencilLayer >= 4; below that the form keeps its default 0.5.
+    Option(
+        "pcb.inner_copper_weight",
+        Choices(
+            {
+                0.5: _pcb(insideCuprumThickness=0.5),
+                1.0: _pcb(insideCuprumThickness=1),
+                2.0: _pcb(insideCuprumThickness=2),
+            }
+        ),
+        when=Condition(
+            ("pcb.layers",),
+            lambda s: int(s["pcb.layers"]) >= 4,
+            "pcb.layers is 4 or more",
+            _pcb(insideCuprumThickness=0.5),
+        ),
+    ),
+    # efabb un: adornBestrow 1-5, labels i18n_shared_225-229; from 6 layers
+    # value 2 is i18n_shared_230. Us() disables values by layer count.
+    Option(
+        "pcb.via_covering",
+        Choices(
+            {
+                "Tented": _pcb(adornBestrow=1),
+                "Untented": _pcb(adornBestrow=2),
+                "Epoxy Filled & Untented": _pcb(adornBestrow=2),
+                "Plugged": _pcb(adornBestrow=3),
+                "Epoxy Filled & Capped": _pcb(adornBestrow=4),
+                "Copper paste Filled & Capped": _pcb(adornBestrow=5),
+            }
+        ),
+    ),
+    # efabb markOnPcbOptions: 1 = qrcode_mark_on_pcb_b4 "Remove Mark". 4 "2D
+    # barcode (Serial Number)" needs a qrcodeConfig and is left out; 2 and 3
+    # are offered only when re-ordering. isAddCustomerCode is the HALSPA
+    # form's value, which no button sets.
+    Option(
+        "pcb.mark_on_pcb",
+        Choices(
+            {
+                "Remove Mark": _pcb(
+                    markOnPcbType=1,
+                    markOnPcb={"markOnPcbType": 1},
+                    isAddCustomerCode="no",
+                )
+            }
+        ),
+    ),
+    # efabb castellatedHoles "no"/"yes" (i18n_shared_311); the form sends it
+    # again as halfHole and the edge count as halfHoleNumber.
+    Option(
+        "pcb.castellated_holes",
+        Choices(
+            {
+                False: _pcb(
+                    castellatedHoles="no",
+                    castellatedHolesNum=None,
+                    halfHole="no",
+                    halfHoleNumber=None,
+                ),
+                True: _pcb(castellatedHoles="yes", halfHole="yes"),
+            }
+        ),
+    ),
+    # efabb Edges buttons 1-4 (i18n_cart_141).
+    Option(
+        "pcb.castellated_hole_edges",
+        Choices(
+            {n: _pcb(castellatedHolesNum=n, halfHoleNumber=n) for n in (1, 2, 3, 4)}
+        ),
+        when=Condition(
+            ("pcb.castellated_holes",),
+            lambda s: s["pcb.castellated_holes"] is True,
+            "pcb.castellated_holes is true",
+        ),
+    ),
+    # efabb impedanceFlag (i18n_cart_138). "yes" needs a stackup's
+    # impedanceTemplateCode from the server and is left out.
+    Option(
+        "pcb.impedance_control",
+        Choices({False: _pcb(impedanceFlag="no", impedanceTemplateCode=None)}),
+    ),
+    # efabb GoldFingers buttons (i18n_cart_140): goldFingerBevel 0 is "No",
+    # any other value "Yes"; the chamfer then sets the value.
+    Option(
+        "pcb.gold_fingers",
+        Choices({False: _pcb(goldFingerBevel=0), True: {}}),
+    ),
+    # efabb FingerChamfered buttons: "No" 1, "30°" 2, "45°" 3.
+    Option(
+        "pcb.gold_finger_chamfer",
+        Choices(
+            {
+                "No": _pcb(goldFingerBevel=1),
+                "30°": _pcb(goldFingerBevel=2),
+                "45°": _pcb(goldFingerBevel=3),
+            }
+        ),
+        when=Condition(
+            ("pcb.gold_fingers",),
+            lambda s: s["pcb.gold_fingers"] is True,
+            "pcb.gold_fingers is true",
+        ),
+    ),
+    # efabb changePcbAType(): pcbAType 1 = i18n_shared_400 "Economic",
+    # 0 = i18n_shared_394 "Standard".
+    Option(
+        "pcba.type",
+        Choices({"Economic": _pcba(pcbAType=1), "Standard": _pcba(pcbAType=0)}),
+    ),
+    # efabb AssemblySide buttons, i18n_shared_403-405.
+    Option(
+        "pcba.side",
+        Choices(
+            {
+                "Top Side": _pcba(patchLocation="T"),
+                "Bottom Side": _pcba(patchLocation="B"),
+                "Both Sides": _pcba(patchLocation="TB"),
+            }
+        ),
+    ),
+    # efabb SmtQty (i18n_shared_406).
+    Option("pcba.quantity", AssemblyQuantity()),
+    # efabb ToolingHoles buttons (i18n_shared_408-410), shown for Economic;
+    # Standard orders send the default "yes".
+    Option(
+        "pcba.tooling_holes",
+        Choices(
+            {
+                "Added by JLCPCB": _pcba(locaitonHole="yes"),
+                "Added by Customer": _pcba(locaitonHole="no"),
+            }
+        ),
+        when=Condition(
+            ("pcba.type",),
+            lambda s: s["pcba.type"] == "Economic",
+            'pcba.type is "Economic"',
+            _pcba(locaitonHole="yes"),
+        ),
+    ),
+    # efabb "Edge Rails/Fiducials" buttons (i18n_shared_407, 409, 410), shown
+    # for Standard; Economic orders send the default "no".
+    Option(
+        "pcba.fiducials",
+        Choices(
+            {
+                "Added by JLCPCB": _pcba(fiducials="no"),
+                "Added by Customer": _pcba(fiducials="yes"),
+            }
+        ),
+        when=Condition(
+            ("pcba.type",),
+            lambda s: s["pcba.type"] == "Standard",
+            'pcba.type is "Standard"',
+            _pcba(fiducials="no"),
+        ),
+    ),
+    # efabb ConfirmPartsPlacement buttons (i18n_shared_411): confirmFile.
+    Option(
+        "pcba.confirm_parts_placement",
+        Choices({False: _pcba(confirmFile=False), True: _pcba(confirmFile=True)}),
+    ),
+)
+
+
+def _silkscreen(s: Selection) -> str | None:
+    colour = s["pcb.color"]
+    expected = "Black" if colour == "White" else "White"
+    if s["pcb.silkscreen"] != expected:
+        return (
+            f"pcb.silkscreen: the form prints {expected} silkscreen on "
+            f"{_show(colour)} solder mask; set {_show(expected)}"
+        )
+    return None
+
+
+def via_coverings(layers: int, thickness: float) -> tuple[str, ...]:
+    """The via coverings efabb Us() leaves enabled for a board."""
+    offered = []
+    if layers != 4 and layers < 6:
+        offered.append("Tented")
+    offered.append("Untented" if layers < 6 else "Epoxy Filled & Untented")
+    if layers != 1 and layers <= 4:
+        offered.append("Plugged")
+    if layers != 1 and not (layers == 2 and thickness <= 0.6):
+        offered.append("Epoxy Filled & Capped")
+    if layers > 2:
+        offered.append("Copper paste Filled & Capped")
+    return tuple(offered)
+
+
+def _via_covering(s: Selection) -> str | None:
+    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    offered = via_coverings(layers, thickness)
+    if s["pcb.via_covering"] not in offered:
+        return (
+            f"pcb.via_covering: {_show(s['pcb.via_covering'])} is not offered "
+            f"for a {layers}-layer board of {_show(thickness)} mm; choose one "
+            "of: " + ", ".join(_show(v) for v in offered)
+        )
+    return None
+
+
+def _assembly_side(s: Selection) -> str | None:
+    if s["pcba.side"] == "Both Sides" and s["pcba.type"] != "Standard":
+        return 'pcba.side: "Both Sides" needs pcba.type "Standard"'
+    return None
+
+
+def _assembly_quantity(s: Selection) -> str | None:
+    boards, assembled = int(s["pcb.quantity"]), int(s["pcba.quantity"])
+    if assembled > boards:
+        return f"pcba.quantity: {assembled} exceeds pcb.quantity {boards}"
+    if assembled == boards:
+        return None
+    if s["pcba.type"] == "Standard" and assembled < _MIN_STANDARD_ASSEMBLY:
+        return (
+            f"pcba.quantity: Standard assembly of fewer than all {boards} "
+            f"boards takes at least {_MIN_STANDARD_ASSEMBLY}"
+        )
+    if s["pcba.type"] == "Economic" and (boards, assembled) != _ECONOMIC_PARTIAL:
+        return (
+            f"pcba.quantity: Economic assembly takes all {boards} boards, "
+            f"or {_ECONOMIC_PARTIAL[1]} of {_ECONOMIC_PARTIAL[0]}"
+        )
+    return None
+
+
+_HASL = ("HASL(with lead)", "LeadFree HASL")
+# efabb cl(): HASL(with lead) is disabled at these layer counts and
+# thicknesses; stencilPlyDisabled() repeats the 0.6 and 2.0 mm pairs.
+_LEADED_HASL_DISABLED = ((1, 0.8), (4, 0.8), (1, 2.0), (2, 0.6), (4, 0.6))
+
+
+def _hasl_layers(s: Selection) -> str | None:
+    # efabb cl(): both HASL finishes are disabled from 6 layers.
+    finish, layers = s["pcb.surface_finish"], int(s["pcb.layers"])
+    if finish in _HASL and layers >= 6:
+        return (
+            f"pcb.surface_finish: {_show(finish)} is not offered for "
+            f'{layers}-layer boards; choose "ENIG" or "OSP"'
+        )
+    return None
+
+
+def _leaded_hasl_thickness(s: Selection) -> str | None:
+    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    if (
+        s["pcb.surface_finish"] == "HASL(with lead)"
+        and (layers, thickness) in _LEADED_HASL_DISABLED
+    ):
+        return (
+            'pcb.surface_finish: "HASL(with lead)" is not offered for a '
+            f"{layers}-layer board of {_show(thickness)} mm"
+        )
+    return None
+
+
+def _osp_layers(s: Selection) -> str | None:
+    # efabb cl(): OSP is disabled on single-layer FR-4.
+    if s["pcb.surface_finish"] == "OSP" and s["pcb.layers"] == 1:
+        return 'pcb.surface_finish: "OSP" is not offered for 1-layer boards'
+    return None
+
+
+def _outer_copper(s: Selection) -> str | None:
+    # efabb cuprumThicknessDisabled(): la disables 2 oz on 1 layer and, through
+    # oa, on 2 layers at 0.6 mm or less; stencilPlyDisabled() disables those
+    # thicknesses for 2 oz on 1 or 2 layers.
+    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    if s["pcb.outer_copper_weight"] == 2 and (
+        layers == 1 or (layers == 2 and thickness <= 0.6)
+    ):
+        return (
+            "pcb.outer_copper_weight: 2 oz is not offered for a "
+            f"{layers}-layer board of {_show(thickness)} mm"
+        )
+    return None
+
+
+def _inner_copper(s: Selection) -> str | None:
+    # efabb innerCuprumThicknessDisabled(): ca disables 2 oz on 8 layers at
+    # 0.8 or 1.0 mm.
+    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    if (
+        s["pcb.inner_copper_weight"] == 2
+        and layers == 8
+        and thickness in (0.8, 1.0)
+    ):
+        return (
+            "pcb.inner_copper_weight: 2 oz is not offered for an 8-layer "
+            f"board of {_show(thickness)} mm"
+        )
+    return None
+
+
+def _purple(s: Selection) -> str | None:
+    # efabb Purple button: disabled below 0.8 mm unless the finish is ENIG or
+    # OSP; cl() disables both HASL finishes on Purple at 0.6 mm or less.
+    thickness = float(s["pcb.thickness"])
+    if (
+        s["pcb.color"] == "Purple"
+        and thickness < 0.8
+        and s["pcb.surface_finish"] not in ("ENIG", "OSP")
+    ):
+        return (
+            f'pcb.color: "Purple" at {_show(thickness)} mm needs '
+            'pcb.surface_finish "ENIG" or "OSP"'
+        )
+    return None
+
+
+def _castellated_layers(s: Selection) -> str | None:
+    # efabb castellated "Yes" button: disabled on 1 layer; layersDisabled()
+    # disables 1 layer when castellated holes are on.
+    if s["pcb.castellated_holes"] is True and s["pcb.layers"] == 1:
+        return "pcb.castellated_holes: not offered for 1-layer boards"
+    return None
+
+
+# Clauses that depend on server state (holiday mode, build time, account
+# lists), on the board size from gerber detection, or on service options the
+# template fixes are not checked here.
+_RULES = (
+    Rule(("pcb.color", "pcb.silkscreen"), _silkscreen),
+    Rule(("pcb.layers", "pcb.thickness", "pcb.via_covering"), _via_covering),
+    Rule(("pcb.layers", "pcb.surface_finish"), _hasl_layers),
+    Rule(
+        ("pcb.layers", "pcb.thickness", "pcb.surface_finish"),
+        _leaded_hasl_thickness,
+    ),
+    Rule(("pcb.layers", "pcb.surface_finish"), _osp_layers),
+    Rule(
+        ("pcb.layers", "pcb.thickness", "pcb.outer_copper_weight"), _outer_copper
+    ),
+    Rule(
+        ("pcb.layers", "pcb.thickness", "pcb.inner_copper_weight"), _inner_copper
+    ),
+    Rule(("pcb.thickness", "pcb.color", "pcb.surface_finish"), _purple),
+    Rule(("pcb.layers", "pcb.castellated_holes"), _castellated_layers),
+    Rule(("pcba.type", "pcba.side"), _assembly_side),
+    Rule(("pcb.quantity", "pcba.type", "pcba.quantity"), _assembly_quantity),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class EncodedOptions:
+    """The config's options and the payload fields they set."""
+
+    options: dict[str, ConfigValue]
+    payload: Payload
+
+
+def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptions:
+    """Validate the ``pcb`` and ``pcba`` sections and encode them.
+
+    Raises OptionsError naming every unknown, missing or invalid option.
+    """
+    problems = _unknown_keys(sections)
+    selection: dict[str, ConfigValue] = {}
+    fields: dict[str, JsonValue] = {}
+    for option in OPTIONS:
+        condition = option.when
+        if condition and any(k not in selection for k in condition.depends_on):
+            continue
+        section, name = option.key.split(".")
+        table = sections.get(section, {})
+        if condition and not condition.holds(selection):
+            if name in table:
+                problems.append(
+                    f"{option.key}: applies only when {condition.description}"
+                )
+            fields.update(condition.otherwise)
+            continue
+        if name not in table:
+            required = (
+                f" (required when {condition.description})" if condition else ""
+            )
+            problems.append(
+                f"{option.key}: missing{required}; set one of: "
+                f"{option.values.describe()}"
+            )
+            continue
+        try:
+            selection[option.key] = option.values.parse(table[name])
+        except ValueError as exc:
+            problems.append(f"{option.key}: {exc}")
+    for rule in _RULES:
+        if all(k in selection for k in rule.depends_on):
+            problem = rule.problem(selection)
+            if problem:
+                problems.append(problem)
+    if problems:
+        raise OptionsError(problems)
+    options: dict[str, ConfigValue] = {}
+    for option in OPTIONS:
+        if option.key in selection:
+            value = selection[option.key]
+            options[option.key] = value
+            fields.update(option.values.encode(value, selection))
+    return EncodedOptions(options, _payload(fields))
+
+
+def _unknown_keys(sections: Mapping[str, Mapping[str, object]]) -> list[str]:
+    known = {option.key for option in OPTIONS}
+    problems = []
+    for section, table in sections.items():
+        for name in table:
+            key = f"{section}.{name}"
+            if key not in known:
+                close = difflib.get_close_matches(key, known, n=1)
+                hint = f"; did you mean {close[0]}?" if close else ""
+                problems.append(f"{key}: unknown option{hint}")
+    return problems
+
+
+def _payload(fields: Mapping[str, JsonValue]) -> Payload:
+    payload: Payload = {PCB_GOODS: {}, SMT_GOODS: {}}
+    for path, value in fields.items():
+        target, name = path.split(".", 1)
+        payload[target][name] = copy.deepcopy(value)
+    return payload

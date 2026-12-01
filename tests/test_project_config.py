@@ -1,0 +1,731 @@
+"""Tests for loading and checking a project's jlcpcb.toml."""
+
+import copy
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from jlcpcb_cli.core.project_config import ConfigError, load_project_config
+
+type Table = dict[str, str | int | float | bool]
+
+_HALSPA: dict[str, Table] = {
+    "board": {"kicad_pcb": "HALSPA.kicad_pcb"},
+    "files": {
+        "gerbers": "assembly-panel/gerbers.zip",
+        "bom": "assembly-panel/bom.csv",
+        "cpl": "assembly-panel/pos.csv",
+    },
+    "pcb": {
+        "layers": 4,
+        "base_material": "FR-4",
+        "thickness": 1.6,
+        "quantity": 5,
+        "delivery_format": "Single PCB",
+        "color": "Green",
+        "silkscreen": "White",
+        "surface_finish": "HASL(with lead)",
+        "outer_copper_weight": 1,
+        "inner_copper_weight": 0.5,
+        "via_covering": "Plugged",
+        "mark_on_pcb": "Remove Mark",
+        "castellated_holes": False,
+        "impedance_control": False,
+        "gold_fingers": False,
+    },
+    "pcba": {
+        "type": "Standard",
+        "side": "Both Sides",
+        "quantity": 5,
+        "fiducials": "Added by Customer",
+        "confirm_parts_placement": False,
+    },
+}
+
+# The values the browser sent for these fields in the accepted HALSPA
+# submission (newShoppingCart/temp/pcbGoods/add, 2026-12-01).
+_HALSPA_PCB_GOODS = {
+    "stencilLayer": 4,
+    "plateType": 1,
+    "stencilPly": "1.6",
+    "stencilCounts": 5,
+    "customerSestencilType": 1,
+    "customerSestencilX": 1,
+    "customerSestencilY": 1,
+    "Panel": "No",
+    "adornColor": "Green",
+    "preAdornColor": "Green",
+    "charFontColor": "White",
+    "adornPut": "HASL(with lead)",
+    "cuprumThickness": 1,
+    "insideCuprumThickness": 0.5,
+    "adornBestrow": 3,
+    "markOnPcbType": 1,
+    "markOnPcb": {"markOnPcbType": 1},
+    "isAddCustomerCode": "no",
+    "castellatedHoles": "no",
+    "castellatedHolesNum": None,
+    "halfHole": "no",
+    "halfHoleNumber": None,
+    "impedanceFlag": "no",
+    "impedanceTemplateCode": None,
+    "goldFingerBevel": 0,
+    "pcbAType": 0,
+    "patchLocation": "TB",
+    "patchType": "all",
+    "pasteNumber": None,
+    "locaitonHole": "yes",
+    "fiducials": "yes",
+    "confirmFile": False,
+}
+_HALSPA_SMT_GOODS = {
+    "pcbAType": 0,
+    "patchLocation": "TB",
+    "patchType": "all",
+    "pasteNumber": 5,
+    "locaitonHole": "yes",
+    "fiducials": "yes",
+    "confirmFile": False,
+}
+
+_BOM = 'Comment,Designator,Footprint,LCSC\r\n3.3k,"R1,R2",R_0603,C22978\r\n'
+_CPL_HEADER = "Designator,Mid X,Mid Y,Layer,Rotation\r\n"
+_CPL = _CPL_HEADER + "C1,223.20,-13.52,B,90.00\r\nR1,11.52,-163.84,T,90.00\r\n"
+
+_ROOT_SCH = """(kicad_sch (version 20250114)
+  (sheet (at 10 10) (size 20 20)
+    (property "Sheetname" "Power")
+    (property "Sheetfile" "power.kicad_sch")
+  )
+  (sheet (at 40 10) (size 20 20)
+    (property "Sheetname" "Power 2")
+    (property "Sheetfile" "power.kicad_sch")
+  )
+)
+"""
+_POWER_SCH = """(kicad_sch (version 20250114)
+  (sheet (at 10 10) (size 20 20)
+    (property "Sheetname" "Buck")
+    (property "Sheetfile" "sub/buck.kicad_sch")
+  )
+)
+"""
+_LEAF_SCH = "(kicad_sch (version 20250114))\n"
+
+_SOURCE_TIME = 1_700_000_000
+_OUTPUT_TIME = _SOURCE_TIME + 3600
+
+
+def _toml(config: dict[str, Table]) -> str:
+    lines = []
+    for section, table in config.items():
+        lines.append(f"[{section}]")
+        for key, value in table.items():
+            if isinstance(value, bool):
+                text = "true" if value else "false"
+            elif isinstance(value, str):
+                text = json.dumps(value)
+            else:
+                text = repr(value)
+            lines.append(f"{key} = {text}")
+    return "\n".join(lines) + "\n"
+
+
+def _write(path: Path, text: str | bytes, mtime: int) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(text, bytes):
+        path.write_bytes(text)
+    else:
+        path.write_text(text, encoding="utf-8")
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def _project(
+    root: Path,
+    config: dict[str, Table] | None = None,
+    *,
+    cpl: str = _CPL,
+    bom: str = _BOM,
+) -> Path:
+    """Write a HALSPA-like KiCad project with fresh KiKit outputs."""
+    _write(root / "HALSPA.kicad_pcb", "(kicad_pcb)\n", _SOURCE_TIME)
+    _write(root / "HALSPA.kicad_sch", _ROOT_SCH, _SOURCE_TIME)
+    _write(root / "power.kicad_sch", _POWER_SCH, _SOURCE_TIME)
+    _write(root / "sub" / "buck.kicad_sch", _LEAF_SCH, _SOURCE_TIME)
+    out = root / "assembly-panel"
+    _write(out / "gerbers.zip", b"PK\x05\x06" + bytes(18), _OUTPUT_TIME)
+    _write(out / "bom.csv", bom, _OUTPUT_TIME)
+    _write(out / "pos.csv", cpl, _OUTPUT_TIME)
+    return _write(root / "jlcpcb.toml", _toml(config or _HALSPA), _SOURCE_TIME)
+
+
+def _halspa() -> dict[str, Table]:
+    return copy.deepcopy(_HALSPA)
+
+
+def _load_error(tmp_path: Path, config: dict[str, Table]) -> str:
+    with pytest.raises(ConfigError) as exc:
+        load_project_config(_project(tmp_path, config))
+    return str(exc.value)
+
+
+def _problems(tmp_path: Path, config: dict[str, Table]) -> list[str]:
+    """The problem lines of the error, after the line naming the file."""
+    return [line.strip() for line in _load_error(tmp_path, config).splitlines()[1:]]
+
+
+def _board(
+    layers: int, thickness: float, **pcb: str | int | float | bool
+) -> dict[str, Table]:
+    """The HALSPA config for another stack-up, with options it allows."""
+    config = _halspa()
+    config["pcb"].update(layers=layers, thickness=thickness)
+    if layers < 4:
+        del config["pcb"]["inner_copper_weight"]
+    if layers == 1:
+        config["pcb"]["via_covering"] = "Untented"
+    if layers >= 6:
+        config["pcb"].update(
+            surface_finish="ENIG", via_covering="Epoxy Filled & Capped"
+        )
+    config["pcb"].update(pcb)
+    return config
+
+
+class TestHalspa:
+    def test_payload_matches_the_accepted_browser_submission(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        pcb_goods = loaded.payload["pcbGoods"]
+        smt_goods = loaded.payload["smtGoodsParam"]
+        assert {k: pcb_goods[k] for k in _HALSPA_PCB_GOODS} == _HALSPA_PCB_GOODS
+        assert {k: smt_goods[k] for k in _HALSPA_SMT_GOODS} == _HALSPA_SMT_GOODS
+
+    def test_payload_holds_only_mapped_fields(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        assert set(loaded.payload) == {"pcbGoods", "smtGoodsParam"}
+        assert set(loaded.payload["pcbGoods"]) == set(_HALSPA_PCB_GOODS)
+        assert set(loaded.payload["smtGoodsParam"]) == set(_HALSPA_SMT_GOODS)
+
+    def test_paths_resolve_next_to_the_config(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        assert loaded.path == tmp_path / "jlcpcb.toml"
+        assert loaded.board == tmp_path / "HALSPA.kicad_pcb"
+        assert loaded.gerbers == tmp_path / "assembly-panel" / "gerbers.zip"
+        assert loaded.bom == tmp_path / "assembly-panel" / "bom.csv"
+        assert loaded.cpl == tmp_path / "assembly-panel" / "pos.csv"
+
+    def test_exposes_the_configured_layer_count(self, tmp_path):
+        assert load_project_config(_project(tmp_path)).layers == 4
+
+    def test_options_echo_the_config(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        assert loaded.options["pcb.via_covering"] == "Plugged"
+        assert loaded.options["pcba.side"] == "Both Sides"
+
+    def test_fresh_outputs_give_no_warning(self, tmp_path):
+        assert load_project_config(_project(tmp_path)).warnings == ()
+
+    def test_config_elsewhere_resolves_paths_relative_to_itself(
+        self, tmp_path, monkeypatch
+    ):
+        project = tmp_path / "hardware"
+        _project(project)
+        config = _halspa()
+        config["board"]["kicad_pcb"] = "../hardware/HALSPA.kicad_pcb"
+        outputs = {"gerbers": "gerbers.zip", "bom": "bom.csv", "cpl": "pos.csv"}
+        for key, name in outputs.items():
+            config["files"][key] = f"../hardware/assembly-panel/{name}"
+        path = _write(tmp_path / "orders" / "halspa.toml", _toml(config), _SOURCE_TIME)
+        monkeypatch.chdir(tmp_path)
+
+        loaded = load_project_config(path)
+
+        assert loaded.board.resolve() == (project / "HALSPA.kicad_pcb").resolve()
+        cpl = project / "assembly-panel" / "pos.csv"
+        assert loaded.cpl.resolve() == cpl.resolve()
+
+
+class TestConfigFile:
+    def test_missing_config_names_the_path(self, tmp_path):
+        with pytest.raises(ConfigError, match="jlcpcb.toml"):
+            load_project_config(tmp_path / "jlcpcb.toml")
+
+    def test_invalid_toml_names_the_file(self, tmp_path):
+        path = _project(tmp_path)
+        path.write_text("[pcb\nlayers = 4\n", encoding="utf-8")
+
+        with pytest.raises(ConfigError, match="jlcpcb.toml"):
+            load_project_config(path)
+
+    def test_directory_in_place_of_the_config_is_named(self, tmp_path):
+        with pytest.raises(ConfigError, match="Is a directory") as exc:
+            load_project_config(tmp_path)
+
+        assert str(tmp_path) in str(exc.value)
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+    def test_unreadable_config_is_named(self, tmp_path):
+        path = _project(tmp_path)
+        path.chmod(0)
+        try:
+            with pytest.raises(ConfigError, match="Permission denied") as exc:
+                load_project_config(path)
+        finally:
+            path.chmod(0o644)
+
+        assert str(path) in str(exc.value)
+
+    def test_config_that_is_not_utf8_is_named(self, tmp_path):
+        path = _project(tmp_path)
+        path.write_bytes(b'[pcb]\ncolor = "\xff"\n')
+
+        with pytest.raises(ConfigError, match="not UTF-8") as exc:
+            load_project_config(path)
+
+        assert str(path) in str(exc.value)
+
+    def test_unknown_section_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["stencil"] = {"thickness": 0.12}
+
+        assert "stencil" in _load_error(tmp_path, config)
+
+    def test_missing_section_is_rejected(self, tmp_path):
+        config = _halspa()
+        del config["pcba"]
+
+        assert "pcba" in _load_error(tmp_path, config)
+
+
+class TestOptionKeys:
+    def test_misspelled_key_is_rejected_by_name(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["thicknes"] = config["pcb"].pop("thickness")
+
+        message = _load_error(tmp_path, config)
+
+        assert "pcb.thicknes" in message
+
+    def test_unknown_files_key_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["files"]["stencil"] = "stencil.zip"
+
+        assert "files.stencil" in _load_error(tmp_path, config)
+
+    def test_missing_option_is_rejected_by_name(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["surface_finish"]
+
+        assert "pcb.surface_finish" in _load_error(tmp_path, config)
+
+    def test_every_missing_option_is_named_at_once(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["surface_finish"]
+        del config["pcba"]["type"]
+
+        message = _load_error(tmp_path, config)
+
+        assert "pcb.surface_finish" in message
+        assert "pcba.type" in message
+
+    def test_missing_board_path_is_rejected(self, tmp_path):
+        config = _halspa()
+        del config["board"]["kicad_pcb"]
+
+        assert "board.kicad_pcb" in _load_error(tmp_path, config)
+
+
+class TestOptionValues:
+    def test_colour_outside_the_allowed_set_lists_them(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["color"] = "Pink"
+
+        message = _load_error(tmp_path, config)
+
+        assert "pcb.color" in message
+        for colour in ("Green", "Purple", "Red", "Yellow", "Blue", "White", "Black"):
+            assert colour in message
+
+    def test_wrong_type_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["layers"] = "4"
+
+        assert "pcb.layers" in _load_error(tmp_path, config)
+
+    def test_boolean_is_not_a_number(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["quantity"] = True
+
+        assert "pcb.quantity" in _load_error(tmp_path, config)
+
+    def test_number_is_not_a_boolean(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["castellated_holes"] = 0
+
+        assert "pcb.castellated_holes" in _load_error(tmp_path, config)
+
+    def test_quantity_outside_the_form_list_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["quantity"] = 7
+
+        assert "pcb.quantity" in _load_error(tmp_path, config)
+
+    def test_layer_count_below_one_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["layers"] = 0
+
+        assert "pcb.layers" in _load_error(tmp_path, config)
+
+    def test_thickness_accepts_an_integer(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["thickness"] = 2
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["stencilPly"] == "2.0"
+
+    def test_thickness_outside_the_allowed_set_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["thickness"] = 0.4
+
+        assert "pcb.thickness" in _load_error(tmp_path, config)
+
+    def test_surface_finish_label_maps_to_the_payload_value(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["surface_finish"] = "ENIG"
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["adornPut"] == "ENIG-RoHS"
+
+
+class TestConditionalOptions:
+    def test_inner_copper_is_required_for_four_layers(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["inner_copper_weight"]
+
+        assert "pcb.inner_copper_weight" in _load_error(tmp_path, config)
+
+    def test_inner_copper_is_rejected_for_two_layers(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["layers"] = 2
+
+        assert "pcb.inner_copper_weight" in _load_error(tmp_path, config)
+
+    def test_two_layer_board_sends_the_form_default_inner_copper(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["layers"] = 2
+        del config["pcb"]["inner_copper_weight"]
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["insideCuprumThickness"] == 0.5
+
+    def test_dependent_of_an_invalid_option_is_not_judged(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["layers"] = "four"
+
+        message = _load_error(tmp_path, config)
+
+        assert "pcb.layers" in message
+        assert "pcb.inner_copper_weight" not in message
+
+    def test_panel_by_customer_sends_its_columns_and_rows(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["delivery_format"] = "Panel by Customer"
+        config["pcb"]["panel_columns"] = 3
+        config["pcb"]["panel_rows"] = 2
+
+        goods = load_project_config(_project(tmp_path, config)).payload["pcbGoods"]
+
+        assert goods["customerSestencilType"] == 2
+        assert goods["customerSestencilX"] == 3
+        assert goods["customerSestencilY"] == 2
+
+    def test_panel_by_customer_requires_its_columns(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["delivery_format"] = "Panel by Customer"
+        config["pcb"]["panel_rows"] = 2
+
+        assert "pcb.panel_columns" in _load_error(tmp_path, config)
+
+    def test_panel_columns_are_rejected_for_a_single_pcb(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["panel_columns"] = 3
+
+        assert "pcb.panel_columns" in _load_error(tmp_path, config)
+
+    def test_castellated_holes_send_their_edges(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["castellated_holes"] = True
+        config["pcb"]["castellated_hole_edges"] = 2
+
+        goods = load_project_config(_project(tmp_path, config)).payload["pcbGoods"]
+
+        assert goods["castellatedHoles"] == "yes"
+        assert goods["castellatedHolesNum"] == 2
+        assert goods["halfHole"] == "yes"
+        assert goods["halfHoleNumber"] == 2
+
+    def test_gold_fingers_send_their_chamfer(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["gold_fingers"] = True
+        config["pcb"]["gold_finger_chamfer"] = "45°"
+
+        goods = load_project_config(_project(tmp_path, config)).payload["pcbGoods"]
+
+        assert goods["goldFingerBevel"] == 3
+
+    def test_economic_assembly_requires_tooling_holes(self, tmp_path):
+        config = _halspa()
+        config["pcba"].update(type="Economic", side="Top Side")
+        del config["pcba"]["fiducials"]
+
+        assert "pcba.tooling_holes" in _load_error(tmp_path, config)
+
+    def test_economic_assembly_rejects_fiducials(self, tmp_path):
+        config = _halspa()
+        config["pcba"].update(
+            type="Economic", side="Top Side", tooling_holes="Added by Customer"
+        )
+
+        assert "pcba.fiducials" in _load_error(tmp_path, config)
+
+    def test_economic_assembly_sends_tooling_holes(self, tmp_path):
+        config = _halspa()
+        del config["pcba"]["fiducials"]
+        config["pcba"].update(
+            type="Economic", side="Top Side", tooling_holes="Added by Customer"
+        )
+        cpl = _CPL_HEADER + "R1,1,1,T,0\r\n"
+
+        loaded = load_project_config(_project(tmp_path, config, cpl=cpl))
+
+        smt_goods = loaded.payload["smtGoodsParam"]
+        assert smt_goods["pcbAType"] == 1
+        assert smt_goods["locaitonHole"] == "no"
+        assert smt_goods["fiducials"] == "no"
+
+
+class TestCrossOptionRules:
+    def test_white_mask_needs_black_silkscreen(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["color"] = "White"
+
+        message = _load_error(tmp_path, config)
+
+        assert "pcb.silkscreen" in message
+        assert "Black" in message
+
+    def test_via_covering_must_be_offered_for_the_layer_count(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["via_covering"] = "Tented"
+
+        assert "pcb.via_covering" in _load_error(tmp_path, config)
+
+    def test_six_layer_boards_name_untented_vias_epoxy_filled(self, tmp_path):
+        config = _halspa()
+        config["pcb"].update(layers=6, via_covering="Untented")
+
+        assert "Epoxy Filled & Untented" in _load_error(tmp_path, config)
+
+    def test_both_sides_needs_standard_assembly(self, tmp_path):
+        config = _halspa()
+        del config["pcba"]["fiducials"]
+        config["pcba"].update(type="Economic", tooling_holes="Added by JLCPCB")
+
+        assert "pcba.side" in _load_error(tmp_path, config)
+
+    def test_pcba_quantity_above_the_pcb_quantity_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["quantity"] = 10
+
+        assert "pcba.quantity" in _load_error(tmp_path, config)
+
+    def test_standard_assembly_of_some_boards_sends_a_custom_quantity(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["quantity"] = 10
+        config["pcba"]["quantity"] = 3
+
+        payload = load_project_config(_project(tmp_path, config)).payload
+
+        assert payload["smtGoodsParam"]["patchType"] == "no"
+        assert payload["smtGoodsParam"]["pasteNumber"] == 3
+        assert payload["pcbGoods"]["patchType"] == "no"
+        assert payload["pcbGoods"]["pasteNumber"] == 3
+
+    def test_standard_assembly_needs_at_least_two_boards(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["quantity"] = 1
+
+        assert "pcba.quantity" in _load_error(tmp_path, config)
+
+    def test_economic_assembly_takes_all_boards_or_two_of_five(self, tmp_path):
+        config = _halspa()
+        del config["pcba"]["fiducials"]
+        config["pcb"]["quantity"] = 10
+        config["pcba"].update(
+            type="Economic", side="Top Side", tooling_holes="Added by JLCPCB",
+            quantity=2,
+        )
+
+        assert "pcba.quantity" in _load_error(tmp_path, config)
+
+    def test_economic_assembly_of_two_of_five_sends_a_custom_quantity(
+        self, tmp_path
+    ):
+        config = _halspa()
+        del config["pcba"]["fiducials"]
+        config["pcba"].update(
+            type="Economic", side="Top Side", tooling_holes="Added by JLCPCB",
+            quantity=2,
+        )
+        cpl = _CPL_HEADER + "R1,1,1,T,0\r\n"
+
+        loaded = load_project_config(_project(tmp_path, config, cpl=cpl))
+
+        smt_goods = loaded.payload["smtGoodsParam"]
+        assert smt_goods["patchType"] == "no"
+        assert smt_goods["pasteNumber"] == 2
+
+    def test_economic_assembly_of_all_boards_sends_the_pcb_quantity(
+        self, tmp_path
+    ):
+        config = _halspa()
+        del config["pcba"]["fiducials"]
+        config["pcba"].update(
+            type="Economic", side="Top Side", tooling_holes="Added by JLCPCB"
+        )
+        cpl = _CPL_HEADER + "R1,1,1,T,0\r\n"
+
+        loaded = load_project_config(_project(tmp_path, config, cpl=cpl))
+
+        pcb_goods = loaded.payload["pcbGoods"]
+        assert pcb_goods["patchType"] == "all"
+        assert pcb_goods["pasteNumber"] == 5
+
+
+class TestFormDisables:
+    """One test per disable clause of the cart page's form."""
+
+    @pytest.mark.parametrize("finish", ["HASL(with lead)", "LeadFree HASL"])
+    def test_hasl_is_not_offered_from_six_layers(self, tmp_path, finish):
+        config = _board(6, 1.6, surface_finish=finish)
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.surface_finish: "{finish}" is not offered for 6-layer boards; '
+            'choose "ENIG" or "OSP"'
+        ]
+
+    @pytest.mark.parametrize(
+        ("layers", "thickness"), [(1, 0.8), (4, 0.8), (1, 2.0), (2, 0.6), (4, 0.6)]
+    )
+    def test_leaded_hasl_is_not_offered_on_some_stack_ups(
+        self, tmp_path, layers, thickness
+    ):
+        config = _board(layers, thickness)
+
+        assert _problems(tmp_path, config) == [
+            'pcb.surface_finish: "HASL(with lead)" is not offered for a '
+            f"{layers}-layer board of {thickness} mm"
+        ]
+
+    def test_lead_free_hasl_is_offered_where_leaded_is_not(self, tmp_path):
+        config = _board(4, 0.6, surface_finish="LeadFree HASL")
+
+        assert load_project_config(_project(tmp_path, config)).layers == 4
+
+    def test_osp_is_not_offered_on_one_layer(self, tmp_path):
+        config = _board(1, 1.6, surface_finish="OSP")
+
+        assert _problems(tmp_path, config) == [
+            'pcb.surface_finish: "OSP" is not offered for 1-layer boards'
+        ]
+
+    @pytest.mark.parametrize(("layers", "thickness"), [(1, 1.6), (2, 0.6)])
+    def test_two_oz_outer_copper_is_not_offered_on_thin_stack_ups(
+        self, tmp_path, layers, thickness
+    ):
+        config = _board(layers, thickness, outer_copper_weight=2, surface_finish="ENIG")
+
+        assert _problems(tmp_path, config) == [
+            "pcb.outer_copper_weight: 2 oz is not offered for a "
+            f"{layers}-layer board of {thickness} mm"
+        ]
+
+    @pytest.mark.parametrize("thickness", [0.8, 1.0])
+    def test_two_oz_inner_copper_is_not_offered_on_thin_eight_layer_boards(
+        self, tmp_path, thickness
+    ):
+        config = _board(8, thickness, inner_copper_weight=2)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.inner_copper_weight: 2 oz is not offered for an 8-layer board "
+            f"of {thickness} mm"
+        ]
+
+    def test_capped_vias_are_not_offered_on_thin_two_layer_boards(self, tmp_path):
+        config = _board(
+            2, 0.6, via_covering="Epoxy Filled & Capped", surface_finish="ENIG"
+        )
+
+        assert _problems(tmp_path, config) == [
+            'pcb.via_covering: "Epoxy Filled & Capped" is not offered for a '
+            '2-layer board of 0.6 mm; choose one of: "Tented", "Untented", '
+            '"Plugged"'
+        ]
+
+    def test_purple_below_0_8_mm_needs_enig_or_osp(self, tmp_path):
+        config = _board(4, 0.6, color="Purple", surface_finish="LeadFree HASL")
+
+        assert _problems(tmp_path, config) == [
+            'pcb.color: "Purple" at 0.6 mm needs pcb.surface_finish "ENIG" or "OSP"'
+        ]
+
+    def test_purple_below_0_8_mm_is_offered_with_enig(self, tmp_path):
+        config = _board(4, 0.6, color="Purple", surface_finish="ENIG")
+
+        assert load_project_config(_project(tmp_path, config)).layers == 4
+
+    def test_castellated_holes_are_not_offered_on_one_layer(self, tmp_path):
+        config = _board(1, 1.6, castellated_holes=True, castellated_hole_edges=1)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.castellated_holes: not offered for 1-layer boards"
+        ]
+
+
+class TestMessages:
+    def test_float_is_shown_as_written(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["layers"] = 4.0
+
+        assert _problems(tmp_path, config) == ["pcb.layers: 4.0 is not a whole number"]
+
+    def test_misspelled_key_suggests_the_known_one(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["thicknes"] = config["pcb"].pop("thickness")
+
+        assert "did you mean pcb.thickness?" in _load_error(tmp_path, config)
+
+    def test_missing_option_lists_its_values(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["via_covering"]
+
+        message = _load_error(tmp_path, config)
+
+        assert '"Plugged"' in message
+        assert '"Tented"' in message
+
+    def test_message_names_the_config_file(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["color"] = "Pink"
+
+        assert str(tmp_path / "jlcpcb.toml") in _load_error(tmp_path, config)
