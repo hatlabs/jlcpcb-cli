@@ -12,6 +12,7 @@ from jlcpcb_cli.core.form_options import (
     Mismatch,
     Stored,
     compare_readback,
+    flatten_readback,
     via_coverings,
 )
 
@@ -311,3 +312,27 @@ def test_every_option_is_checked_by_the_read_back():
         assert any(
             sent == f or sent.startswith(f + ".") for f in fields for sent in checked
         ), option.key
+
+
+def test_flatten_readback_names_the_stored_fields_by_path():
+    stored = {
+        "pcbGoods": {"adornColor": "Green", "markOnPcb": {"markOnPcbType": 1}},
+        "smtGoodsCache": None,
+        "bomFileData": {"bomFileNo": "bom-1"},
+    }
+
+    assert flatten_readback(stored) == {
+        "pcbGoods.adornColor": "Green",
+        "pcbGoods.markOnPcb.markOnPcbType": 1,
+    }
+
+
+def test_flatten_readback_keeps_an_object_the_table_lists_whole():
+    editor = {"pcbProcessEditorOutputResultDTO": {}, "shopCartPcbUlInfoDTO": {}}
+    stored = copy.deepcopy(_STORED)
+    stored["pcbGoods"]["shopCartPcbProcessEditorInfo"] = editor
+
+    fields = flatten_readback(stored)
+
+    assert fields["pcbGoods.shopCartPcbProcessEditorInfo"] == editor
+    assert compare_readback(_SENT, stored).unknown == ()

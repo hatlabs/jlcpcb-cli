@@ -1,13 +1,18 @@
 """Tests for submitting a board up to JLCPCB's assembly draft."""
 
 import copy
+import hashlib
 import json
+import os
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
-from jlcpcb_cli.core import submit
+from jlcpcb_cli.core import submit, web_client
+from jlcpcb_cli.core.project_config import ConfigError, load_project_config
+from jlcpcb_cli.core.web_client import CART_HOST, JlcpcbAPIError, JlcpcbRefusedError
 
 _CART_FIXTURES = Path(__file__).parent / "fixtures" / "cart"
 
@@ -253,3 +258,1025 @@ class TestBomProblems:
 
         assert problem["problem"] == "not selected"
         assert problem["designators"] == ["J37", "J41"]
+
+
+_CORE = "/overseas-core-platform"
+_SESSION = f"{_CORE}/customer/customerInfo"
+_UPLOAD_GERBER = f"{_CORE}/file/uploadGerber"
+_DETECT = f"{_CORE}/order/analysisGerber"
+_ADD = f"{_CORE}/newShoppingCart/temp/pcbGoods/add"
+_UPLOAD_BOM_CPL = f"{_CORE}/bomCpl/upload/file"
+_ANALYZE = f"{_CORE}/bomCpl/analyze/file"
+_STATUS = f"{_CORE}/bomCpl/analyze/status"
+_RESULT = f"{_CORE}/bomCpl/analyze/result"
+_READ_BACK = f"{_CORE}/newShoppingCart/pcbGoods/temp/info"
+_STOCK = f"{_CORE}/bomCpl/valid/component/stock"
+_PRICE = f"{_CORE}/newShoppingCart/calculation"
+
+# The calls of the recorded browser submission, up to the draft and its price.
+_RECORDED_FLOW = [
+    _SESSION,
+    _UPLOAD_GERBER,
+    _DETECT,
+    _DETECT,
+    _ADD,
+    _UPLOAD_BOM_CPL,
+    _UPLOAD_BOM_CPL,
+    _ANALYZE,
+    _STATUS,
+    _STATUS,
+    _STATUS,
+    _RESULT,
+    _READ_BACK,
+    _STOCK,
+    _PRICE,
+]
+_FORBIDDEN = (
+    "addCart",
+    "checkout",
+    "pay",
+    "updateJsonMergeFile",
+    "uploadPatchImgFile",
+    "createJsonMergeFile",
+    "generatePatchMapV2",
+)
+
+# The identifiers the fixtures chain.
+_FILE_ID = "fileId-2"
+_GOODS_ID = "pcbGoodsAccessId-1"
+_BOM_NO = "bomFileNo-1"
+_CPL_NO = "coordinateFileNo-1"
+_TASK_ID = 900051
+# The sanitised read-back has no customer code.
+_CUSTOMER_CODE = "customerCode-test"
+_DRAFT_URL = "https://cart.jlcpcb.com/smt-order/?pcbFileNo=fileId-2"
+
+_CONFIG = """\
+[board]
+kicad_pcb = "HALSPA.kicad_pcb"
+
+[files]
+gerbers = "assembly-panel/gerbers.zip"
+bom = "assembly-panel/bom.csv"
+cpl = "assembly-panel/pos.csv"
+
+[pcb]
+layers = 4
+base_material = "FR-4"
+thickness = 1.6
+quantity = 5
+delivery_format = "Single PCB"
+color = "Green"
+silkscreen = "White"
+surface_finish = "HASL(with lead)"
+outer_copper_weight = 1
+inner_copper_weight = 0.5
+via_covering = "Plugged"
+mark_on_pcb = "Remove Mark"
+castellated_holes = false
+impedance_control = false
+gold_fingers = false
+
+[pcba]
+type = "Standard"
+side = "Both Sides"
+quantity = 5
+fiducials = "Added by Customer"
+confirm_parts_placement = false
+"""
+_CPL = (
+    "Designator,Mid X,Mid Y,Layer,Rotation\r\n"
+    "C2,223.64,-21.10,B,270.00\r\n"
+    "D170,213.50,-62.85,T,270.00\r\n"
+)
+
+
+def _bom_csv(lines: list[dict]) -> str:
+    rows = ["Comment,Designator,Footprint,LCSC"]
+    parts = _bom_parts(lines)
+    for line in lines:
+        names = _designators(line)
+        rows.append(f'part,"{",".join(names)}",footprint,{parts[names[0]]}')
+    return "\r\n".join(rows) + "\r\n"
+
+
+def _project(root: Path, lines: list[dict], cpl: str = _CPL):
+    """A HALSPA-like project whose BOM gives the lines' parts."""
+    (root / "HALSPA.kicad_pcb").write_text("(kicad_pcb)\n")
+    out = root / "assembly-panel"
+    out.mkdir()
+    (out / "gerbers.zip").write_bytes(b"PK\x05\x06" + bytes(18))
+    (out / "bom.csv").write_text(_bom_csv(lines))
+    (out / "pos.csv").write_text(cpl)
+    (root / "jlcpcb.toml").write_text(_CONFIG)
+    return load_project_config(root / "jlcpcb.toml")
+
+
+def _clean_analysis() -> dict:
+    lines = _clean_lines()
+    result = _fixture("bom_analyze_result")
+    result["data"].update(
+        bomTotal=len(lines),
+        confirmedNum=len(lines),
+        shortageNum=0,
+        noneMatchNum=0,
+        componentList=lines,
+    )
+    return result
+
+
+def _responses(analysis: dict) -> dict:
+    read_back = _fixture("pcb_goods_temp_info")
+    read_back["data"]["pcbGoods"]["customerCode"] = _CUSTOMER_CODE
+    return {
+        _SESSION: _fixture("customer_info_ok"),
+        _UPLOAD_GERBER: _fixture("upload_gerber"),
+        _DETECT: [
+            _fixture("analysis_gerber_running"),
+            _fixture("analysis_gerber_done"),
+        ],
+        _ADD: _fixture("pcb_goods_add"),
+        f"{_UPLOAD_BOM_CPL}?bom": _fixture("bom_upload_bom"),
+        f"{_UPLOAD_BOM_CPL}?coordinate": _fixture("bom_upload_cpl"),
+        _ANALYZE: _fixture("bom_analyze_file"),
+        _STATUS: [
+            _fixture("bom_analyze_status_state1"),
+            _fixture("bom_analyze_status_state2"),
+            _fixture("bom_analyze_status_state4"),
+        ],
+        _RESULT: analysis,
+        _READ_BACK: read_back,
+        _STOCK: _fixture("component_stock"),
+        _PRICE: _fixture("assembly_price"),
+    }
+
+
+class Call(NamedTuple):
+    method: str
+    path: str
+    body: dict
+    host: str
+
+
+class FakeClient:
+    """Records calls and replays canned responses keyed by path.
+
+    A list answers successive calls in order and an exception is raised.
+    BOM and CPL uploads share a path, so they are keyed by path and fileType.
+    """
+
+    def __init__(self, responses: dict):
+        self.responses = responses
+        self.calls: list[Call] = []
+
+    def _answer(self, call: Call, key: str) -> dict:
+        self.calls.append(call)
+        answer = self.responses[key]
+        if isinstance(answer, list):
+            answer = answer.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return copy.deepcopy(answer)
+
+    def api_get(self, path, params=None, *, host="jlcpcb.com"):
+        return self._answer(Call("GET", path, dict(params or {}), host), path)
+
+    def api_post(self, path, data, *, host="jlcpcb.com"):
+        return self._answer(Call("POST", path, copy.deepcopy(data), host), path)
+
+    def api_post_form(self, path, fields, *, host="jlcpcb.com"):
+        return self._answer(Call("FORM", path, dict(fields), host), path)
+
+    def api_upload(
+        self, path, *, file_field, file, fields, params=None, host="jlcpcb.com"
+    ):
+        body = {
+            "file_field": file_field,
+            "file": file,
+            "fields": dict(fields),
+            "params": params,
+        }
+        key = f"{path}?{params['fileType']}" if params else path
+        return self._answer(Call("UPLOAD", path, body, host), key)
+
+    def paths(self) -> list[str]:
+        return [call.path for call in self.calls]
+
+    def bodies(self, path: str) -> list[dict]:
+        return [call.body for call in self.calls if call.path == path]
+
+
+class _FakeClock:
+    """Stands in for the time module: sleeping advances the clock."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch) -> _FakeClock:
+    fake = _FakeClock()
+    monkeypatch.setattr(web_client, "time", fake)
+    return fake
+
+
+def _clean_run(tmp_path: Path):
+    return FakeClient(_responses(_clean_analysis())), _project(tmp_path, _clean_lines())
+
+
+def _submit_error(client: FakeClient, config) -> submit.SubmitError:
+    with pytest.raises(submit.SubmitError) as raised:
+        submit.submit(client, config)
+    return raised.value
+
+
+class TestCleanRun:
+    def test_ends_at_a_ready_draft_with_the_report(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        report = result.report
+        assert result.ready
+        assert report["draftUrl"] == _DRAFT_URL
+        assert report["detected"] == {"layers": 4, "lengthMm": 255.3, "widthMm": 194.34}
+        assert report["bom"] == {
+            "lines": 87,
+            "confirmed": 87,
+            "shortage": 0,
+            "unmatched": 0,
+            "problems": [],
+        }
+        assert report["price"] == {
+            "pcb": 210.0,
+            "assembly": 230.0,
+            "total": 240.0,
+            "currency": "USD",
+            "pcbBuildTimeHours": 72,
+            "pcbBuildTimes": [
+                {
+                    "hours": 72,
+                    "label": "3-4 days",
+                    "checked": True,
+                    "price": 0,
+                    "expedited": False,
+                },
+                {
+                    "hours": 70,
+                    "label": "3 days",
+                    "checked": False,
+                    "price": 0,
+                    "expedited": False,
+                },
+                {
+                    "hours": 48,
+                    "label": "2-3 days",
+                    "checked": False,
+                    "price": 0,
+                    "expedited": True,
+                },
+            ],
+            "assemblyBuildTimes": [
+                {"hours": 120, "label": "5 - 6 days", "expeditedFee": 0.0},
+                {"hours": 96, "label": "4 - 5 days", "expeditedFee": 300.0},
+                {"hours": 72, "label": "3 - 4 days", "expeditedFee": 310.0},
+            ],
+        }
+        assert report["warnings"] == []
+        assert json.loads(json.dumps(report)) == report
+
+    def test_report_gives_the_options_jlcpcb_stored(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        stored = submit.submit(client, config).report["storedOptions"]
+
+        assert stored["pcb.color"] == {"pcbGoods.adornColor": "Green"}
+        assert stored["pcb.via_covering"] == {
+            "pcbGoods.adornBestrow": "\u8fc7\u5b54\u585e\u6cb9"
+        }
+        assert stored["pcba.quantity"] == {
+            "smtGoodsCache.patchType": "all",
+            "smtGoodsCache.allPatchNum": 5,
+        }
+        assert set(stored) == set(config.options)
+
+    def test_report_describes_the_config_and_its_files(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        bom = config.bom.path
+
+        report = submit.submit(client, config).report
+
+        assert report["config"] == str(tmp_path / "jlcpcb.toml")
+        assert report["board"] == str(tmp_path / "HALSPA.kicad_pcb")
+        assert report["files"]["bom"] == {
+            "path": str(bom),
+            "size": bom.stat().st_size,
+            "modified": config.bom.modified,
+            "sha256": hashlib.sha256(bom.read_bytes()).hexdigest(),
+        }
+        assert set(report["files"]) == {"gerbers", "bom", "cpl"}
+
+    def test_config_warnings_go_to_the_report(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        board = tmp_path / "HALSPA.kicad_pcb"
+        later = config.bom.path.stat().st_mtime + 60
+        os.utime(board, (later, later))
+        config = load_project_config(tmp_path / "jlcpcb.toml")
+
+        report = submit.submit(client, config).report
+
+        assert config.warnings
+        assert set(config.warnings) <= set(report["warnings"])
+
+    def test_calls_follow_the_recorded_flow_on_the_cart_host(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert client.paths() == _RECORDED_FLOW
+        assert {call.host for call in client.calls} == {CART_HOST}
+
+    def test_gets_carry_a_millisecond_timestamp(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        gets = [call.body for call in client.calls if call.method == "GET"]
+        assert gets
+        assert all(re.fullmatch(r"\d{13}", params["_t"]) for params in gets)
+
+    def test_each_call_sends_the_identifiers_the_previous_returned(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert client.bodies(_DETECT) == [
+            {"fileId": _FILE_ID, "calculationCostsType": "1"}
+        ] * 2
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["fileAccessId"] == _FILE_ID
+        assert client.bodies(_ANALYZE) == [
+            {
+                "pcbGoodsAccessId": _GOODS_ID,
+                "bomFileNo": _BOM_NO,
+                "coordinateFileNo": _CPL_NO,
+            }
+        ]
+        assert [params["bomFileNo"] for params in client.bodies(_STATUS)] == [
+            _BOM_NO
+        ] * 3
+        (result,) = client.bodies(_RESULT)
+        assert result["fileAccessId"] == _FILE_ID
+        smt = result["smtGoodsParam"]
+        assert (smt["bomFileNo"], smt["coordinateFileNo"]) == (_BOM_NO, _CPL_NO)
+        assert smt["bomParsingTaskId"] == _TASK_ID
+        assert client.bodies(_READ_BACK)[0]["fileAccessId"] == _FILE_ID
+        assert client.bodies(_STOCK)[0]["customerCode"] == _CUSTOMER_CODE
+        (price,) = client.bodies(_PRICE)
+        assert price["pcbGoodsRequest"] == {"pcbGoodsAccessId": _GOODS_ID}
+        smt = price["smtGoodRequest"]
+        assert smt["bomFileNo"] == smt["bomSmtFileUuid"] == _BOM_NO
+        assert smt["coordinateFileNo"] == _CPL_NO
+
+    def test_uploads_send_the_configured_files(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        uploads = [call.body for call in client.calls if call.method == "UPLOAD"]
+        assert uploads == [
+            {
+                "file_field": "gerberFile",
+                "file": config.gerbers.path,
+                "fields": {"calculationCostsType": "1"},
+                "params": None,
+            },
+            {
+                "file_field": "bomCplFile",
+                "file": config.bom.path,
+                "fields": {"multiSheetCheckFlag": "true"},
+                "params": {"fileType": "bom"},
+            },
+            {
+                "file_field": "bomCplFile",
+                "file": config.cpl.path,
+                "fields": {"multiSheetCheckFlag": "true"},
+                "params": {"fileType": "coordinate"},
+            },
+        ]
+
+    def test_draft_is_added_once(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert client.paths().count(_ADD) == 1
+
+    def test_polling_waits_two_seconds_between_calls(self, tmp_path, clock):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert clock.sleeps == [2, 2, 2]
+
+    def test_no_cart_checkout_or_placement_endpoint_is_called(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert not [p for p in client.paths() for word in _FORBIDDEN if word in p]
+
+
+class TestDraftForm:
+    def _form(self, tmp_path, detection=None) -> dict:
+        client, config = _clean_run(tmp_path)
+        if detection is not None:
+            client.responses[_DETECT] = [detection]
+        submit.submit(client, config)
+        (form,) = client.bodies(_ADD)
+        return form
+
+    def test_carries_the_gerber_upload(self, tmp_path):
+        upload = _fixture("upload_gerber")["data"]
+
+        goods = self._form(tmp_path)["pcbGoods"]
+
+        assert goods["fileMsg"] == upload
+        assert goods["fileAccessId"] == _FILE_ID
+        assert goods["uploadGerberFileId"] == _FILE_ID
+        assert goods["fileUrl"] == _FILE_ID
+        assert goods["fileName"] == "gerbers.zip"
+
+    def test_carries_the_gerber_detection(self, tmp_path):
+        detection = _fixture("analysis_gerber_done")["data"]
+
+        goods = self._form(tmp_path)["pcbGoods"]
+
+        message = goods["pcbMsg"]
+        assert {k: message[k] for k in detection if k != "resultJson"} == {
+            k: v for k, v in detection.items() if k != "resultJson"
+        }
+        assert message["resultJson"] == json.loads(detection["resultJson"])
+        assert goods["gerberList"] == detection["gerberFileNameList"]
+        assert goods["colorListArr"] == detection["colorList"]
+        assert goods["technologyDiscernNum"] == detection["technologyDiscernRecordNum"]
+        assert goods["stencilLength"] == goods["stencilLengthInch"] == 255.3
+        assert goods["stencilWidth"] == goods["stencilWidthInch"] == 194.34
+
+    def test_result_json_loses_the_customer_fields(self, tmp_path):
+        detection = _fixture("analysis_gerber_done")
+        parsed = json.loads(detection["data"]["resultJson"])
+        parsed.update(customerId=12345, customerCode="customer-1")
+        detection["data"]["resultJson"] = json.dumps(parsed)
+
+        result_json = self._form(tmp_path, detection)["pcbGoods"]["pcbMsg"][
+            "resultJson"
+        ]
+
+        assert "customerId" not in result_json
+        assert "customerCode" not in result_json
+        assert result_json["gerberFileId"] == parsed["gerberFileId"]
+
+    def test_message_fields_detection_lacks_keep_the_templates(self, tmp_path):
+        template = submit._template("pcb_goods_add_request.json")["pcbGoods"]
+
+        message = self._form(tmp_path)["pcbGoods"]["pcbMsg"]
+
+        assert message["colorEdaVersionCheckFlag"] == (
+            template["pcbMsg"]["colorEdaVersionCheckFlag"]
+        )
+        assert set(message) == set(template["pcbMsg"])
+
+    def test_takes_the_config_options_over_the_template(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        for section, fields in config.payload.items():
+            assert {k: form[section][k] for k in fields} == fields
+
+    def test_keeps_the_forms_default_build_time(self, tmp_path):
+        goods = self._form(tmp_path)["pcbGoods"]
+
+        assert goods["achieveDate"] == 72
+        assert goods["orderAchieveDateNum"] == "4E0FE932-940A-4CB4-B805-7829779467FC"
+
+    def test_sends_only_the_runs_identifiers(self, tmp_path):
+        detection = _fixture("analysis_gerber_done")["data"]
+        run_values = {
+            *_leaves(_fixture("upload_gerber")["data"]),
+            *_leaves(detection),
+            *_leaves(json.loads(detection["resultJson"])),
+        }
+
+        form = self._form(tmp_path)
+
+        assert [
+            v for v in _leaves(form) if _is_placeholder(v) and v not in run_values
+        ] == []
+
+
+class TestBuildTime:
+    def _warnings(self, tmp_path, edit) -> list[str]:
+        client, config = _clean_run(tmp_path)
+        options = client.responses[_PRICE]["data"]["itemCosts"]["achieveDateList"]
+        edit(options)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        return [w for w in result.report["warnings"] if "build time" in w]
+
+    def test_sent_option_that_is_jlcpcbs_default_does_not_warn(self, tmp_path):
+        assert self._warnings(tmp_path, lambda options: None) == []
+
+    def test_sent_option_other_than_jlcpcbs_default_warns(self, tmp_path):
+        def default_two_to_three_days(options):
+            options[0]["checked"] = ""
+            options[2]["checked"] = "checked"
+
+        (warning,) = self._warnings(tmp_path, default_two_to_three_days)
+
+        assert "72 h" in warning
+        assert "48 h (2-3 days)" in warning
+
+    def test_sent_option_jlcpcb_does_not_offer_warns(self, tmp_path):
+        def without_the_sent_option(options):
+            del options[0]
+            options[0]["checked"] = "checked"
+
+        (warning,) = self._warnings(tmp_path, without_the_sent_option)
+
+        assert "72 h" in warning
+        assert "does not offer" in warning
+        assert "70 h (3 days)" in warning
+
+
+class TestBomRequests:
+    def test_placed_parts_are_the_matched_and_selected_lines(self):
+        lines = _lines()
+        _line(lines, "TP1")["selectStatus"] = 1
+
+        selected = submit._selected(lines)
+
+        assert len(selected) == 87
+        assert all(line["matchStatus"] == 1 for line in selected)
+
+    def test_analysis_result_takes_the_config_assembly_options(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        (result,) = client.bodies(_RESULT)
+        smt = result["smtGoodsParam"]
+        fields = config.payload["smtGoodsParam"]
+        assert {k: smt[k] for k in fields} == fields
+        assert smt["pcbAchieveTime"] == 72
+
+    def test_stock_check_sends_each_selected_part_once(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        (stock,) = client.bodies(_STOCK)
+        entries = stock.pop("validComponentInfoList")
+        assert stock == {
+            "customerCode": _CUSTOMER_CODE,
+            "orderCode": "",
+            "pcbAType": 0,
+            "checkRp2350ComponentFlag": True,
+            "originalSmtOrderCode": None,
+        }
+        # 87 selected lines; the two rows of C20617912 share a part.
+        assert len(entries) == 86
+        assert entries[0] == {
+            "componentCode": "C53987",
+            "customerNum": None,
+            "presaleNum": None,
+            "shopNum": 20,
+            "freeNum": None,
+        }
+
+    def test_customer_code_may_come_from_the_smt_cache(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        data = client.responses[_READ_BACK]["data"]
+        data["smtGoodsCache"]["customerCode"] = data["pcbGoods"].pop("customerCode")
+
+        submit.submit(client, config)
+
+        assert client.bodies(_STOCK)[0]["customerCode"] == _CUSTOMER_CODE
+
+    def test_price_request_is_the_draft_cache_with_the_files(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        cache = _fixture("pcb_goods_temp_info")["data"]["smtGoodsCache"]
+        extras = submit._template("assembly_price_request.json")["smtGoodRequest"]
+
+        submit.submit(client, config)
+
+        (price,) = client.bodies(_PRICE)
+        smt = price["smtGoodRequest"]
+        assert {k: smt[k] for k in cache} == cache
+        assert set(smt) == set(cache) | set(extras)
+        assert smt["pasteNumber"] == 5
+        assert smt["stencilLength"] == smt["stencilLengthInch"] == 255.3
+        assert smt["stencilWidth"] == smt["stencilWidthInch"] == 194.34
+        assert smt["selectList"] == _clean_lines()
+        assert price["achieveDate"] == 72
+
+
+def _designators_missing(message: str = "The below parts won't be assembled"):
+    return JlcpcbAPIError(f"API error (code=605): {message}", 605)
+
+
+class TestDesignatorsMissingFromTheBom:
+    def _run(self, tmp_path, analysis, lines):
+        client = FakeClient(_responses(analysis))
+        client.responses[_RESULT] = [_designators_missing(), analysis]
+        config = _project(tmp_path, lines, _CPL + "J99,1.00,1.00,T,0.00\r\n")
+        return client, config
+
+    def test_are_a_bom_problem_and_the_lines_are_still_judged(self, tmp_path):
+        client, config = self._run(tmp_path, _clean_analysis(), _clean_lines())
+
+        result = submit.submit(client, config)
+
+        assert not result.ready
+        (problem,) = result.report["bom"]["problems"]
+        assert problem["problem"] == "not in the BOM"
+        assert problem["designators"] == ["J99"]
+        assert "will not assemble" in problem["detail"]
+        retried = _RECORDED_FLOW.index(_RESULT) + 1
+        flow = _RECORDED_FLOW[:retried] + [_RESULT] + _RECORDED_FLOW[retried:-2]
+        assert client.paths() == flow
+        flags = [body["checkDesignatorFlag"] for body in client.bodies(_RESULT)]
+        assert flags == [True, False]
+
+    def test_come_first_among_the_line_problems(self, tmp_path):
+        analysis = _fixture("bom_analyze_result")
+        client, config = self._run(tmp_path, analysis, _lines())
+
+        problems = submit.submit(client, config).report["bom"]["problems"]
+
+        assert problems[0]["problem"] == "not in the BOM"
+        assert len(problems) == 21
+
+    def test_jlcpcbs_message_stands_in_when_the_files_agree(self, tmp_path):
+        client = FakeClient(_responses(_clean_analysis()))
+        client.responses[_RESULT] = [
+            _designators_missing("J50 designators don't exist"),
+            _clean_analysis(),
+        ]
+
+        result = submit.submit(client, _project(tmp_path, _clean_lines()))
+
+        (problem,) = result.report["bom"]["problems"]
+        assert problem["designators"] == []
+        assert "J50 designators don't exist" in problem["detail"]
+
+    def test_refused_again_is_an_error(self, tmp_path):
+        client, config = self._run(tmp_path, _clean_analysis(), _clean_lines())
+        client.responses[_RESULT] = [_designators_missing(), _designators_missing()]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "BOM analysis"
+        assert error.__cause__.code == 605
+
+    def test_other_failure_code_is_an_error(self, tmp_path):
+        client, config = self._run(tmp_path, _clean_analysis(), _clean_lines())
+        failure = JlcpcbAPIError("API error (code=500): Internal error", 500)
+        client.responses[_RESULT] = [failure]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "BOM analysis"
+        assert error.__cause__ is failure
+        assert client.paths().count(_RESULT) == 1
+
+
+class TestBomProblemRun:
+    def _run(self, tmp_path):
+        client = FakeClient(_responses(_fixture("bom_analyze_result")))
+        return client, submit.submit(client, _project(tmp_path, _lines()))
+
+    def test_stops_before_stock_and_price_with_the_draft(self, tmp_path):
+        client, result = self._run(tmp_path)
+
+        assert not result.ready
+        assert result.report["draftUrl"] == _DRAFT_URL
+        assert client.paths() == _RECORDED_FLOW[:-2]
+        assert "price" not in result.report
+
+    def test_report_gives_jlcpcbs_counts_and_the_problems(self, tmp_path):
+        _, result = self._run(tmp_path)
+
+        bom = result.report["bom"]
+        assert (bom["lines"], bom["confirmed"], bom["shortage"], bom["unmatched"]) == (
+            107,
+            103,
+            1,
+            3,
+        )
+        assert len(bom["problems"]) == 20
+        assert {"designators": ["TP1"], "problem": "unmatched"}.items() <= next(
+            p for p in bom["problems"] if p["designators"] == ["TP1"]
+        ).items()
+
+    def test_no_cart_checkout_or_placement_endpoint_is_called(self, tmp_path):
+        client, _ = self._run(tmp_path)
+
+        assert not [p for p in client.paths() for word in _FORBIDDEN if word in p]
+
+
+class TestBeforeTheDraft:
+    def test_logged_out_session_stops_before_any_upload(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        expired = JlcpcbAPIError("Session expired (code 460). Run 'jlcpcb-cli login'")
+        client.responses[_SESSION] = expired
+
+        with pytest.raises(JlcpcbAPIError, match="login"):
+            submit.submit(client, config)
+
+        assert client.paths() == [_SESSION]
+
+    def test_gerbers_changed_since_loading_are_not_uploaded(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        config.gerbers.path.write_bytes(b"PK changed")
+
+        with pytest.raises(ConfigError, match="changed since the config was loaded"):
+            submit.submit(client, config)
+
+        assert client.paths() == [_SESSION]
+
+    def test_upload_jlcpcb_wants_sent_to_s3_is_refused(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_UPLOAD_GERBER]["data"]["s3SignatureResponse"]["local"] = False
+
+        with pytest.raises(JlcpcbAPIError, match="S3"):
+            submit.submit(client, config)
+
+        assert client.paths() == [_SESSION, _UPLOAD_GERBER]
+
+    def test_detection_failure_names_jlcpcbs_message(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        failed = _fixture("analysis_gerber_done")
+        failed["data"].update(head="error", gerberFileError="No board outline found")
+        client.responses[_DETECT] = [failed]
+
+        with pytest.raises(JlcpcbAPIError, match="No board outline found"):
+            submit.submit(client, config)
+
+        assert _ADD not in client.paths()
+
+    def test_detection_that_never_finishes_times_out(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_DETECT] = [_fixture("analysis_gerber_running")] * 200
+
+        with pytest.raises(JlcpcbAPIError, match="gerber detection after 300 s"):
+            submit.submit(client, config)
+
+        assert _ADD not in client.paths()
+
+    def test_layer_count_other_than_the_configs_stops_before_the_draft(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        detected = _fixture("analysis_gerber_done")
+        detected["data"]["stencilLayer"] = "2"
+        client.responses[_DETECT] = [detected]
+
+        with pytest.raises(ConfigError, match="pcb.layers.*4.*2"):
+            submit.submit(client, config)
+
+        assert client.paths() == [_SESSION, _UPLOAD_GERBER, _DETECT]
+
+    def test_refusal_before_the_draft_is_raised_unchanged(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        refusal = JlcpcbRefusedError(f"{CART_HOST}/api{_UPLOAD_GERBER}", 403, None)
+        client.responses[_UPLOAD_GERBER] = refusal
+
+        with pytest.raises(JlcpcbRefusedError):
+            submit.submit(client, config)
+
+
+class TestAfterTheDraft:
+    def test_stored_option_other_than_sent_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["adornColor"] = "Black"
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert error.draft_url == _DRAFT_URL
+        assert "pcb.color" in str(error)
+        assert '"Green"' in str(error) and '"Black"' in str(error)
+        assert error.report["storedOptions"]["pcb.color"] == {
+            "pcbGoods.adornColor": "Black"
+        }
+        assert _STOCK not in client.paths()
+
+    def test_recoded_option_names_the_sent_value_and_its_code(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["adornBestrow"] = "other"
+
+        message = str(_submit_error(client, config))
+
+        assert "pcb.via_covering" in message
+        assert 'sent 3, stored as "\u8fc7\u5b54\u585e\u6cb9"' in message
+        assert 'JLCPCB stored "other"' in message
+
+    def test_read_back_without_the_assembly_section_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        del client.responses[_READ_BACK]["data"]["smtGoodsCache"]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert re.search("smtGoods(Cache|Param)", str(error))
+
+    def test_assembly_options_are_checked_against_the_analysis_request(
+        self, tmp_path
+    ):
+        # The draft and the analysis request send different spellBoardType
+        # values, as the browser does; JLCPCB stores the analysis one.
+        client, config = _clean_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        (analysis,) = client.bodies(_RESULT)
+        assert form["smtGoodsParam"]["spellBoardType"] == 0
+        assert analysis["smtGoodsParam"]["spellBoardType"] == 1
+        assert result.ready
+
+    def test_assembly_option_stored_as_the_draft_sent_it_is_an_error(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["smtGoodsCache"]["spellBoardType"] = 0
+
+        error = _submit_error(client, config)
+
+        assert "smtGoodsCache.spellBoardType: sent 1" in str(error)
+
+    def test_stored_field_the_cli_does_not_know_warns(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["newOption"] = "x"
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert any("pcbGoods.newOption" in w for w in result.report["warnings"])
+
+    def test_option_missing_from_the_read_back_warns(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        del client.responses[_READ_BACK]["data"]["pcbGoods"]["adornColor"]
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert any("pcbGoods.adornColor" in w for w in result.report["warnings"])
+
+    def test_refusal_carries_the_step_the_draft_and_the_report(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        refusal = JlcpcbRefusedError(f"{CART_HOST}/api{_PRICE}", 403, "text/html")
+        client.responses[_PRICE] = refusal
+
+        error = _submit_error(client, config)
+
+        assert error.step == "price"
+        assert error.draft_url == _DRAFT_URL
+        assert error.__cause__ is refusal
+        assert error.report["draftUrl"] == _DRAFT_URL
+        assert error.report["bom"]["problems"] == []
+
+    def test_bom_changed_since_loading_is_not_uploaded(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        config.bom.path.write_text(config.bom.path.read_text() + "x,X1,fp,C1\r\n")
+
+        error = _submit_error(client, config)
+
+        assert error.step == "BOM upload"
+        assert error.draft_url == _DRAFT_URL
+        assert isinstance(error.__cause__, ConfigError)
+        assert "changed since the config was loaded" in str(error)
+        assert client.paths()[-1] == _ADD
+
+    def test_any_failure_is_handed_over_with_the_draft(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        config.cpl.path.write_text(_CPL + "R1,1.00,1.00,T,0.00\r\n")
+
+        error = _submit_error(client, config)
+
+        assert error.step == "CPL upload"
+        assert error.draft_url == _DRAFT_URL
+        assert isinstance(error.__cause__, ConfigError)
+        assert client.paths()[-1] == _UPLOAD_BOM_CPL
+
+    def test_draft_answer_without_its_id_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ADD]["message"] = None
+
+        error = _submit_error(client, config)
+
+        assert error.step == "draft"
+        assert error.draft_url == _DRAFT_URL
+        assert not [w for w in error.report["warnings"] if "may not exist" in w]
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            JlcpcbAPIError("Connection error: timed out"),
+            JlcpcbRefusedError(f"{CART_HOST}/api{_ADD}", 403, "text/html"),
+            TimeoutError("The read operation timed out"),
+        ],
+    )
+    def test_failure_to_make_the_draft_hands_over_its_url(self, tmp_path, failure):
+        # JLCPCB may have made the draft before the answer was lost.
+        client, config = _clean_run(tmp_path)
+        client.responses[_ADD] = failure
+
+        error = _submit_error(client, config)
+
+        assert error.step == "draft"
+        assert error.draft_url == _DRAFT_URL
+        assert error.__cause__ is failure
+        assert error.report["draftUrl"] == _DRAFT_URL
+        assert [w for w in error.report["warnings"] if "may not exist" in w]
+        assert client.paths()[-1] == _ADD
+
+    @pytest.mark.parametrize("lines", [None, []])
+    def test_analysis_without_its_lines_is_an_error(self, tmp_path, lines):
+        client, config = _clean_run(tmp_path)
+        data = client.responses[_RESULT]["data"]
+        if lines is None:
+            del data["componentList"]
+        else:
+            data["componentList"] = lines
+
+        error = _submit_error(client, config)
+
+        assert error.step == "BOM analysis"
+        assert "componentList" in str(error)
+        assert "bom" not in error.report
+
+    def test_failed_analysis_names_jlcpcbs_message(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        failed = _fixture("bom_analyze_status_state2")
+        failed["data"]["failedMsg"] = "Designator column not found"
+        client.responses[_STATUS] = [failed]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "BOM analysis"
+        assert "Designator column not found" in str(error)
+        assert _RESULT not in client.paths()
+
+    def test_stock_check_that_does_not_confirm_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_STOCK]["data"] = False
+
+        error = _submit_error(client, config)
+
+        assert error.step == "stock check"
+        assert _PRICE not in client.paths()
+
+    def test_read_back_without_a_customer_code_fails_the_stock_check(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        del client.responses[_READ_BACK]["data"]["pcbGoods"]["customerCode"]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "stock check"
+        assert "customerCode" in str(error)
+        assert _STOCK not in client.paths()
+
+    @pytest.mark.parametrize(
+        ("path", "key"),
+        [
+            (("itemCosts",), "achieveDateList"),
+            (("itemCosts", "smtPriceInfo"), "smtAchieves"),
+        ],
+    )
+    def test_price_without_its_build_times_is_an_error(self, tmp_path, path, key):
+        client, config = _clean_run(tmp_path)
+        costs = client.responses[_PRICE]["data"]
+        for name in path:
+            costs = costs[name]
+        del costs[key]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "price"
+        assert key in str(error)

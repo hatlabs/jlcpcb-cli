@@ -21,7 +21,14 @@ from jlcpcb_cli.core.cookies import JLCPCB_HOST, Cookie
 
 
 class JlcpcbAPIError(Exception):
-    """Error from JLCPCB API."""
+    """Error from JLCPCB API.
+
+    ``code`` is the code of a JLCPCB answer that reported failure, if any.
+    """
+
+    def __init__(self, message: str, code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class JlcpcbRefusedError(JlcpcbAPIError):
@@ -213,10 +220,11 @@ class WebClient:
     def _check_success(result: dict) -> None:
         """Raise on any non-success API response that wasn't a stale key."""
         if "success" in result and not result["success"]:
-            code = result.get("code", "?")
+            code = result.get("code")
             msg = result.get("message") or result.get("msg") or "unknown error"
             raise JlcpcbAPIError(
-                f"API error (code={code}): {msg}"
+                f"API error (code={'?' if code is None else code}): {msg}",
+                code if isinstance(code, int) and not isinstance(code, bool) else None,
             )
 
     def api_post(self, path: str, data: dict, *, host: str = JLCPCB_HOST) -> dict:

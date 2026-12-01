@@ -974,15 +974,13 @@ def compare_readback(
 
     ``sent`` holds the ``pcbGoods`` and ``smtGoodsParam`` of the request.
     """
-    fields: dict[str, JsonValue] = {}
+    fields = flatten_readback(stored)
     sections = [name for name in _SECTIONS if isinstance(stored.get(name), dict)]
     absent = [
         name
         for name, sent_name in _SECTIONS.items()
         if name not in sections and sent_name in sent
     ]
-    for name in sections:
-        _flatten(name, stored[name], fields)
     mismatches: list[Mismatch] = []
     unknown: list[str] = []
     unverified: list[str] = []
@@ -1024,8 +1022,24 @@ def compare_readback(
     )
 
 
+def flatten_readback(stored: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+    """A read-back's stored fields by path, as READBACK names them.
+
+    Only the sections that report stored options count; a section that is
+    missing or null holds no fields.
+    """
+    fields: dict[str, JsonValue] = {}
+    for name in _SECTIONS:
+        section = stored.get(name)
+        if isinstance(section, dict):
+            _flatten(name, section, fields)
+    return fields
+
+
 def _flatten(prefix: str, value: JsonValue, into: dict[str, JsonValue]) -> None:
-    if isinstance(value, dict):
+    # An object READBACK lists as one field, such as one JLCPCB fills in, is
+    # a single field whatever it holds.
+    if isinstance(value, dict) and prefix not in READBACK:
         for name, item in value.items():
             _flatten(f"{prefix}.{name}", item, into)
     else:

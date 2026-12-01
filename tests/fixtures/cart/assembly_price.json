@@ -1,0 +1,182 @@
+{
+ "success": true,
+ "code": 200,
+ "message": null,
+ "errorCode": null,
+ "data": {
+  "pcbDummyMoney": 210.0,
+  "pcbRealMoney": 210.0,
+  "smtDummyMoney": 230.0,
+  "smtRealMoney": null,
+  "totalDummyMoney": 210.0,
+  "totalRealMoney": 240.0,
+  "componentCount": 86,
+  "itemCosts": {
+   "smtPriceInfo": {
+    "materialMoney": 250.0,
+    "smtProjectMoney": 260.0,
+    "smtSteelMoney": 270.0,
+    "manualWeldMoney": 280.0,
+    "packageMoney": 290.0,
+    "patchNum": 5,
+    "smtAchieves": [
+     {
+      "achieveType": 0,
+      "archiveDateShow": "5 - 6 days",
+      "archiveDateShowKey": null,
+      "archiveDesc": null,
+      "archiverTime": 120,
+      "defaultAchieveFlag": null,
+      "expeditedFee": 0.0,
+      "prePutFlag": false,
+      "productArchiveDate": 120,
+      "smtArchiveDateAccessId": "smtArchiveDateAccessId-7"
+     },
+     {
+      "achieveType": 1,
+      "archiveDateShow": "4 - 5 days",
+      "archiveDateShowKey": null,
+      "archiveDesc": null,
+      "archiverTime": 96,
+      "defaultAchieveFlag": null,
+      "expeditedFee": 300.0,
+      "prePutFlag": false,
+      "productArchiveDate": 96,
+      "smtArchiveDateAccessId": "smtArchiveDateAccessId-8"
+     },
+     {
+      "achieveType": 1,
+      "archiveDateShow": "3 - 4 days",
+      "archiveDateShowKey": null,
+      "archiveDesc": null,
+      "archiverTime": 72,
+      "defaultAchieveFlag": null,
+      "expeditedFee": 310.0,
+      "prePutFlag": false,
+      "productArchiveDate": 72,
+      "smtArchiveDateAccessId": "smtArchiveDateAccessId-9"
+     }
+    ],
+    "allSmtAchieves": [
+     {
+      "achieveType": 0,
+      "archiveDateShow": "5 - 6 days",
+      "archiveDateShowKey": null,
+      "archiveDesc": null,
+      "archiverTime": null,
+      "defaultAchieveFlag": null,
+      "expeditedFee": 0,
+      "prePutFlag": null,
+      "productArchiveDate": 120,
+      "smtArchiveDateAccessId": "smtArchiveDateAccessId-7"
+     },
+     {
+      "achieveType": 1,
+      "archiveDateShow": "4 - 5 days",
+      "archiveDateShowKey": null,
+      "archiveDesc": null,
+      "archiverTime": null,
+      "defaultAchieveFlag": null,
+      "expeditedFee": 320.0,
+      "prePutFlag": null,
+      "productArchiveDate": 96,
+      "smtArchiveDateAccessId": "smtArchiveDateAccessId-10"
+     },
+     {
+      "achieveType": 1,
+      "archiveDateShow": "4 - 5 days",
+      "archiveDateShowKey": null,
+      "archiveDesc": null,
+      "archiverTime": null,
+      "defaultAchieveFlag": null,
+      "expeditedFee": 320.0,
+      "prePutFlag": null,
+      "productArchiveDate": 96,
+      "smtArchiveDateAccessId": "smtArchiveDateAccessId-8"
+     },
+     {
+      "achieveType": 1,
+      "archiveDateShow": "3 - 4 days",
+      "archiveDateShowKey": null,
+      "archiveDesc": null,
+      "archiverTime": null,
+      "defaultAchieveFlag": null,
+      "expeditedFee": 330.0,
+      "prePutFlag": null,
+      "productArchiveDate": 72,
+      "smtArchiveDateAccessId": "smtArchiveDateAccessId-9"
+     },
+     {
+      "achieveType": 1,
+      "archiveDateShow": "4 - 5 days",
+      "archiveDateShowKey": null,
+      "archiveDesc": null,
+      "archiverTime": null,
+      "defaultAchieveFlag": null,
+      "expeditedFee": 320.0,
+      "prePutFlag": null,
+      "productArchiveDate": 96,
+      "smtArchiveDateAccessId": "smtArchiveDateAccessId-11"
+     },
+     {
+      "achieveType": 1,
+      "archiveDateShow": "3 - 4 days",
+      "archiveDateShowKey": null,
+      "archiveDesc": null,
+      "archiverTime": null,
+      "defaultAchieveFlag": null,
+      "expeditedFee": 330.0,
+      "prePutFlag": null,
+      "productArchiveDate": 72,
+      "smtArchiveDateAccessId": "smtArchiveDateAccessId-12"
+     }
+    ],
+    "specialComponentFeeTotal": 0.0
+   },
+   "orderCountTolls": {
+    "projectMoney": 190.0,
+    "stencilMoney": 200.0,
+    "dummyMoney": 210.0,
+    "originalMoney": 190.0,
+    "achieveMoney": 0.0,
+    "discountMoney": null,
+    "freeMoney": 0.0
+   },
+   "achieveDateList": [
+    {
+     "value": 72,
+     "checked": "checked",
+     "isUrgent": 0,
+     "name": "3-4 days",
+     "urgentFrontDesc": "3-4 days",
+     "holidayStatus": false,
+     "smtExclusiveAchieve": false,
+     "orderAchieveDateNum": "4E0FE932-940A-4CB4-B805-7829779467FC",
+     "price": 0
+    },
+    {
+     "value": 70,
+     "checked": "",
+     "isUrgent": 0,
+     "name": "3 days",
+     "urgentFrontDesc": "3 days",
+     "holidayStatus": false,
+     "smtExclusiveAchieve": true,
+     "orderAchieveDateNum": "7e6a370ae976441dbc38d90803588a49",
+     "price": 0
+    },
+    {
+     "value": 48,
+     "checked": "",
+     "isUrgent": 1,
+     "name": "2-3 days",
+     "urgentFrontDesc": "2-3 days",
+     "holidayStatus": false,
+     "smtExclusiveAchieve": false,
+     "orderAchieveDateNum": "309E5333-C365-44FF-B5DD-93300193FDF7",
+     "price": 0
+    }
+   ]
+  }
+ }
+}

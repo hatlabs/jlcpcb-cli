@@ -74,6 +74,20 @@ class TestCheckSuccess:
                 {"success": False, "code": 500, "message": "Internal error"}
             )
 
+    def test_success_false_keeps_jlcpcbs_code(self):
+        with pytest.raises(JlcpcbAPIError) as raised:
+            WebClient._check_success(
+                {"success": False, "code": 605, "message": "parts missing"}
+            )
+
+        assert raised.value.code == 605
+
+    def test_error_without_a_code_has_none(self):
+        with pytest.raises(JlcpcbAPIError) as raised:
+            WebClient._check_success({"success": False})
+
+        assert raised.value.code is None
+
     def test_success_false_uses_msg_field(self):
         with pytest.raises(JlcpcbAPIError, match="something broke"):
             WebClient._check_success(

@@ -1,18 +1,103 @@
 """Submit a board's PCB and PCBA order up to JLCPCB's assembly draft.
 
+``submit`` makes the calls of one browser submission on cart.jlcpcb.com, in
+the browser's order, and stops at the assembly draft: it never adds to the
+cart, checks out, pays or edits placements. The user goes on from the
+draft's URL in the browser.
+
 Request bodies start from form templates recorded from the HALSPA submission
 JLCPCB accepted on 2026-12-01, shipped as package data under ``templates/``
 with the recording's identifiers removed; the run writes its own in.
 """
 
+import hashlib
 import json
-from collections.abc import Mapping, Sequence
+import time
+import urllib.parse
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from importlib import resources
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
-from jlcpcb_cli.core.form_options import JsonValue
+from jlcpcb_cli.core.form_options import (
+    OPTIONS,
+    PCB_GOODS,
+    READBACK,
+    SMT_CACHE,
+    SMT_GOODS,
+    JsonValue,
+    Mismatch,
+    compare_readback,
+    flatten_readback,
+)
+from jlcpcb_cli.core.project_config import ConfigError, OutputFile, ProjectConfig
+from jlcpcb_cli.core.smt import CURRENCY
+from jlcpcb_cli.core.web_client import CART_HOST, JlcpcbAPIError, WebClient, poll_until
 
 type Json = dict[str, JsonValue]
+
+_CORE = "/overseas-core-platform"
+_SESSION_PATH = f"{_CORE}/customer/customerInfo"
+_GERBER_UPLOAD_PATH = f"{_CORE}/file/uploadGerber"
+_DETECTION_PATH = f"{_CORE}/order/analysisGerber"
+_DRAFT_PATH = f"{_CORE}/newShoppingCart/temp/pcbGoods/add"
+_BOM_CPL_UPLOAD_PATH = f"{_CORE}/bomCpl/upload/file"
+_ANALYSIS_PATH = f"{_CORE}/bomCpl/analyze/file"
+_ANALYSIS_STATUS_PATH = f"{_CORE}/bomCpl/analyze/status"
+_ANALYSIS_RESULT_PATH = f"{_CORE}/bomCpl/analyze/result"
+_READ_BACK_PATH = f"{_CORE}/newShoppingCart/pcbGoods/temp/info"
+_STOCK_PATH = f"{_CORE}/bomCpl/valid/component/stock"
+_PRICE_PATH = f"{_CORE}/newShoppingCart/calculation"
+
+_DRAFT_TEMPLATE = "pcb_goods_add_request.json"
+_ANALYSIS_TEMPLATE = "bom_analyze_result_request.json"
+_PRICE_TEMPLATE = "assembly_price_request.json"
+
+# The page sends it with the gerbers and with each detection poll.
+_COSTS_TYPE = "1"
+_POLL_INTERVAL = 2
+_DETECTION_TIMEOUT = 300
+_ANALYSIS_TIMEOUT = 120
+# Detection's head while it runs, and once it succeeded.
+_DETECTING, _DETECTED = "timeout", "ok"
+_ANALYSED = 4
+# bomCpl/analyze/result's answer when the BOM lacks designators the CPL places.
+_DESIGNATORS_MISSING = 605
+
+# Where the draft's form state takes the run's values: U is the gerber
+# upload's data, D the detection's. Found by comparing the HALSPA form state
+# with the HALSPA upload and detection responses, which came from the same
+# gerbers.
+#   pcbGoods.fileMsg.<key>           U.<key>, for each key the template has
+#   pcbGoods.<_FROM_UPLOAD key>      U.<value>
+#   pcbGoods.pcbMsg.<key>            D.<key>, for each key the template has
+#   pcbGoods.pcbMsg.resultJson       D.resultJson parsed, without
+#                                    _CUSTOMER_FIELDS
+#   pcbGoods.<_FROM_DETECTION key>   D.<value>
+#   pcbGoods.<_BOARD_SIZE key>       D.<value>, as a number; the price
+#                                    request's smtGoodRequest takes the same
+# The draft sends the template's build time: achieveDate hours, as option
+# orderAchieveDateNum. The price step warns unless JLCPCB marks that option
+# as the board's default.
+_FROM_UPLOAD = {
+    "fileAccessId": "fileId",
+    "uploadGerberFileId": "fileId",
+    "fileUrl": "fileId",
+    "fileName": "fileName",
+}
+_FROM_DETECTION = {
+    "gerberList": "gerberFileNameList",
+    "colorListArr": "colorList",
+    "technologyDiscernNum": "technologyDiscernRecordNum",
+}
+_BOARD_SIZE = {
+    "stencilLength": "pcsLength",
+    "stencilLengthInch": "pcsLength",
+    "stencilWidth": "pcsWidth",
+    "stencilWidthInch": "pcsWidth",
+}
+_CUSTOMER_FIELDS = ("customerId", "customerCode")
 
 # The status values the spike observed in BOM analysis lines; any other is a
 # problem.
@@ -22,6 +107,21 @@ _IN_STOCK, _NO_STOCK = "inStock", "noStock"
 _SHORTAGE_HINT = (
     "replace the part, or order it into Parts Manager and wait for it to arrive"
 )
+
+
+class FileReport(TypedDict):
+    path: str
+    size: int
+    modified: str
+    sha256: str
+
+
+class Detected(TypedDict):
+    """What gerber detection found: the panel, as the gerbers hold it."""
+
+    layers: int
+    lengthMm: float
+    widthMm: float
 
 
 class BomProblem(TypedDict):
@@ -34,12 +134,688 @@ class BomProblem(TypedDict):
     detail: str
 
 
+class BomReport(TypedDict):
+    # JLCPCB's counts, as its BOM step shows them.
+    lines: JsonValue
+    confirmed: JsonValue
+    shortage: JsonValue
+    unmatched: JsonValue
+    problems: list[BomProblem]
+
+
+class PcbBuildTime(TypedDict):
+    hours: JsonValue
+    label: JsonValue
+    # The option JLCPCB marks as the board's default.
+    checked: bool
+    price: JsonValue
+    expedited: bool
+
+
+class AssemblyBuildTime(TypedDict):
+    hours: JsonValue
+    label: JsonValue
+    expeditedFee: JsonValue
+
+
+class Price(TypedDict):
+    pcb: float
+    assembly: float
+    total: float
+    # The quote carries no currency. Its total times the EUR rate of
+    # JLCPCB's rate list equals the total the browser shows in EUR.
+    currency: str
+    # The build time the draft sent; the browser changes it.
+    pcbBuildTimeHours: JsonValue
+    pcbBuildTimes: list[PcbBuildTime]
+    assemblyBuildTimes: list[AssemblyBuildTime]
+
+
+class Report(TypedDict):
+    """What the run found, filled in step by step."""
+
+    config: str
+    board: str
+    files: dict[str, FileReport]
+    warnings: list[str]
+    detected: NotRequired[Detected]
+    draftUrl: NotRequired[str]
+    # The read-back's fields for each option the config set.
+    storedOptions: NotRequired[dict[str, Json]]
+    bom: NotRequired[BomReport]
+    price: NotRequired[Price]
+
+
+@dataclass(frozen=True, slots=True)
+class SubmitResult:
+    """A draft on the account; not ready while its BOM has problems."""
+
+    ready: bool
+    report: Report
+
+
+class SubmitError(Exception):
+    """A step failed from making the draft on; the draft stays on the account.
+
+    Raised from the failure. ``report`` holds what the run found before it.
+    """
+
+    def __init__(
+        self, step: str, draft_url: str, report: Report, cause: Exception
+    ) -> None:
+        super().__init__(f"{step} failed: {cause}")
+        self.step = step
+        self.draft_url = draft_url
+        self.report = report
+
+
+def submit(client: WebClient, config: ProjectConfig) -> SubmitResult:
+    """Submit the config's board and options up to the assembly draft.
+
+    Errors before the draft is made propagate unchanged; any failure from
+    making it on raises SubmitError.
+    """
+    report = _report(config)
+    client.api_get(_SESSION_PATH, _stamped({}), host=CART_HOST)
+    upload = _upload_gerbers(client, config.gerbers)
+    file_id = _text(upload, "fileId", "gerber upload")
+    detection = _detect(client, file_id)
+    detected = _detected(detection, config)
+    report["detected"] = detected
+    form = _draft_form(config, upload, detection, detected)
+    draft = _Draft(_draft_url(file_id), report)
+    report["draftUrl"] = draft.url
+    with draft.step("draft"):
+        try:
+            added = client.api_post(_DRAFT_PATH, form, host=CART_HOST)
+        except Exception:
+            # JLCPCB may have made the draft before its answer was lost.
+            report["warnings"].append(
+                "draftUrl: making the draft failed, so it may not exist"
+            )
+            raise
+        goods_id = _text(added, "message", "draft")
+        goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
+    with draft.step("BOM upload"):
+        bom_no = _upload_bom_cpl(client, config.bom, "bom")
+    with draft.step("CPL upload"):
+        cpl_no = _upload_bom_cpl(client, config.cpl, "coordinate")
+    with draft.step("BOM analysis"):
+        analysis = _analyse(
+            client,
+            config,
+            file_id=file_id,
+            goods_id=goods_id,
+            bom_no=bom_no,
+            cpl_no=cpl_no,
+            build_time=goods["achieveDate"],
+        )
+        lines = _bom_lines(analysis.result)
+    with draft.step("read-back"):
+        # The analysis request writes the assembly options after the draft.
+        smt = _object(form, SMT_GOODS, _DRAFT_TEMPLATE) | analysis.sent
+        stored = _read_back(
+            client, config, file_id, {PCB_GOODS: goods, SMT_GOODS: smt}, report
+        )
+    with draft.step("BOM check"):
+        problems = analysis.problems + _bom_problems(lines, config.bom_parts)
+        report["bom"] = _bom_report(analysis.result, problems)
+    if report["bom"]["problems"]:
+        return SubmitResult(ready=False, report=report)
+    with draft.step("stock check"):
+        _check_stock(client, config, stored, lines)
+    with draft.step("price"):
+        _price(
+            client,
+            config,
+            report,
+            stored,
+            lines,
+            goods=goods,
+            goods_id=goods_id,
+            bom_no=bom_no,
+            cpl_no=cpl_no,
+            detected=detected,
+        )
+    return SubmitResult(ready=True, report=report)
+
+
+@dataclass(frozen=True, slots=True)
+class _Draft:
+    """A draft on the account: a failing step hands it over in a SubmitError."""
+
+    url: str
+    report: Report
+
+    @contextmanager
+    def step(self, name: str) -> Iterator[None]:
+        try:
+            yield
+        except Exception as exc:
+            raise SubmitError(name, self.url, self.report, exc) from exc
+
+
+def _report(config: ProjectConfig) -> Report:
+    files = {"gerbers": config.gerbers, "bom": config.bom, "cpl": config.cpl}
+    return Report(
+        config=str(config.path),
+        board=str(config.board),
+        files={
+            name: FileReport(
+                path=str(f.path), size=f.size, modified=f.modified, sha256=f.sha256
+            )
+            for name, f in files.items()
+        },
+        warnings=list(config.warnings),
+    )
+
+
+def _unchanged(output: OutputFile) -> bytes:
+    """The file's content, refused unless it is what the config described."""
+    content = output.path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != output.sha256:
+        raise ConfigError(
+            f"{output.path} changed since the config was loaded; run again"
+        )
+    return content
+
+
+def _stamped(params: dict[str, str]) -> dict[str, str]:
+    # The page adds a millisecond timestamp to every GET.
+    return params | {"_t": str(time.time_ns() // 1_000_000)}
+
+
 def _template(name: str) -> Json:
     text = resources.files("jlcpcb_cli").joinpath("templates", name).read_text(
         encoding="utf-8"
     )
     template: Json = json.loads(text)
     return template
+
+
+def _object(parent: Json, key: str, what: str) -> Json:
+    value = parent.get(key)
+    if not isinstance(value, dict):
+        raise JlcpcbAPIError(f"{what} carries no {key}")
+    return value
+
+
+def _field(data: Json, key: str, what: str) -> JsonValue:
+    if key not in data:
+        raise JlcpcbAPIError(f"{what} carries no {key}")
+    return data[key]
+
+
+def _text(data: Json, key: str, what: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value:
+        raise JlcpcbAPIError(f"{what} carries no {key}")
+    return value
+
+
+def _number(data: Json, key: str, what: str) -> float:
+    value = data.get(key)
+    if not isinstance(value, bool) and isinstance(value, (int, float, str)):
+        try:
+            return float(value)
+        except ValueError:
+            pass
+    raise JlcpcbAPIError(f"{what} carries no number in {key}: {value!r}")
+
+
+def _items(data: Json, key: str, what: str) -> list[Json]:
+    """A non-empty list of objects; an empty one would read as nothing found."""
+    value = data.get(key)
+    if not isinstance(value, list) or not value:
+        raise JlcpcbAPIError(f"{what} carries no {key}")
+    items = [item for item in value if isinstance(item, dict)]
+    if len(items) != len(value):
+        raise JlcpcbAPIError(f"{what} carries a {key} entry that is not an object")
+    return items
+
+
+def _upload_gerbers(client: WebClient, gerbers: OutputFile) -> Json:
+    _unchanged(gerbers)
+    response = client.api_upload(
+        _GERBER_UPLOAD_PATH,
+        file_field="gerberFile",
+        file=gerbers.path,
+        fields={"calculationCostsType": _COSTS_TYPE},
+        host=CART_HOST,
+    )
+    upload = _object(response, "data", "gerber upload")
+    for key in ("fileId", "fileName", "fileSystemAccessId"):
+        _field(upload, key, "gerber upload")
+    s3 = upload.get("s3SignatureResponse")
+    if not isinstance(s3, dict) or s3.get("local") is not True:
+        raise JlcpcbAPIError(
+            "JLCPCB asked for the gerbers to be uploaded to S3 directly, "
+            "which the CLI does not support"
+        )
+    return upload
+
+
+def _detect(client: WebClient, file_id: str) -> Json:
+    fields = {"fileId": file_id, "calculationCostsType": _COSTS_TYPE}
+
+    def fetch() -> Json:
+        response: Json = client.api_post_form(_DETECTION_PATH, fields, host=CART_HOST)
+        _object(response, "data", "gerber detection")
+        return response
+
+    response = poll_until(
+        fetch,
+        lambda r: r["data"].get("head") != _DETECTING,
+        job="gerber detection",
+        interval=_POLL_INTERVAL,
+        timeout=_DETECTION_TIMEOUT,
+    )
+    detection = _object(response, "data", "gerber detection")
+    head = detection.get("head")
+    if head != _DETECTED:
+        reason = (
+            detection.get("gerberFileError")
+            or response.get("message")
+            or f"it answered {head!r}"
+        )
+        raise JlcpcbAPIError(f"JLCPCB's gerber detection failed: {reason}")
+    return detection
+
+
+def _detected(detection: Json, config: ProjectConfig) -> Detected:
+    layers = detection.get("stencilLayer")
+    if (
+        isinstance(layers, bool)
+        or not isinstance(layers, (int, str))
+        or not str(layers).isdigit()
+    ):
+        raise JlcpcbAPIError(f"gerber detection gave no layer count: {layers!r}")
+    if int(layers) != config.layers:
+        raise ConfigError(
+            f"pcb.layers: the config gives {config.layers}, but JLCPCB detected "
+            f"{layers} copper layers in {config.gerbers.path}"
+        )
+    return Detected(
+        layers=int(layers),
+        lengthMm=_number(detection, "pcsLength", "gerber detection"),
+        widthMm=_number(detection, "pcsWidth", "gerber detection"),
+    )
+
+
+def _draft_form(
+    config: ProjectConfig, upload: Json, detection: Json, detected: Detected
+) -> Json:
+    """The form state ``temp/pcbGoods/add`` takes, as the mapping above says."""
+    form = _template(_DRAFT_TEMPLATE)
+    goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
+    goods.update(config.payload[PCB_GOODS])
+    _object(form, SMT_GOODS, _DRAFT_TEMPLATE).update(config.payload[SMT_GOODS])
+    goods["fileMsg"] = _merged(_object(goods, "fileMsg", _DRAFT_TEMPLATE), upload)
+    message = _merged(_object(goods, "pcbMsg", _DRAFT_TEMPLATE), detection)
+    message["resultJson"] = _result_json(detection)
+    goods["pcbMsg"] = message
+    for name, key in _FROM_UPLOAD.items():
+        goods[name] = _field(upload, key, "gerber upload")
+    for name, key in _FROM_DETECTION.items():
+        goods[name] = _field(detection, key, "gerber detection")
+    goods.update(_stencil_size(detected))
+    return form
+
+
+def _stencil_size(detected: Detected) -> Json:
+    size = {"pcsLength": detected["lengthMm"], "pcsWidth": detected["widthMm"]}
+    return {name: size[key] for name, key in _BOARD_SIZE.items()}
+
+
+def _merged(template: Json, values: Json) -> Json:
+    return {key: values.get(key, value) for key, value in template.items()}
+
+
+def _result_json(detection: Json) -> Json:
+    raw = detection.get("resultJson")
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else None
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        raise JlcpcbAPIError("gerber detection carries no resultJson object")
+    return {k: v for k, v in parsed.items() if k not in _CUSTOMER_FIELDS}
+
+
+def _draft_url(file_id: str) -> str:
+    query = urllib.parse.urlencode({"pcbFileNo": file_id})
+    return f"https://{CART_HOST}/smt-order/?{query}"
+
+
+def _upload_bom_cpl(client: WebClient, output: OutputFile, file_type: str) -> str:
+    _unchanged(output)
+    response = client.api_upload(
+        _BOM_CPL_UPLOAD_PATH,
+        params={"fileType": file_type},
+        file_field="bomCplFile",
+        file=output.path,
+        fields={"multiSheetCheckFlag": "true"},
+        host=CART_HOST,
+    )
+    return _text(response, "message", f"{file_type} upload")
+
+
+@dataclass(frozen=True, slots=True)
+class _Analysis:
+    result: Json
+    # The result request's smtGoodsParam, which JLCPCB stores.
+    sent: Json
+    problems: list[BomProblem]
+
+
+def _analyse(
+    client: WebClient,
+    config: ProjectConfig,
+    *,
+    file_id: str,
+    goods_id: str,
+    bom_no: str,
+    cpl_no: str,
+    build_time: JsonValue,
+) -> _Analysis:
+    """Run JLCPCB's BOM matching on the uploaded BOM and CPL.
+
+    When JLCPCB refuses the CPL's designators that the BOM does not list,
+    they become a BOM problem and the result is asked for again without that
+    check, so the other lines are still judged.
+    """
+    files = {"bomFileNo": bom_no, "coordinateFileNo": cpl_no}
+    started = client.api_post(
+        _ANALYSIS_PATH, {"pcbGoodsAccessId": goods_id} | files, host=CART_HOST
+    )
+    if started.get("data") is not True:
+        raise JlcpcbAPIError("JLCPCB did not start the BOM analysis")
+    status = poll_until(
+        lambda: _analysis_status(client, bom_no),
+        lambda s: s.get("taskState") == _ANALYSED,
+        job="BOM analysis",
+        interval=_POLL_INTERVAL,
+        timeout=_ANALYSIS_TIMEOUT,
+    )
+    task_id = status.get("bomParsingTaskId")
+    if isinstance(task_id, bool) or not isinstance(task_id, int):
+        raise JlcpcbAPIError("BOM analysis status carries no bomParsingTaskId")
+    body = _template(_ANALYSIS_TEMPLATE)
+    body["fileAccessId"] = file_id
+    sent = _object(body, SMT_GOODS, _ANALYSIS_TEMPLATE)
+    sent.update(
+        config.payload[SMT_GOODS]
+        | files
+        | {"bomParsingTaskId": task_id, "pcbAchieveTime": build_time}
+    )
+    problems: list[BomProblem] = []
+    try:
+        response = client.api_post(_ANALYSIS_RESULT_PATH, body, host=CART_HOST)
+    except JlcpcbAPIError as exc:
+        if exc.code != _DESIGNATORS_MISSING:
+            raise
+        problems.append(
+            _not_in_bom(config.cpl_designators, config.bom_parts, str(exc))
+        )
+        body["checkDesignatorFlag"] = False
+        response = client.api_post(_ANALYSIS_RESULT_PATH, body, host=CART_HOST)
+    result = _object(response, "data", "BOM analysis result")
+    return _Analysis(result, sent, problems)
+
+
+def _analysis_status(client: WebClient, bom_no: str) -> Json:
+    response = client.api_get(
+        _ANALYSIS_STATUS_PATH, _stamped({"bomFileNo": bom_no}), host=CART_HOST
+    )
+    status = _object(response, "data", "BOM analysis status")
+    failed = status.get("failedMsg")
+    if failed:
+        raise JlcpcbAPIError(f"JLCPCB's BOM analysis failed: {failed}")
+    return status
+
+
+def _bom_lines(analysis: Json) -> list[Json]:
+    return _items(analysis, "componentList", "BOM analysis result")
+
+
+def _bom_report(analysis: Json, problems: list[BomProblem]) -> BomReport:
+    return BomReport(
+        lines=analysis.get("bomTotal"),
+        confirmed=analysis.get("confirmedNum"),
+        shortage=analysis.get("shortageNum"),
+        unmatched=analysis.get("noneMatchNum"),
+        problems=problems,
+    )
+
+
+def _read_back(
+    client: WebClient,
+    config: ProjectConfig,
+    file_id: str,
+    sent: Mapping[str, Json],
+    report: Report,
+) -> Json:
+    """Read the draft's stored options and check them against those sent.
+
+    Adds the stored options and the form-change warnings to the report, then
+    raises if a stored value differs from the sent one.
+    """
+    response = client.api_get(
+        _READ_BACK_PATH, _stamped({"fileAccessId": file_id}), host=CART_HOST
+    )
+    stored = _object(response, "data", "read-back")
+    check = compare_readback(sent, stored)
+    reads = _option_reads(config)
+    fields = flatten_readback(stored)
+    report["storedOptions"] = {
+        key: {path: fields[path] for path in paths if path in fields}
+        for key, paths in reads.items()
+    }
+    report["warnings"] += [
+        f"{path}: JLCPCB stores a field the CLI does not know; its order form "
+        "may have changed, so check the draft and update the CLI"
+        for path in check.unknown
+    ]
+    report["warnings"] += [
+        f"{path}: could not be checked against what was sent"
+        for path in check.unverified
+    ]
+    owners: dict[str, list[str]] = {}
+    for key, paths in reads.items():
+        for path in paths:
+            owners.setdefault(path, []).append(key)
+    problems = [_mismatch(m, owners) for m in check.mismatches] + [
+        f"the read-back has no {section}" for section in check.absent_sections
+    ]
+    if problems:
+        raise JlcpcbAPIError(
+            "JLCPCB's stored options differ from those sent:\n"
+            + "\n".join(f"  {p}" for p in problems)
+        )
+    return stored
+
+
+def _option_reads(config: ProjectConfig) -> dict[str, list[str]]:
+    """The read-back fields that reflect each option the config set."""
+    reads: dict[str, list[str]] = {}
+    for option in OPTIONS:
+        if option.key not in config.options:
+            continue
+        sent = option.values.encode(config.options[option.key], config.options)
+        reads[option.key] = [
+            path
+            for path, readback in READBACK.items()
+            if readback.sent and any(_within(readback.sent, f) for f in sent)
+        ]
+    return reads
+
+
+def _within(path: str, field: str) -> bool:
+    """Whether ``path`` is ``field`` or one of its nested fields."""
+    return path == field or path.startswith(f"{field}.")
+
+
+def _mismatch(mismatch: Mismatch, owners: Mapping[str, list[str]]) -> str:
+    keys = ", ".join(owners.get(mismatch.field, []))
+    name = f"{keys} ({mismatch.field})" if keys else mismatch.field
+    sent = _show(mismatch.sent)
+    if mismatch.expected != mismatch.sent:
+        sent += f", stored as {_show(mismatch.expected)}"
+    return f"{name}: sent {sent}; JLCPCB stored {_show(mismatch.stored)}"
+
+
+def _show(value: JsonValue) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _selected(lines: Sequence[Json]) -> list[Json]:
+    """The lines JLCPCB matched and selected: the parts it will place."""
+    return [
+        line
+        for line in lines
+        if line.get("matchStatus") == _MATCHED
+        and line.get("selectStatus") == _SELECTED
+    ]
+
+
+def _check_stock(
+    client: WebClient, config: ProjectConfig, stored: Json, lines: Sequence[Json]
+) -> None:
+    components: dict[str, JsonValue] = {}
+    for line in _selected(lines):
+        code = line.get("componentCode")
+        if isinstance(code, str) and code not in components:
+            components[code] = {
+                "componentCode": code,
+                "customerNum": None,
+                "presaleNum": None,
+                "shopNum": line.get("totalNum"),
+                "freeNum": None,
+            }
+    body: Json = {
+        "customerCode": _customer_code(stored),
+        "orderCode": "",
+        "pcbAType": config.payload[SMT_GOODS]["pcbAType"],
+        "checkRp2350ComponentFlag": True,
+        "originalSmtOrderCode": None,
+        "validComponentInfoList": list(components.values()),
+    }
+    response = client.api_post(_STOCK_PATH, body, host=CART_HOST)
+    if response.get("data") is not True:
+        raise JlcpcbAPIError("JLCPCB did not confirm the stock of the selected parts")
+
+
+def _customer_code(stored: Json) -> str:
+    fields = flatten_readback(stored)
+    for section in (PCB_GOODS, SMT_CACHE):
+        code = fields.get(f"{section}.customerCode")
+        if isinstance(code, str) and code:
+            return code
+    raise JlcpcbAPIError(
+        "read-back carries no customerCode, which the stock check sends"
+    )
+
+
+def _price(
+    client: WebClient,
+    config: ProjectConfig,
+    report: Report,
+    stored: Json,
+    lines: Sequence[Json],
+    *,
+    goods: Json,
+    goods_id: str,
+    bom_no: str,
+    cpl_no: str,
+    detected: Detected,
+) -> None:
+    """Quote the PCB and the assembly for the draft as it stands.
+
+    Adds the price and build-time options to the report, and a warning
+    unless the build time the draft sent is JLCPCB's default for the board.
+    """
+    build_time = goods["achieveDate"]
+    body = _template(_PRICE_TEMPLATE)
+    body["achieveDate"] = build_time
+    _object(body, "pcbGoodsRequest", _PRICE_TEMPLATE)["pcbGoodsAccessId"] = goods_id
+    selected: list[JsonValue] = [*_selected(lines)]
+    body["smtGoodRequest"] = (
+        _object(stored, SMT_CACHE, "read-back")
+        | _object(body, "smtGoodRequest", _PRICE_TEMPLATE)
+        | _stencil_size(detected)
+        | {
+            "bomSmtFileUuid": bom_no,
+            "bomFileNo": bom_no,
+            "coordinateFileNo": cpl_no,
+            "pasteNumber": config.payload[SMT_GOODS]["pasteNumber"],
+            "selectList": selected,
+        }
+    )
+    response = client.api_post(_PRICE_PATH, body, host=CART_HOST)
+    quote = _object(response, "data", "price")
+    costs = _object(quote, "itemCosts", "price")
+    assembly = _object(costs, "smtPriceInfo", "price")
+    pcb_options = _items(costs, "achieveDateList", "price")
+    report["price"] = Price(
+        pcb=_number(quote, "pcbRealMoney", "price"),
+        assembly=_number(quote, "smtDummyMoney", "price"),
+        total=_number(quote, "totalRealMoney", "price"),
+        currency=CURRENCY,
+        pcbBuildTimeHours=build_time,
+        pcbBuildTimes=[
+            PcbBuildTime(
+                hours=option.get("value"),
+                label=option.get("name"),
+                checked=_is_default(option),
+                price=option.get("price"),
+                expedited=option.get("isUrgent") == 1,
+            )
+            for option in pcb_options
+        ],
+        assemblyBuildTimes=[
+            AssemblyBuildTime(
+                hours=option.get("productArchiveDate"),
+                label=option.get("archiveDateShow"),
+                expeditedFee=option.get("expeditedFee"),
+            )
+            for option in _items(assembly, "smtAchieves", "price")
+        ],
+    )
+    warning = _build_time_warning(
+        build_time, goods["orderAchieveDateNum"], pcb_options
+    )
+    if warning:
+        report["warnings"].append(warning)
+
+
+def _is_default(option: Json) -> bool:
+    return option.get("checked") == "checked"
+
+
+def _build_time_warning(
+    hours: JsonValue, option_id: JsonValue, options: Sequence[Json]
+) -> str | None:
+    """A warning unless the option the draft sent is JLCPCB's default."""
+    sent = next((o for o in options if o.get("orderAchieveDateNum") == option_id), None)
+    default = next((o for o in options if _is_default(o)), None)
+    if sent is not None and sent is default:
+        return None
+    if default is None:
+        jlcpcbs = "JLCPCB marks no default for this board"
+    else:
+        jlcpcbs = (
+            f"JLCPCB's default for this board is {default.get('value')} h "
+            f"({default.get('name')})"
+        )
+    if sent is None:
+        return (
+            f"PCB build time: the draft sent {hours} h, which JLCPCB does not "
+            f"offer for this board; {jlcpcbs}. Choose the build time in the browser."
+        )
+    return (
+        f"PCB build time: the draft sent {hours} h; {jlcpcbs}. "
+        "Check the build time in the browser."
+    )
 
 
 def _bom_problems(

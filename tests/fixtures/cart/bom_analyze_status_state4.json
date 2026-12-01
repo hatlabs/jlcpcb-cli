@@ -1,0 +1,12 @@
+{
+ "success": true,
+ "code": 200,
+ "message": null,
+ "errorCode": null,
+ "data": {
+  "bomParsingTaskId": 900051,
+  "failedMsg": "",
+  "message": "任务已完成",
+  "taskState": 4
+ }
+}
