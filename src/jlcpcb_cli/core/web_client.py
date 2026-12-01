@@ -5,6 +5,7 @@ direct HTTP requests to jlcpcb.com and cart.jlcpcb.com. Each cookie is sent
 only to the hosts its domain matches (RFC 6265, section 5.1.3).
 """
 
+import http.client
 import json
 import mimetypes
 import urllib.error
@@ -12,6 +13,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
+from typing import IO
 
 from jlcpcb_cli.core.cookies import JLCPCB_HOST, Cookie
 
@@ -38,6 +40,28 @@ _USER_AGENT = (
 )
 
 _web_client_instance = None
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Turn every redirect into an HTTPError.
+
+    urllib's own handler repeats the request at the Location, carrying the
+    Cookie and API headers built for the first host along.
+    """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> None:
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirects)
 
 
 class WebClient:
@@ -105,7 +129,7 @@ class WebClient:
         req = urllib.request.Request(url, data=data, headers=hdrs)
 
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _opener.open(req, timeout=timeout) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as e:
             if e.code == 460:
@@ -113,6 +137,8 @@ class WebClient:
                     "Session expired (HTTP 460). "
                     "Run 'jlcpcb-cli login' to re-authenticate."
                 ) from e
+            if 300 <= e.code < 400:
+                raise _redirect_error(url, e) from e
             raise JlcpcbAPIError(
                 f"HTTP {e.code}: {e.read().decode()[:200]}"
             ) from e
@@ -224,6 +250,24 @@ def _api_url(host: str, path: str, params: dict[str, str] | None = None) -> str:
     if params:
         url += "?" + urllib.parse.urlencode(params)
     return url
+
+
+def _endpoint(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    return f"{parts.hostname}{parts.path}"
+
+
+def _redirect_error(url: str, error: urllib.error.HTTPError) -> JlcpcbAPIError:
+    location = error.headers.get("Location")
+    if location is None:
+        target = "without a Location"
+    else:
+        absolute = urllib.parse.urljoin(url, location)
+        target = f"to {urllib.parse.urlsplit(absolute).hostname}"
+    return JlcpcbAPIError(
+        f"JLCPCB redirected {_endpoint(url)} (HTTP {error.code}) {target}; "
+        "the client does not follow redirects."
+    )
 
 
 def _multipart_form(

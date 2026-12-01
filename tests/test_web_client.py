@@ -560,3 +560,37 @@ class TestUpload:
         assert _form_parts(request) == [
             ("gerberFile", "board.gerbers", "application/octet-stream", self._CONTENT),
         ]
+
+
+def _hosts(transport) -> list[str]:
+    return [c.args[0].host for c in transport.call_args_list]
+
+
+class TestRedirects:
+    @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+    @pytest.mark.parametrize(
+        ("location", "named_host"),
+        [
+            ("https://login.example.org/sso", "login.example.org"),
+            ("/user/login", "cart.jlcpcb.com"),
+        ],
+    )
+    def test_redirect_is_not_followed(self, status, location, named_host):
+        client = WebClient([_SESSION, _XSRF])
+        redirect = _FakeResponse(b"", status=status, headers={"Location": location})
+        followed = {"success": True}
+        responses = [_fixture("secret_update"), redirect, followed]
+
+        with _capture_requests(responses) as transport:
+            with pytest.raises(JlcpcbAPIError, match=rf"{status}.*{named_host}"):
+                client.api_post(f"{_CORE}/temp/add", {}, host=CART_HOST)
+
+        assert _hosts(transport) == ["jlcpcb.com", "cart.jlcpcb.com"]
+
+    def test_redirect_without_location(self):
+        client = WebClient([_SESSION, _XSRF])
+        redirect = _FakeResponse(b"", status=302)
+
+        with _capture_requests([_fixture("secret_update"), redirect]):
+            with pytest.raises(JlcpcbAPIError, match="302.*without a Location"):
+                client.api_get("/orders")
