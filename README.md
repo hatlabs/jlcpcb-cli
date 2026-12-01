@@ -1,6 +1,6 @@
 # jlcpcb-cli
 
-Command-line interface to JLCPCB order data. Retrieves order history, PCB/SMT/3DP order details, cost breakdowns, and personal parts inventory via JLCPCB's web API.
+Command-line interface to JLCPCB order data. Retrieves order history, PCB/SMT/3DP order details, cost breakdowns, and personal parts inventory via JLCPCB's web API, and submits a board's PCB and assembly order from a project config up to an assembly draft.
 
 No official API keys needed — this tool uses browser-based login for authentication and direct HTTP requests for data access.
 
@@ -118,6 +118,89 @@ jlcpcb-cli billing invoice POB0202603031859897
 - `billing invoice` — Commercial invoice data (dispatches to correct endpoint by batch prefix)
 - `--download DIR` — Save PDF + JSON files to the given directory (requires the `pdf` extra)
 
+## Submitting an order
+
+`jlcpcb-cli submit` takes a board's KiKit outputs and a `jlcpcb.toml` in the KiCad project and runs JLCPCB's PCB and assembly order steps on your account up to an assembly draft: it uploads the gerbers, sets the PCB options, uploads the BOM and CPL, and runs JLCPCB's BOM matching, stock check and price quote. You finish the order from the draft in your browser.
+
+```bash
+jlcpcb-cli submit                                # jlcpcb.toml in the working directory
+jlcpcb-cli submit --config boards/HALSPA/jlcpcb.toml
+```
+
+A run takes several minutes, gerber detection alone about two. Each step is printed to stderr as it starts, after the config's warnings. The draft step names the draft's URL before making the draft, so an interrupted run still leaves the URL on screen. Warnings the run itself finds are printed at the end, before the last line. Every run makes a new draft on the account; old drafts can be ignored or deleted. If the session has expired, the run stops before uploading anything: run `jlcpcb-cli login` and submit again.
+
+### The config
+
+The config names the board's `.kicad_pcb`, KiKit's gerber zip, BOM and CPL, and every option that changes the board. Paths are relative to the config file. An unknown key, a value the order form does not offer, or a missing option is an error naming the key. This is the HALSPA board's config, a 4-layer board assembled on both sides:
+
+```toml
+[board]
+kicad_pcb = "HALSPA.kicad_pcb"
+
+[files]
+gerbers = "assembly-panel/gerbers.zip"
+bom = "assembly-panel/bom.csv"
+cpl = "assembly-panel/pos.csv"
+
+[pcb]
+layers = 4
+base_material = "FR-4"
+thickness = 1.6
+quantity = 5
+delivery_format = "Single PCB"
+color = "Green"
+silkscreen = "White"
+surface_finish = "HASL(with lead)"
+outer_copper_weight = 1
+inner_copper_weight = 0.5
+via_covering = "Plugged"
+mark_on_pcb = "Remove Mark"
+castellated_holes = false
+impedance_control = false
+gold_fingers = false
+
+[pcba]
+type = "Standard"
+side = "Both Sides"
+quantity = 5
+fiducials = "Added by Customer"
+confirm_parts_placement = false
+```
+
+### Exit codes
+
+| Code | Meaning | stdout |
+|------|---------|--------|
+| 0 | The draft is ready: no BOM problems, price quoted | the report |
+| 3 | The draft's BOM has problems | the report |
+| 1 | Any other failure | the report from the draft step on, with the step that failed and its error; nothing before the draft step, and nothing when the run is interrupted (Ctrl-C), whose draft URL is already on stderr |
+| 2 | Usage error: an unknown option, or a config file that does not exist | nothing |
+
+On exit 1 the error also goes to stderr, after the warnings the run added. If JLCPCB refuses a request (HTTP 403, or an answer that is not JSON), the CLI does not retry it: finish the submission in the browser rather than running `submit` again, starting the order there if the run stopped before the draft.
+
+### The report
+
+The JSON report on stdout holds:
+
+- `config`, `board`: the config file and the board it names.
+- `files`: the gerbers, BOM and CPL, each with its path, size, modification time and SHA-256.
+- `warnings`: outputs older than the board or its schematic, unsaved KiCad edits to either, fields JLCPCB stores that the CLI does not know (its order form may have changed), stored fields that could not be checked against what was sent, a PCB build time in the draft other than JLCPCB's default for the board, and, when making the draft failed (`step` is `draft`), that the draft at `draftUrl` may not exist.
+- `detected`: the layer count and size gerber detection found. The size is that of the gerbers, so for a KiKit panel it is the panel's.
+- `draftUrl`: the draft's `smt-order` URL.
+- `storedOptions`: for each option in the config, the fields JLCPCB stored, read back after setting them. A stored value that differs from the one sent fails the run.
+- `bom`: JLCPCB's line counts and the `problems`: lines that are unmatched, have no part selected, are matched to a part other than the BOM's LCSC number, are short of stock, or have a status the CLI does not know, and CPL designators the BOM does not list ("not in the BOM"), which JLCPCB will not assemble. There is no override: mark a part to leave unplaced as DNP, or leave it out of both the BOM and the CPL, in KiCad. For a shortage, replace the part or order it into Parts Manager and wait for it to arrive.
+- `price`: the PCB, assembly and total price in USD (`currency`; the browser converts them to your account's currency), the PCB build time the draft took, and the PCB and assembly build-time options JLCPCB offers for the board, with their prices.
+- `step`, `error`: on exit 1, the step that failed and its error.
+
+### Finishing the order in the browser
+
+1. Open `draftUrl` in a browser signed in to the same JLCPCB account. The draft opens at BOM matching.
+2. Review the BOM matching, then the component placements.
+3. Go on to Quote & Order, which asks for a product description with an HS code, and choose the build time there.
+4. Add the order to the cart, and check out and pay from the cart.
+
+The CLI never adds to the cart, checks out or pays, and never edits placements. The build time, and the options the config does not cover (base materials other than FR-4, Panel by JLCPCB, impedance control, and the form's service options), are set in the browser.
+
 ## Order Structure
 
 JLCPCB groups orders into **batches** (prefixed `W`). A batch may contain multiple orders (e.g., PCB + SMT assembly for the same board). Each order has a type:
@@ -130,7 +213,7 @@ JLCPCB groups orders into **batches** (prefixed `W`). A batch may contain multip
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.14+
 - Playwright (only for `jlcpcb-cli login`): the `login` extra
 - WeasyPrint (only for `--download` PDF generation): the `pdf` extra
   - Requires system libraries: `brew install pango` (macOS) or `apt install libpango-1.0-0` (Debian/Ubuntu)

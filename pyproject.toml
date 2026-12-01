@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Command-line interface to JLCPCB order data"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.10"
+requires-python = ">=3.14"
 dependencies = [
     "click>=8.0.0",
 ]
@@ -26,3 +26,6 @@ version = {attr = "jlcpcb_cli.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+jlcpcb_cli = ["templates/*.json"]

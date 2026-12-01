@@ -1,0 +1,38 @@
+{
+ "achieveDate": 72,
+ "batchNum": "",
+ "calculationCostsType": 4,
+ "orderType": 4,
+ "cartAccessId": "",
+ "holidayFlag": false,
+ "pcbGerberResult": 0,
+ "pcbGoodsRequest": {
+  "pcbGoodsAccessId": null
+ },
+ "smtGoodRequest": {
+  "addPcbConfirmFlag": false,
+  "bomSmtFileUuid": null,
+  "edgeRails": "no",
+  "expandTotal": 0,
+  "matchType": [],
+  "notSelectList": [],
+  "originalSmtOrderCode": "",
+  "patchImgBase64": "",
+  "replaceFileOrderFlag": false,
+  "selectList": [],
+  "shopCode": "",
+  "smtAchieveDateAccessId": "",
+  "taskId": 0,
+  "timeConsuming": 0,
+  "usageDescription": "",
+  "bomFileNo": null,
+  "coordinateFileNo": null,
+  "pasteNumber": 5,
+  "smtPersonalConfigs": [],
+  "smtPersonalFileNos": [],
+  "stencilWidth": 194.34,
+  "stencilLength": 255.3,
+  "stencilWidthInch": 194.34,
+  "stencilLengthInch": 255.3
+ }
+}
