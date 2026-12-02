@@ -81,6 +81,10 @@ _SERVER_CONFIG_PATH = "/overseas-basic-data/v1/config/getConfigValueList"
 _HEAVY_COPPER_CODE = "cuprum_thickness_limit"
 # efabb (~27170): the server config key of the heavy copper restriction.
 _COPPER_RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
+# efabb (~27161-27189): the server config keys of E-Test Fixture, which the
+# form offers while the switch is "true", above the test rack area in m².
+_TEST_RACK_SWITCH_KEY = "SYSTEM.open_common_set.pcb_testrack_switch"
+_TEST_RACK_AREA_KEY = "SYSTEM.sys_common_set.pcb_testrack_area_config"
 
 _DRAFT_TEMPLATE = "pcb_goods_add_request.json"
 _ANALYSIS_TEMPLATE = "bom_analyze_result_request.json"
@@ -553,6 +557,9 @@ class _Answers:
     economic: tuple[limits.EconomicEntry, ...]
     # The thickness list's entries.
     thicknesses: tuple[Json, ...]
+    # The server's test rack area in m², read only for E-Test Fixture and
+    # None while its switch is off.
+    rack_area: float | None
     # The quote's entry for each service the draft sends.
     services: tuple[Json, ...]
 
@@ -579,6 +586,7 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     open_gates = {gate: _gate_open(client, gate) for gate in limits.gates_needed(s)}
     restricted = limits.copper_restriction_applies(s) and _copper_restricted(client)
     economic = _economic_list(client) if s["pcba.type"] == "Economic" else ()
+    rack_area = _test_rack_area(client) if limits.fixture_chosen(s) else None
     template = _template(_DRAFT_TEMPLATE)
     form = _object(template, PCB_GOODS, _DRAFT_TEMPLATE) | config.payload[PCB_GOODS]
     problems = (
@@ -591,6 +599,7 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
         + limits.gate_problems(open_gates, s)
         + limits.copper_restriction_problems(restricted, s)
         + limits.economic_problems(economic, form, s)
+        + limits.fixture_switch_problems(rack_area, s)
     )
     if problems:
         raise _refused(config, problems)
@@ -604,6 +613,7 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
         plates=plates,
         economic=economic,
         thicknesses=thicknesses,
+        rack_area=rack_area,
         services=services,
     )
 
@@ -741,24 +751,44 @@ def _gate_open(client: WebClient, gate: limits.Gate) -> bool:
     return _flag(_limit(client, _GATE_PATHS[gate]), "data", what)
 
 
+_SERVER_CONFIG = "server config"
+
+
+def _server_config(client: WebClient, keys: Sequence[str]) -> Json:
+    """The server config's values for ``keys``."""
+    answer = client.api_post(_SERVER_CONFIG_PATH, [*keys], host=CART_HOST)
+    # Its answer has no success field for WebClient to check.
+    if answer.get("code") != 200:
+        raise JlcpcbAPIError(
+            f"{_SERVER_CONFIG} answered code {answer.get('code')!r}: "
+            f"{answer.get('message')}"
+        )
+    return _object(answer, "data", _SERVER_CONFIG)
+
+
 def _copper_restricted(client: WebClient) -> bool:
     """Whether the server config restricts heavy copper.
 
     efabb Fl (~24305) takes any value but "no" as on, a missing one included.
     """
-    what = "server config"
-    answer = client.api_post(
-        _SERVER_CONFIG_PATH, [_COPPER_RESTRICTION_KEY], host=CART_HOST
+    value = _server_config(client, [_COPPER_RESTRICTION_KEY]).get(
+        _COPPER_RESTRICTION_KEY
     )
-    # Its answer has no success field for WebClient to check.
-    if answer.get("code") != 200:
-        raise JlcpcbAPIError(
-            f"{what} answered code {answer.get('code')!r}: {answer.get('message')}"
-        )
-    value = _object(answer, "data", what).get(_COPPER_RESTRICTION_KEY)
     if value is not None and not isinstance(value, str):
-        raise JlcpcbAPIError(f"{what} carries no text in {_COPPER_RESTRICTION_KEY}")
+        raise JlcpcbAPIError(
+            f"{_SERVER_CONFIG} carries no text in {_COPPER_RESTRICTION_KEY}"
+        )
     return (value or "").lower() != "no"
+
+
+def _test_rack_area(client: WebClient) -> float | None:
+    """The server's test rack area in m², or None while its E-Test Fixture
+    switch is off: efabb (~27188) takes the switch as on only when it is
+    "true"."""
+    data = _server_config(client, [_TEST_RACK_SWITCH_KEY, _TEST_RACK_AREA_KEY])
+    if data.get(_TEST_RACK_SWITCH_KEY) != "true":
+        return None
+    return _number(data, _TEST_RACK_AREA_KEY, _SERVER_CONFIG)
 
 
 def _order_limits(client: WebClient) -> limits.OrderLimits:
@@ -1144,6 +1174,7 @@ def _check_order_type(
         limits.electrical_test_problems(order_type, ordered, options)
         + limits.thickness_problems(offered, answers.order, options, order_type)
         + limits.economic_design_problems(order_type, options)
+        + limits.fixture_area_problems(order_type, ordered, answers.rack_area, options)
     )
     if problems:
         raise _refused(config, problems)

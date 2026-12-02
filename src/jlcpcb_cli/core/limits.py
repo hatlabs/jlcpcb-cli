@@ -14,7 +14,7 @@ import json
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import StrEnum
 
 from jlcpcb_cli.core.form_options import (
@@ -677,6 +677,9 @@ def order_limit_warnings(check: OrderLimitCheck, s: Selection) -> list[str]:
 
 _FULLY_TEST = "Flying Probe Fully Test"
 _RANDOM_TEST = "Flying Probe Random Test"
+_TEST_FIXTURE = "E-Test Fixture"
+# efabb pcbBoardArea (Ti, ~25972-25978) writes the area with toFixed(4).
+_AREA_STEP = Decimal("0.0001")
 # efabb fa() (~27286-27302) and the Fully Test button (~41750): on a batch
 # order below 4 layers, a side of the size ordered under this many mm
 # disables Fully Test, and fa() switches it to Random Test.
@@ -824,6 +827,62 @@ def electrical_test_problems(order_type: str, ordered: Size, s: Selection) -> li
     return [
         f"pcb.electrical_test: {_quoted(str(test))} is not offered "
         f"{buttons[str(test)]}; {_test_to_set(order_type, ordered, s)}"
+    ]
+
+
+def fixture_chosen(s: Selection) -> bool:
+    """Whether the config chose E-Test Fixture, for which the form reads
+    two server config values."""
+    return s["pcb.electrical_test"] == _TEST_FIXTURE
+
+
+def fixture_switch_problems(rack_area: float | None, s: Selection) -> list[str]:
+    """E-Test Fixture against JLCPCB's switch for it, without which efabb
+    shows no E-Test Fixture button (~41835); ``rack_area`` is the server's
+    test rack area, None while the switch is off."""
+    if fixture_chosen(s) and rack_area is None:
+        return [
+            f"pcb.electrical_test: {_quoted(_TEST_FIXTURE)} needs JLCPCB's "
+            f"E-Test Fixture switch, which is off; set {_quoted(_FULLY_TEST)}"
+        ]
+    return []
+
+
+def _board_area(ordered: Size) -> float:
+    """efabb pcbBoardArea (Ti, ~25972-25978): the form's width times its
+    length, in m², as toFixed(4) writes it."""
+    area = Decimal(ordered.width_mm / 1000 * (ordered.length_mm / 1000))
+    return float(area.quantize(_AREA_STEP, ROUND_HALF_UP))
+
+
+def fixture_area_problems(
+    order_type: str, ordered: Size, rack_area: float | None, s: Selection
+) -> list[str]:
+    """E-Test Fixture against the quoted order: efabb shows its button only
+    on a batch order whose board area times pcb.quantity exceeds the
+    server's test rack area (~41834-41837). ``rack_area`` is None unless
+    the config chose E-Test Fixture.
+
+    The button also needs FR-4 or plateType 8 and is disabled at 0.4 mm
+    (~41837-41839); pcb.base_material and pcb.thickness offer neither
+    other choice. The value to set is the test a left-out key takes.
+    """
+    if not fixture_chosen(s) or rack_area is None:
+        return []
+    instead = _test_to_set(order_type, ordered, s)
+    fixture = f"pcb.electrical_test: {_quoted(_TEST_FIXTURE)} needs"
+    if order_type != BATCH:
+        return [
+            f'{fixture} a {BATCH} order, and JLCPCB quotes this one as "{order_type}"; '
+            f"{instead}"
+        ]
+    area, quantity = _board_area(ordered), int(s["pcb.quantity"])
+    if area * quantity > rack_area:
+        return []
+    return [
+        f"{fixture} the board area times pcb.quantity above JLCPCB's test rack "
+        f"area of {rack_area:g} m²; the order has {area:g} m² x {quantity} = "
+        f"{area * quantity:g} m²; {instead}"
     ]
 
 
