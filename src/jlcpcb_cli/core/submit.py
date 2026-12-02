@@ -1045,6 +1045,12 @@ def _read_back(
         for path in check.unverified
         if path not in unchecked
     ]
+    sequence = f"{PCB_GOODS}.{_LAYER_SEQUENCE}"
+    if sent[PCB_GOODS].get(_LAYER_SEQUENCE) and fields.get(sequence) is None:
+        report["warnings"].append(
+            f"{sequence}: JLCPCB returns the layer sequence in no read, so the "
+            "sequence sent could not be checked"
+        )
     problems = (
         [_mismatch(m, owners) for m in check.mismatches]
         + [

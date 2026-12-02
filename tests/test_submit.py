@@ -700,7 +700,7 @@ class TestCleanRun:
                 {"hours": 72, "label": "3 - 4 days", "expeditedFee": 310.0},
             ],
         }
-        assert report["warnings"] == []
+        assert report["warnings"] == [_SEQUENCE_UNCHECKED]
         assert json.loads(json.dumps(report)) == report
 
     def test_report_gives_the_options_jlcpcb_stored(self, tmp_path):
@@ -868,7 +868,7 @@ class TestCleanRun:
             "pcba.fixture_storage": {"smtGoodsCache.fixtureBackOrderFlag": True},
         }
         assert result.report["defaultedOptions"] == {}
-        assert result.report["warnings"] == []
+        assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
         assert result.ready
 
     def test_report_describes_the_config_and_its_files(self, tmp_path):
@@ -1166,6 +1166,16 @@ _HALSPA_SEQUENCE = [
 ]
 
 
+_SEQUENCE_UNCHECKED = (
+    "pcbGoods.laminationLevels: JLCPCB returns the layer sequence in no read, "
+    "so the sequence sent could not be checked"
+)
+
+
+def _naming_the_sequence(warnings: list[str]) -> list[str]:
+    return [w for w in warnings if "laminationLevels" in w or "layer sequence" in w]
+
+
 def _detection_listing(client: FakeClient, names: object) -> None:
     detection = _fixture("analysis_gerber_done")
     detection["data"]["gerberFileNameList"] = names
@@ -1215,6 +1225,7 @@ class TestLayerSequence:
         (form,) = client.bodies(_ADD)
         assert form["pcbGoods"]["laminationLevels"] == []
         assert "layerSequence" not in result.report
+        assert _naming_the_sequence(result.report["warnings"]) == []
         assert result.ready
 
     def test_copper_file_detection_does_not_list_stops_before_the_draft(
@@ -1270,6 +1281,62 @@ class TestLayerSequence:
 
         assert error.step == "draft"
         assert error.report["layerSequence"] == _HALSPA_SEQUENCE
+
+    def test_read_back_without_the_sequence_warns_it_went_unchecked(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert _naming_the_sequence(result.report["warnings"]) == [_SEQUENCE_UNCHECKED]
+
+    def test_null_sequence_in_the_read_back_warns_it_went_unchecked(self, tmp_path):
+        # JLCPCB's cart reads hold null even where the form set the sequence.
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["laminationLevels"] = None
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert _naming_the_sequence(result.report["warnings"]) == [_SEQUENCE_UNCHECKED]
+
+    def test_null_sequence_in_a_two_layer_read_back_passes_quietly(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            2,
+            _TWO_LAYERS,
+            insideCuprumThickness=None,
+            laminationLevels=None,
+        )
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert _naming_the_sequence(result.report["warnings"]) == []
+
+    def test_read_back_carrying_another_sequence_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        stored = client.responses[_READ_BACK]["data"]["pcbGoods"]
+        stored["laminationLevels"] = _HALSPA_SEQUENCE[::-1]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            f"pcbGoods.laminationLevels: sent {json.dumps(_HALSPA_SEQUENCE)}; "
+            f"JLCPCB stored {json.dumps(_HALSPA_SEQUENCE[::-1])}"
+        ) in str(error)
+        assert error.report["layerSequence"] == _HALSPA_SEQUENCE
+
+    def test_read_back_carrying_the_sequence_passes_without_warning(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        stored = client.responses[_READ_BACK]["data"]["pcbGoods"]
+        stored["laminationLevels"] = _HALSPA_SEQUENCE
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert _naming_the_sequence(result.report["warnings"]) == []
 
 
 class TestBuildTime:
@@ -2365,7 +2432,8 @@ class TestOrderLimitCheck:
 
         assert result.ready
         assert result.report["warnings"] == [
-            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}"
+            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}",
+            _SEQUENCE_UNCHECKED,
         ]
 
     def test_standard_ruled_out_is_only_a_warning(self, tmp_path):
@@ -2378,7 +2446,8 @@ class TestOrderLimitCheck:
 
         assert result.ready
         assert result.report["warnings"] == [
-            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}"
+            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}",
+            _SEQUENCE_UNCHECKED,
         ]
 
     @pytest.mark.parametrize(("ruled_out", "warned"), [(["0"], True), (["1"], False)])
@@ -2391,7 +2460,8 @@ class TestOrderLimitCheck:
         result = submit.submit(client, config)
 
         assert result.ready
-        assert bool(result.report["warnings"]) is warned
+        tips = [w for w in result.report["warnings"] if w.startswith("pcba.type:")]
+        assert bool(tips) is warned
 
     @pytest.mark.parametrize(
         ("data", "named"),
@@ -2705,7 +2775,7 @@ class TestAfterTheDraft:
         result = submit.submit(client, config)
 
         assert result.ready
-        assert result.report["warnings"] == []
+        assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
         assert result.report["storedOptions"]["pcb.via_covering"] == {
             "pcbGoods.adornBestrow": "\u8fc7\u5b54\u5f00\u7a97"
         }
@@ -2813,7 +2883,8 @@ class TestAfterTheDraft:
 
         assert result.ready
         assert result.report["warnings"] == [
-            "smtGoodsCache.confirmFile: could not be checked against what was sent"
+            "smtGoodsCache.confirmFile: could not be checked against what was sent",
+            _SEQUENCE_UNCHECKED,
         ]
 
     def test_template_field_missing_from_the_read_back_warns(self, tmp_path):
@@ -2824,7 +2895,8 @@ class TestAfterTheDraft:
 
         assert result.ready
         assert result.report["warnings"] == [
-            "pcbGoods.goodsType: could not be checked against what was sent"
+            "pcbGoods.goodsType: could not be checked against what was sent",
+            _SEQUENCE_UNCHECKED,
         ]
 
     def test_refusal_carries_the_step_the_draft_and_the_report(self, tmp_path):
@@ -3052,10 +3124,11 @@ class TestSubmitCommand:
 
         result = _invoke(monkeypatch, client, "--config", str(config.path))
 
-        (warning,) = json.loads(result.stdout)["warnings"]
-        assert "pcbGoods.newOption" in warning
+        unknown, unchecked = json.loads(result.stdout)["warnings"]
+        assert "pcbGoods.newOption" in unknown
+        assert unchecked == _SEQUENCE_UNCHECKED
         lines = result.stderr.splitlines()
-        assert lines[-2] == f"Warning: {warning}"
+        assert lines[-3:-1] == [f"Warning: {unknown}", f"Warning: {unchecked}"]
         assert lines[-1] == (
             f"Stopped on 20 BOM problems, listed in the report. Draft: {_DRAFT_URL}"
             if problems
