@@ -906,7 +906,8 @@ def _electrical_test_layers(s: Selection) -> str | None:
     # efabb renders Not Test only when stencilLayer is 1 (~41769) and Random
     # Test only at 1 layer or for 2-layer batch orders (~41636); from 4
     # layers Sr() (~29361) and gr() (~28812) switch Random Test to Fully
-    # Test. What the order forces on 2-layer boards is not checked here.
+    # Test. What the order allows below 4 layers needs the quote's order
+    # type, so limits.electrical_test_problems checks it before the draft.
     test, layers = s["pcb.electrical_test"], int(s["pcb.layers"])
     if (test == "Not Test" and layers != 1) or (
         test == "Flying Probe Random Test" and layers >= 4
@@ -1058,6 +1059,30 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
             options[option.key] = value
             fields.update(option.values.encode(value, selection))
     return EncodedOptions(options, _payload(fields), tuple(defaulted))
+
+
+def encode_values(values: Selection, selection: Selection) -> Payload:
+    """The payload fields ``values`` set, each encoded as a value the config
+    states; ``selection`` holds every option's value, those of ``values``
+    included."""
+    fields: dict[str, JsonValue] = {}
+    for option in OPTIONS:
+        if option.key in values:
+            fields.update(option.values.encode(values[option.key], selection))
+    return _payload(fields)
+
+
+def ruled_out_by(selection: Selection, key: str) -> list[str]:
+    """The other options of each rule on ``key`` that ``selection`` breaks."""
+    return [
+        other
+        for rule in _RULES
+        if key in rule.depends_on
+        and all(k in selection for k in rule.depends_on)
+        and rule.problem(selection)
+        for other in rule.depends_on
+        if other != key
+    ]
 
 
 def _unknown_keys(sections: Mapping[str, Mapping[str, object]]) -> list[str]:
