@@ -1489,6 +1489,43 @@ class TestAfterTheDraft:
         assert result.ready
         assert result.report["warnings"] == []
 
+    @staticmethod
+    def _heavy_copper_run(tmp_path, stored_copper: float):
+        return _board_run(
+            tmp_path,
+            2,
+            _CONFIG.replace("layers = 4", "layers = 2")
+            .replace("inner_copper_weight = 0.5\n", "")
+            .replace("specify_stackup = false\n", "")
+            .replace("outer_copper_weight = 1", "outer_copper_weight = 2.5"),
+            insideCuprumThickness=None,
+            cuprumThickness=stored_copper,
+        )
+
+    def test_heavy_copper_reaches_the_draft_and_read_back(self, tmp_path):
+        client, config = self._heavy_copper_run(tmp_path, 2.5)
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["cuprumThickness"] == 2.5
+        assert result.ready
+        assert result.report["warnings"] == []
+        assert result.report["storedOptions"]["pcb.outer_copper_weight"] == {
+            "pcbGoods.cuprumThickness": 2.5
+        }
+
+    def test_heavy_copper_stored_as_another_weight_is_an_error(self, tmp_path):
+        client, config = self._heavy_copper_run(tmp_path, 2.0)
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "pcb.outer_copper_weight (pcbGoods.cuprumThickness): sent 2.5; "
+            "JLCPCB stored 2.0" in str(error)
+        )
+
     def test_epoxy_filled_untented_vias_on_six_layers_are_checked(self, tmp_path):
         # Both HASL finishes are refused from 6 layers.
         client, config = _board_run(

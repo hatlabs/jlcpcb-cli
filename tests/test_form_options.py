@@ -17,6 +17,7 @@ from jlcpcb_cli.core.form_options import (
     Text,
     compare_readback,
     flatten_readback,
+    outer_copper_weights,
     via_coverings,
 )
 
@@ -49,7 +50,36 @@ from jlcpcb_cli.core.form_options import (
     ],
 )
 def test_via_coverings_follow_the_form_by_stack_up(layers, thickness, offered):
-    assert via_coverings(layers, thickness) == offered
+    assert via_coverings(layers, thickness, 1.0) == offered
+
+
+@pytest.mark.parametrize("copper", [2.5, 3.5, 4.5])
+def test_heavy_copper_leaves_no_capped_via_covering(copper):
+    assert via_coverings(2, 1.6, copper) == ("Tented", "Untented", "Plugged")
+
+
+def test_two_oz_copper_keeps_the_capped_via_covering():
+    assert "Epoxy Filled & Capped" in via_coverings(2, 1.6, 2.0)
+
+
+@pytest.mark.parametrize(
+    ("layers", "thickness", "offered"),
+    [
+        (1, 1.6, (1.0,)),
+        (2, 0.4, (1.0,)),
+        (2, 0.6, (1.0, 3.5, 4.5)),
+        (2, 1.2, (1.0, 2.0, 3.5, 4.5)),
+        (2, 1.6, (1.0, 2.0, 2.5, 3.5, 4.5)),
+        (2, 2.0, (1.0, 2.0, 3.5, 4.5)),
+        (2, 2.4, (1.0, 2.0)),
+        (4, 1.6, (1.0, 2.0)),
+        (6, 1.6, (1.0, 2.0)),
+    ],
+)
+def test_outer_copper_weights_follow_the_form_by_stack_up(
+    layers, thickness, offered
+):
+    assert outer_copper_weights(layers, thickness) == offered
 
 
 def test_option_keys_are_unique():
@@ -206,6 +236,26 @@ class TestCompareReadback:
 
         assert check.mismatches == ()
         assert check.unverified == ()
+
+    def test_heavy_copper_stored_as_sent_matches(self):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"]["cuprumThickness"] = 2.5
+        stored = _stored()
+        stored["pcbGoods"]["cuprumThickness"] = 2.5
+
+        assert compare_readback(sent, stored).mismatches == ()
+
+    def test_heavy_copper_stored_as_another_weight_is_a_mismatch(self):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"]["cuprumThickness"] = 2.5
+        stored = _stored()
+        stored["pcbGoods"]["cuprumThickness"] = 2.0
+
+        check = compare_readback(sent, stored)
+
+        assert check.mismatches == (
+            Mismatch("pcbGoods.cuprumThickness", 2.5, 2.5, 2.0),
+        )
 
     def test_value_without_a_known_code_is_unverified(self):
         sent = copy.deepcopy(_SENT)

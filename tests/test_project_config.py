@@ -885,15 +885,18 @@ class TestFormDisables:
             'pcb.surface_finish: "OSP" is not offered for 1-layer boards'
         ]
 
-    @pytest.mark.parametrize(("layers", "thickness"), [(1, 1.6), (2, 0.6)])
+    @pytest.mark.parametrize(
+        ("layers", "thickness", "offered"),
+        [(1, 1.6, "1"), (2, 0.6, "1, 3.5, 4.5")],
+    )
     def test_two_oz_outer_copper_is_not_offered_on_thin_stack_ups(
-        self, tmp_path, layers, thickness
+        self, tmp_path, layers, thickness, offered
     ):
         config = _board(layers, thickness, outer_copper_weight=2, surface_finish="ENIG")
 
         assert _problems(tmp_path, config) == [
             "pcb.outer_copper_weight: 2 oz is not offered for a "
-            f"{layers}-layer board of {thickness} mm"
+            f"{layers}-layer board of {thickness} mm; choose one of: {offered}"
         ]
 
     @pytest.mark.parametrize("thickness", [0.8, 1.0])
@@ -936,6 +939,82 @@ class TestFormDisables:
         assert _problems(tmp_path, config) == [
             "pcb.castellated_holes: not offered for 1-layer boards"
         ]
+
+
+class TestHeavyCopper:
+    def test_two_and_a_half_oz_on_a_two_layer_1_6_mm_board_is_sent(self, tmp_path):
+        config = _board(2, 1.6, outer_copper_weight=2.5)
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.options["pcb.outer_copper_weight"] == 2.5
+        assert loaded.payload["pcbGoods"]["cuprumThickness"] == 2.5
+
+    @pytest.mark.parametrize("copper", [3.5, 4.5])
+    @pytest.mark.parametrize("thickness", [0.6, 2.0])
+    def test_three_and_a_half_and_four_and_a_half_oz_span_the_thicknesses(
+        self, tmp_path, copper, thickness
+    ):
+        # HASL(with lead) is not offered on 2 layers at 0.6 mm.
+        config = _board(
+            2, thickness, outer_copper_weight=copper, surface_finish="LeadFree HASL"
+        )
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["cuprumThickness"] == copper
+
+    @pytest.mark.parametrize("copper", [2.5, 3.5, 4.5])
+    def test_heavy_copper_is_not_offered_on_four_layers(self, tmp_path, copper):
+        config = _board(4, 1.6, outer_copper_weight=copper)
+
+        assert _problems(tmp_path, config) == [
+            f"pcb.outer_copper_weight: {copper} oz is not offered for a 4-layer "
+            "board of 1.6 mm; choose one of: 1, 2"
+        ]
+
+    def test_two_and_a_half_oz_is_offered_only_at_1_6_mm(self, tmp_path):
+        config = _board(2, 2.0, outer_copper_weight=2.5)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.outer_copper_weight: 2.5 oz is not offered for a 2-layer board "
+            "of 2.0 mm; choose one of: 1, 2, 3.5, 4.5"
+        ]
+
+    def test_weight_the_form_never_offers_lists_the_weights(self, tmp_path):
+        config = _board(2, 1.6, outer_copper_weight=3)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.outer_copper_weight: 3 is not one of: 1.0, 2.0, 2.5, 3.5, 4.5"
+        ]
+
+    @pytest.mark.parametrize("copper", [2.5, 3.5, 4.5])
+    def test_heavy_copper_rules_out_capped_vias(self, tmp_path, copper):
+        config = _board(
+            2, 1.6, outer_copper_weight=copper, via_covering="Epoxy Filled & Capped"
+        )
+
+        assert _problems(tmp_path, config) == [
+            'pcb.via_covering: "Epoxy Filled & Capped" is not offered for a '
+            f"2-layer board of 1.6 mm with {copper} oz outer copper; choose one "
+            'of: "Tented", "Untented", "Plugged"'
+        ]
+
+    def test_heavy_copper_loads_with_tented_vias(self, tmp_path):
+        config = _board(2, 1.6, outer_copper_weight=2.5, via_covering="Tented")
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["adornBestrow"] == 1
+
+    def test_two_oz_copper_loads_with_capped_vias(self, tmp_path):
+        config = _board(
+            2, 1.6, outer_copper_weight=2, via_covering="Epoxy Filled & Capped"
+        )
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["adornBestrow"] == 4
 
 
 def _designs(count: int, columns: int = 1, rows: int = 1) -> dict[str, Table]:

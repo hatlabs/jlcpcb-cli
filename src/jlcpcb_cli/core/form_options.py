@@ -413,11 +413,21 @@ OPTIONS: tuple[Option, ...] = (
             _pcb(goldThickness=1),
         ),
     ),
-    # efabb Ki: FR-4 outer copper "1 oz", "2 oz" (i18n_shared_302); heavier
-    # copper is offered only to whitelisted accounts.
+    # efabb Ki (~26035-26047): FR-4 outer copper "1 oz", "2 oz" and, on 2
+    # layers, "2.5 oz", "3.5 oz", "4.5 oz" (i18n_shared_302). The heavy
+    # weights are shown only to accounts whose copper gate is open and are
+    # sent as numbers, which a replayed draft stored as sent for 2.5 and 3.5.
     Option(
         "pcb.outer_copper_weight",
-        Choices({1.0: _pcb(cuprumThickness=1), 2.0: _pcb(cuprumThickness=2)}),
+        Choices(
+            {
+                1.0: _pcb(cuprumThickness=1),
+                2.0: _pcb(cuprumThickness=2),
+                2.5: _pcb(cuprumThickness=2.5),
+                3.5: _pcb(cuprumThickness=3.5),
+                4.5: _pcb(cuprumThickness=4.5),
+            }
+        ),
     ),
     # efabb Ji: inner copper 0.5, 1, 2 oz (i18n_shared_304), shown when
     # stencilLayer >= 4. Below that efabb gr() and bo() send null in
@@ -671,29 +681,44 @@ def _silkscreen(s: Selection) -> str | None:
     return None
 
 
-def via_coverings(layers: int, thickness: float) -> tuple[str, ...]:
+# efabb compares the outer copper weight with 2.5 oz wherever heavy copper
+# changes what the form offers.
+_HEAVY_COPPER = 2.5
+# efabb Ki (~26043): the thicknesses at which 2-layer boards offer 3.5 and
+# 4.5 oz; 2.5 oz is offered at 1.6 mm only (~26042).
+_HEAVIEST_COPPER_THICKNESSES = (0.6, 0.8, 1.0, 1.2, 1.6, 2.0)
+
+
+def via_coverings(
+    layers: int, thickness: float, outer_copper: float
+) -> tuple[str, ...]:
     """The via coverings efabb Us() leaves enabled for a board."""
+    # Us() disables both capped coverings from 2.5 oz (~31631, ~31644).
+    heavy = outer_copper >= _HEAVY_COPPER
     offered = []
     if layers != 4 and layers < 6:
         offered.append("Tented")
     offered.append("Untented" if layers < 6 else "Epoxy Filled & Untented")
     if layers != 1 and layers <= 4:
         offered.append("Plugged")
-    if layers != 1 and not (layers == 2 and thickness <= 0.6):
+    if layers != 1 and not (layers == 2 and thickness <= 0.6) and not heavy:
         offered.append("Epoxy Filled & Capped")
-    if layers > 2:
+    if layers > 2 and not heavy:
         offered.append("Copper paste Filled & Capped")
     return tuple(offered)
 
 
 def _via_covering(s: Selection) -> str | None:
     layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
-    offered = via_coverings(layers, thickness)
+    copper = float(s["pcb.outer_copper_weight"])
+    offered = via_coverings(layers, thickness, copper)
     if s["pcb.via_covering"] not in offered:
+        board = f"a {layers}-layer board of {_show(thickness)} mm"
+        if copper >= _HEAVY_COPPER:
+            board += f" with {copper:g} oz outer copper"
         return (
             f"pcb.via_covering: {_show(s['pcb.via_covering'])} is not offered "
-            f"for a {layers}-layer board of {_show(thickness)} mm; choose one "
-            "of: " + ", ".join(_show(v) for v in offered)
+            f"for {board}; choose one of: " + ", ".join(_show(v) for v in offered)
         )
     return None
 
@@ -787,17 +812,30 @@ def _osp_layers(s: Selection) -> str | None:
     return None
 
 
-def _outer_copper(s: Selection) -> str | None:
+def outer_copper_weights(layers: int, thickness: float) -> tuple[float, ...]:
+    """The outer copper weights efabb Ki offers a board and leaves enabled."""
+    offered = [1.0]
     # efabb cuprumThicknessDisabled(): la disables 2 oz on 1 layer and, through
     # oa, on 2 layers at 0.6 mm or less; stencilPlyDisabled() disables those
     # thicknesses for 2 oz on 1 or 2 layers.
+    if layers != 1 and not (layers == 2 and thickness <= 0.6):
+        offered.append(2.0)
+    if layers == 2 and thickness == 1.6:
+        offered.append(2.5)
+    if layers == 2 and thickness in _HEAVIEST_COPPER_THICKNESSES:
+        offered += [3.5, 4.5]
+    return tuple(offered)
+
+
+def _outer_copper(s: Selection) -> str | None:
     layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
-    if s["pcb.outer_copper_weight"] == 2 and (
-        layers == 1 or (layers == 2 and thickness <= 0.6)
-    ):
+    copper = float(s["pcb.outer_copper_weight"])
+    offered = outer_copper_weights(layers, thickness)
+    if copper not in offered:
         return (
-            "pcb.outer_copper_weight: 2 oz is not offered for a "
-            f"{layers}-layer board of {_show(thickness)} mm"
+            f"pcb.outer_copper_weight: {copper:g} oz is not offered for a "
+            f"{layers}-layer board of {_show(thickness)} mm; choose one of: "
+            + ", ".join(f"{w:g}" for w in offered)
         )
     return None
 
@@ -899,7 +937,15 @@ def _electrical_test_castellated(s: Selection) -> str | None:
 _RULES = (
     Rule(("pcb.different_design", "pcb.delivery_format"), _different_design),
     Rule(("pcb.color", "pcb.silkscreen"), _silkscreen),
-    Rule(("pcb.layers", "pcb.thickness", "pcb.via_covering"), _via_covering),
+    Rule(
+        (
+            "pcb.layers",
+            "pcb.thickness",
+            "pcb.outer_copper_weight",
+            "pcb.via_covering",
+        ),
+        _via_covering,
+    ),
     Rule(("pcb.layers", "pcb.surface_finish"), _hasl_layers),
     Rule(
         ("pcb.layers", "pcb.thickness", "pcb.surface_finish"),
