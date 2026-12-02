@@ -120,7 +120,7 @@ jlcpcb-cli billing invoice POB0202603031859897
 
 ## Submitting an order
 
-`jlcpcb-cli submit` takes a board's KiKit outputs and a `jlcpcb.toml` in the KiCad project and runs JLCPCB's PCB and assembly order steps on your account up to an assembly draft: it uploads the gerbers, sets the PCB options, uploads the BOM and CPL, and runs JLCPCB's BOM matching, stock check and price quote. You finish the order from the draft in your browser.
+`jlcpcb-cli submit` takes a board's KiKit outputs and a `jlcpcb.toml` in the KiCad project and runs JLCPCB's PCB and assembly order steps on your account up to an assembly draft: it uploads the gerbers, sets the PCB options, quotes the order, makes the draft, uploads the BOM and CPL, and runs JLCPCB's BOM matching, stock check and price quote. You finish the order from the draft in your browser.
 
 ```bash
 jlcpcb-cli submit                                # jlcpcb.toml in the working directory
@@ -128,6 +128,8 @@ jlcpcb-cli submit --config boards/HALSPA/jlcpcb.toml
 ```
 
 A run takes several minutes, gerber detection alone about two. Each step is printed to stderr as it starts, after the config's warnings. The draft step names the draft's URL before making the draft, so an interrupted run still leaves the URL on screen. Warnings the run itself finds are printed at the end, before the last line. Every run makes a new draft on the account; old drafts can be ignored or deleted. If the session has expired, the run stops before uploading anything: run `jlcpcb-cli login` and submit again.
+
+Before making the draft, the run quotes the order with the draft's options and services, as the order form does. The draft takes three things from that quote: the order type, the total (the boards' price plus any assembly amounts the quote gives) and each service's fee. The `price` in the report comes from a later quote of the draft itself.
 
 ### The config
 
@@ -219,6 +221,8 @@ The form also rules out some combinations, such as HASL from 6 layers or `"Not T
 
 Some limits come from JLCPCB at run time, as the order form reads them. After the session check and before uploading anything, `submit` reads the limits that do not depend on the board's size and checks the config against them. After gerber detection it checks the board's size, and asks JLCPCB's order limit check about the order, before making the draft. Either check names every problem it finds with the key at fault, and the run exits 1 without a draft.
 
+Before uploading, the run also reads JLCPCB's service list, which holds the ids the quote names each service and option by. If the list lacks a service or option the draft sends, the run stops before uploading with an error that names each one and says the CLI's service table is out of date. After the order limit check the run quotes the order. If the quote fails, or its answer lacks the order type, the price or the service fees, the run exits 1 without a draft.
+
 These account permissions and server switches decide what the form offers. Each is read only on a run whose config needs it.
 
 - The via covering permission: any via covering but Tented.
@@ -238,6 +242,7 @@ These are read on every run, except that the Economic list is read only for Econ
 - The Economic list: the boards, options and quantities Economic PCBA takes, including their size.
 - The size limits: the smallest board JLCPCB makes, the largest board JLCPCB assembles (Economic's maximum, which the form applies to either PCBA type), the largest board Standard PCBA takes, the smallest board a gold finger chamfer takes, the assembly panel limits, and the copper size limit, from which outer and inner copper weights need a board with both sides under a given size.
 - The order limit check: if JLCPCB refuses assembly for the order, or Economic for an Economic order, the run fails with JLCPCB's tip; its other tips become warnings.
+- The service list: JLCPCB's services and their options, with their ids.
 
 Assembly also needs both sides of at least 10 mm. The largest PCB JLCPCB makes is not checked: the form leaves that to a server check the CLI does not make.
 
