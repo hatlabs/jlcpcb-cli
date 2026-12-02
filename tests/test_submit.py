@@ -818,6 +818,9 @@ class TestCleanRun:
             steelBackOrderFlag=True,
             fixtureBackOrderFlag=True,
         )
+        # E-Test Fixture needs a batch order above the test rack area.
+        _test_rack(client)
+        _quoted(client, "batch")
 
         result = submit.submit(client, load_project_config(config.path))
 
@@ -3525,6 +3528,132 @@ class TestEconomicByOrderType:
         _quoted(client, "batch")
 
         assert submit.submit(client, config).ready
+
+
+_TEST_RACK_SWITCH = "SYSTEM.open_common_set.pcb_testrack_switch"
+_TEST_RACK_AREA = "SYSTEM.sys_common_set.pcb_testrack_area_config"
+_STATING_FIXTURE = 'gold_fingers = false\nelectrical_test = "E-Test Fixture"\n'
+_TEST_FIXTURE = _CONFIG.replace("gold_fingers = false\n", _STATING_FIXTURE)
+
+
+def _test_rack(client: FakeClient, **values: str | None) -> None:
+    """The server's E-Test Fixture values: the fixture's, open with a test
+    rack area of 0.2 m², and ``switch`` and ``area`` besides."""
+    answer = _fixture("test_rack")
+    keys = {"switch": _TEST_RACK_SWITCH, "area": _TEST_RACK_AREA}
+    for name, value in values.items():
+        answer["data"][keys[name]] = value
+    client.responses[_SERVER_CONFIG] = answer
+
+
+def _test_fixture_run(tmp_path: Path, **rack: str | None):
+    """HALSPA with E-Test Fixture, stored as sent: 0.0496 m² as the form
+    computes its area, 0.248 m² for its 5 boards."""
+    client, config = _limited_run(tmp_path, _TEST_FIXTURE)
+    client.responses[_READ_BACK]["data"]["pcbGoods"]["testProduct"] = "6"
+    _test_rack(client, **rack)
+    return client, config
+
+
+_NO_TEST_RACK = (
+    'pcb.electrical_test: "E-Test Fixture" needs JLCPCB\'s E-Test Fixture '
+    f'switch, which is off; set "{_FULLY}"'
+)
+
+
+class TestTestFixture:
+    def test_batch_order_above_the_test_rack_area_passes(self, tmp_path):
+        client, config = _test_fixture_run(tmp_path)
+        _quoted(client, "batch")
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
+        assert (goods["flyingTest"], goods["testProduct"]) == (6, 6)
+        assert result.ready
+
+    def test_test_rack_values_are_asked_in_one_call_before_upload(self, tmp_path):
+        client, config = _test_fixture_run(tmp_path)
+        _quoted(client, "batch")
+
+        submit.submit(client, config)
+
+        assert client.bodies(_SERVER_CONFIG) == [[_TEST_RACK_SWITCH, _TEST_RACK_AREA]]
+        paths = client.paths()
+        assert paths.index(_SERVER_CONFIG) < paths.index(_UPLOAD_GERBER)
+
+    @pytest.mark.parametrize("switch", ["false", None])
+    def test_switch_off_fails_before_upload(self, tmp_path, switch):
+        client, config = _test_fixture_run(tmp_path, switch=switch)
+
+        assert _NO_TEST_RACK in _refused_before_upload(client, config)
+
+    def test_switch_off_leaves_the_area_unread(self, tmp_path):
+        client, config = _test_fixture_run(tmp_path, switch="false", area=None)
+
+        assert _NO_TEST_RACK in _refused_before_upload(client, config)
+
+    def test_example_order_fails_before_the_draft(self, tmp_path):
+        client, config = _test_fixture_run(tmp_path)
+
+        assert (
+            'pcb.electrical_test: "E-Test Fixture" needs a batch order, and '
+            f'JLCPCB quotes this one as "example"; set "{_FULLY}"'
+        ) in _refused_before_draft(client, config)
+
+    def test_area_equal_to_the_test_rack_area_fails_before_the_draft(
+        self, tmp_path
+    ):
+        # The form offers E-Test Fixture above the area only (~41836).
+        client, config = _test_fixture_run(tmp_path, area="0.248")
+        _quoted(client, "batch")
+
+        assert (
+            'pcb.electrical_test: "E-Test Fixture" needs the board area times '
+            "pcb.quantity above JLCPCB's test rack area of 0.248 m²; the order "
+            f'has 0.0496 m² x 5 = 0.248 m²; set "{_FULLY}"'
+        ) in _refused_before_draft(client, config)
+
+    def test_small_two_layer_order_is_told_the_test_its_order_takes(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(
+            tmp_path,
+            _SMALL,
+            _TWO_LAYERS.replace("gold_fingers = false\n", _STATING_FIXTURE),
+        )
+        _test_rack(client)
+        _quoted(client, "batch")
+
+        assert f'm²; set "{_RANDOM}"' in _refused_before_draft(client, config)
+
+    def test_one_layer_order_of_20_mm_is_told_the_default_it_keeps(self, tmp_path):
+        # The form leaves Not Test at 1 layer, but a left-out test keeps
+        # Fully Test wherever the order offers it.
+        client, config = _one_layer_run(
+            tmp_path,
+            (20.0, 20.0),
+            _ONE_LAYER.replace("gold_fingers = false\n", _STATING_FIXTURE),
+        )
+        _test_rack(client)
+        _quoted(client, "batch")
+
+        assert f'm²; set "{_FULLY}"' in _refused_before_draft(client, config)
+
+    @pytest.mark.parametrize("area", ["", "large", None])
+    def test_area_that_is_not_a_number_is_an_error_before_upload(
+        self, tmp_path, area
+    ):
+        client, config = _test_fixture_run(tmp_path, area=area)
+
+        with pytest.raises(JlcpcbAPIError, match=_TEST_RACK_AREA):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
+class TestAfterTheDraft:
     def test_stored_option_other_than_sent_is_an_error(self, tmp_path):
         client, config = _clean_run(tmp_path)
         client.responses[_READ_BACK]["data"]["pcbGoods"]["adornColor"] = "Black"
