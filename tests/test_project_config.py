@@ -68,6 +68,7 @@ _HALSPA_PCB_GOODS = {
     "preAdornColor": "Green",
     "charFontColor": "White",
     "adornPut": "HASL(with lead)",
+    "goldThickness": 1,
     "cuprumThickness": 1,
     "insideCuprumThickness": 0.5,
     "adornBestrow": 3,
@@ -204,6 +205,8 @@ def _board(
             surface_finish="ENIG", via_covering="Epoxy Filled & Capped"
         )
     config["pcb"].update(pcb)
+    if config["pcb"]["surface_finish"] == "ENIG":
+        config["pcb"].setdefault("gold_thickness", '1 U"')
     return config
 
 
@@ -467,8 +470,7 @@ class TestOptionValues:
         ]
 
     def test_surface_finish_label_maps_to_the_payload_value(self, tmp_path):
-        config = _halspa()
-        config["pcb"]["surface_finish"] = "ENIG"
+        config = _board(4, 1.6, surface_finish="ENIG")
 
         loaded = load_project_config(_project(tmp_path, config))
 
@@ -562,6 +564,35 @@ class TestConditionalOptions:
         assert goods["castellatedHolesNum"] == 2
         assert goods["halfHole"] == "yes"
         assert goods["halfHoleNumber"] == 2
+
+    def test_gold_thickness_is_required_with_enig(self, tmp_path):
+        config = _board(4, 1.6, surface_finish="ENIG")
+        del config["pcb"]["gold_thickness"]
+
+        assert _problems(tmp_path, config) == [
+            'pcb.gold_thickness: missing (required when pcb.surface_finish is '
+            '"ENIG"); set one of: "1 U\\"", "2 U\\""'
+        ]
+
+    def test_gold_thickness_is_rejected_without_enig(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["gold_thickness"] = '1 U"'
+
+        assert _problems(tmp_path, config) == [
+            'pcb.gold_thickness: applies only when pcb.surface_finish is "ENIG"'
+        ]
+
+    def test_enig_sends_its_gold_thickness(self, tmp_path):
+        config = _board(4, 1.6, surface_finish="ENIG", gold_thickness='2 U"')
+
+        goods = load_project_config(_project(tmp_path, config)).payload["pcbGoods"]
+
+        assert goods["goldThickness"] == 2
+
+    def test_finish_other_than_enig_sends_one_microinch_of_gold(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        assert loaded.payload["pcbGoods"]["goldThickness"] == 1
 
     def test_gold_fingers_send_their_chamfer(self, tmp_path):
         config = _halspa()

@@ -334,6 +334,19 @@ OPTIONS: tuple[Option, ...] = (
             }
         ),
     ),
+    # efabb Oi (~25965): goldThickness 1 and 2, offered with ENIG. The form
+    # sends 1 unless the finish is ENIG and its gold thickness switch is on
+    # (~32886).
+    Option(
+        "pcb.gold_thickness",
+        Choices({'1 U"': _pcb(goldThickness=1), '2 U"': _pcb(goldThickness=2)}),
+        when=Condition(
+            ("pcb.surface_finish",),
+            lambda s: s["pcb.surface_finish"] == "ENIG",
+            'pcb.surface_finish is "ENIG"',
+            _pcb(goldThickness=1),
+        ),
+    ),
     # efabb Ki: FR-4 outer copper "1 oz", "2 oz" (i18n_shared_302); heavier
     # copper is offered only to whitelisted accounts.
     Option(

@@ -1238,10 +1238,11 @@ class TestAfterTheDraft:
             tmp_path,
             6,
             _CONFIG.replace("layers = 4", "layers = 6")
-            .replace('"HASL(with lead)"', '"ENIG"')
+            .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
             .replace('"Plugged"', '"Epoxy Filled & Untented"'),
             adornPut="ENIG-RoHS",
             adornBestrow="\u8fc7\u5b54\u5f00\u7a97",
+            goldThickness=2.0,
         )
 
         result = submit.submit(client, config)
@@ -1250,6 +1251,9 @@ class TestAfterTheDraft:
         assert result.report["warnings"] == []
         assert result.report["storedOptions"]["pcb.via_covering"] == {
             "pcbGoods.adornBestrow": "\u8fc7\u5b54\u5f00\u7a97"
+        }
+        assert result.report["storedOptions"]["pcb.gold_thickness"] == {
+            "pcbGoods.goldThickness": 2.0
         }
 
     def test_read_back_without_the_assembly_section_is_an_error(self, tmp_path):
