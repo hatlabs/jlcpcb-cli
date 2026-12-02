@@ -109,6 +109,24 @@ _HALSPA_SMT_GOODS = {
     "fixtureBackOrderFlag": False,
 }
 
+# The shared module's getPcbQty for FR-4: the list for 1 to 4 layers, which is
+# the HALSPA form's, and the values only 6 or more layers add to it.
+_QUANTITIES_TO_4_LAYERS = (
+    5, 10, 15, 20, 25, 30, 50, 75, 100, 125, 150, 200, 250, 300, 350, 400,
+    450, 500, 600, 700, 750, 800, 900, 1000, 1200, 1250, 1400, 1500, 1600,
+    1750, 1800, 2000, 2400, 2500, 2800, 3000, 3500, 4000, 4500, 5000, 5500,
+    6000, 6500, 7000, 7500, 8000, 8500, 9000, 9500, 10000, 11000, 12000,
+    13000, 14000, 15000, 16000, 17000, 18000, 19000, 25000, 30000, 40000,
+    50000, 60000, 70000,
+)
+_QUANTITIES_ONLY_FROM_6_LAYERS = (
+    40, 60, 70, 80, 90, 110, 120, 140, 160, 175, 180, 220, 240, 270, 280, 320,
+    360, 550, 650,
+)
+_EVERY_QUANTITY = tuple(
+    sorted(_QUANTITIES_TO_4_LAYERS + _QUANTITIES_ONLY_FROM_6_LAYERS)
+)
+
 _BOM = 'Comment,Designator,Footprint,LCSC\r\n3.3k,"R1,R2",R_0603,C22978\r\n'
 _CPL_HEADER = "Designator,Mid X,Mid Y,Layer,Rotation\r\n"
 _CPL = _CPL_HEADER + "C1,223.20,-13.52,B,90.00\r\nR1,11.52,-163.84,T,90.00\r\n"
@@ -443,6 +461,23 @@ class TestOptionValues:
 
         assert "pcb.quantity" in _load_error(tmp_path, config)
 
+    @pytest.mark.parametrize(
+        ("layers", "offered"),
+        [
+            (2, _QUANTITIES_TO_4_LAYERS),
+            (4, _QUANTITIES_TO_4_LAYERS),
+            (6, _EVERY_QUANTITY),
+        ],
+    )
+    def test_quantity_in_no_list_is_rejected_listing_those_the_layers_offer(
+        self, tmp_path, layers, offered
+    ):
+        config = _board(layers, 1.6, quantity=45)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.quantity: 45 is not one of: " + ", ".join(map(str, offered))
+        ]
+
     def test_layer_count_below_one_is_rejected(self, tmp_path):
         config = _halspa()
         config["pcb"]["layers"] = 0
@@ -487,6 +522,66 @@ class TestOptionValues:
         loaded = load_project_config(_project(tmp_path, config))
 
         assert loaded.payload["pcbGoods"]["adornPut"] == "ENIG-RoHS"
+
+
+class TestQuantityByLayers:
+    @pytest.mark.parametrize("layers", [2, 4, 6])
+    @pytest.mark.parametrize("quantity", _QUANTITIES_TO_4_LAYERS)
+    def test_every_quantity_of_the_short_list_loads(self, tmp_path, quantity, layers):
+        config = _board(layers, 1.6, quantity=quantity)
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["stencilCounts"] == quantity
+
+    @pytest.mark.parametrize("quantity", _QUANTITIES_ONLY_FROM_6_LAYERS)
+    def test_every_quantity_only_six_layers_offer_loads_there(
+        self, tmp_path, quantity
+    ):
+        config = _board(6, 1.6, quantity=quantity)
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["stencilCounts"] == quantity
+
+    def test_quantity_only_six_layers_offer_loads_on_eight(self, tmp_path):
+        config = _board(8, 1.6, quantity=40)
+
+        assert load_project_config(_project(tmp_path, config)).layers == 8
+
+    @pytest.mark.parametrize("layers", [1, 2, 4])
+    def test_quantity_only_six_layers_offer_is_rejected_below_six(
+        self, tmp_path, layers
+    ):
+        config = _board(layers, 1.6, quantity=40)
+
+        assert _problems(tmp_path, config) == [
+            f"pcb.quantity: 40 is not offered for {layers}-layer boards, only "
+            "from 6 layers"
+        ]
+
+    def test_quantity_in_no_list_lists_every_quantity_when_layers_are_invalid(
+        self, tmp_path
+    ):
+        config = _halspa()
+        config["pcb"].update(layers="four", quantity=45)
+
+        assert (
+            "pcb.quantity: 45 is not one of: " + ", ".join(map(str, _EVERY_QUANTITY))
+            in _problems(tmp_path, config)
+        )
+
+    @pytest.mark.parametrize("quantity", [45, 40])
+    def test_assembly_quantity_is_not_judged_against_a_quantity_not_offered(
+        self, tmp_path, quantity
+    ):
+        config = _halspa()
+        config["pcb"]["quantity"] = quantity
+        config["pcba"]["quantity"] = 50
+
+        assert [p.split(":")[0] for p in _problems(tmp_path, config)] == [
+            "pcb.quantity"
+        ]
 
 
 class TestConditionalOptions:

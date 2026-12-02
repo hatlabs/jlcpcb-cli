@@ -12,8 +12,9 @@ and identifier, or from the form state of the HALSPA submission JLCPCB
 accepted on 2026-12-01, cited as "HALSPA form". The bundles are
 ``efabb27055d0124497bc.js`` (the form), ``bbdf95849233537a0d90.js``
 (``i18n_shared_*`` labels), ``8285f2f0220f71f05eaf.js`` (``i18n_cart_*``
-labels) and ``06a7d14270681318b0c2.js`` (shared lists and HDI defaults).
-A citation ``~N`` is a line of the prettified bundle.
+labels), ``06a7d14270681318b0c2.js`` (shared lists and HDI defaults) and
+``5169c5b29f1776bb85e7.js`` (the shared module with ``getPcbQty``). A
+citation ``~N`` is a line of the prettified bundle.
 """
 
 import copy
@@ -77,7 +78,7 @@ class Choices:
 
     by_value: Mapping[ConfigValue, Fields]
 
-    def parse(self, value: object) -> ConfigValue:
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
         sample = next(iter(self.by_value))
         if _same_kind(value, sample):
             for allowed in self.by_value:
@@ -105,28 +106,50 @@ class Count:
     """A whole number written as is into a pcbGoods field."""
 
     name: str
-    allowed: tuple[int, ...] = ()
 
-    def parse(self, value: object) -> ConfigValue:
-        number = _whole_number(value, 1)
-        if self.allowed and number not in self.allowed:
-            raise ValueError(f"{number} is not one of: {self.describe()}")
-        return number
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
+        return _whole_number(value, 1)
 
     def encode(self, value: ConfigValue, selection: Selection) -> Fields:
         return _pcb(**{self.name: value})
 
     def describe(self) -> str:
-        if self.allowed:
-            return ", ".join(str(n) for n in self.allowed)
         return "a whole number of at least 1"
+
+
+@dataclass(frozen=True, slots=True)
+class PcbQuantity:
+    """The number of boards, one the form offers at the board's layer count."""
+
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
+        number = _whole_number(value, 1)
+        # 5169c5 getPcbQty (Ot): the list from 6 layers adds values to the
+        # 1 to 4 layer list. pcb.layers is parsed first; when it is invalid,
+        # only a quantity no layer count offers is refused.
+        layers = selection.get("pcb.layers")
+        few_layers = layers is not None and int(layers) < 6
+        offered = _QUANTITIES_TO_4_LAYERS if few_layers else _QUANTITIES_FROM_6_LAYERS
+        if number in offered:
+            return number
+        if number in _QUANTITIES_FROM_6_LAYERS:
+            raise ValueError(
+                f"{number} is not offered for {layers}-layer boards, only from "
+                "6 layers"
+            )
+        raise ValueError(f"{number} is not one of: {', '.join(map(str, offered))}")
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        return _pcb(stencilCounts=value)
+
+    def describe(self) -> str:
+        return ", ".join(str(n) for n in _QUANTITIES_FROM_6_LAYERS)
 
 
 @dataclass(frozen=True, slots=True)
 class DesignCount:
     """The number of different designs the gerbers hold."""
 
-    def parse(self, value: object) -> ConfigValue:
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
         if (
             isinstance(value, bool)
             or not isinstance(value, int)
@@ -154,7 +177,7 @@ class Text:
     # Counted in UTF-16 code units, as the browser counts maxlength.
     max_length: int
 
-    def parse(self, value: object) -> ConfigValue:
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
         if not isinstance(value, str):
             raise ValueError(f"{_show(value)} is not a string")
         length = len(value.encode("utf-16-le")) // 2
@@ -178,7 +201,7 @@ class Text:
 class AssemblyQuantity:
     """The number of boards to assemble, out of the PCB quantity."""
 
-    def parse(self, value: object) -> ConfigValue:
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
         return _whole_number(value, 1)
 
     def encode(self, value: ConfigValue, selection: Selection) -> Fields:
@@ -212,7 +235,7 @@ class Option:
     """One order-form option the config sets."""
 
     key: str
-    values: Choices | Count | DesignCount | Text | AssemblyQuantity
+    values: Choices | Count | PcbQuantity | DesignCount | Text | AssemblyQuantity
     when: Condition | None = None
     # Whether it changes the board or what is delivered: a stored field of
     # such an option that the read-back cannot check fails the run; one of
@@ -244,13 +267,29 @@ def _pcba(**values: JsonValue) -> dict[str, JsonValue]:
     }
 
 
-_PCB_QUANTITIES = (
+# 5169c5 getPcbQty (Ot): the FR-4 quantity list is the base list n with
+# more values for 1 to 4 layers, and with still more from 6 layers.
+_BASE_QUANTITIES = (
     5, 10, 15, 20, 25, 30, 50, 75, 100, 125, 150, 200, 250, 300, 350, 400,
-    450, 500, 600, 700, 750, 800, 900, 1000, 1200, 1250, 1400, 1500, 1600,
-    1750, 1800, 2000, 2400, 2500, 2800, 3000, 3500, 4000, 4500, 5000, 5500,
-    6000, 6500, 7000, 7500, 8000, 8500, 9000, 9500, 10000, 11000, 12000,
-    13000, 14000, 15000, 16000, 17000, 18000, 19000, 25000, 30000, 40000,
-    50000, 60000, 70000,
+    450, 500, 600, 700, 800, 900, 1000, 1500, 2000, 2500, 3000, 3500, 4000,
+    4500, 5000, 5500, 6000, 6500, 7000, 7500, 8000, 8500, 9000, 9500, 10000,
+    11000, 12000, 13000, 14000, 15000, 16000, 17000, 18000, 19000, 25000,
+    30000, 40000, 50000, 60000, 70000,
+)
+_QUANTITIES_TO_4_LAYERS = tuple(
+    sorted(
+        _BASE_QUANTITIES + (750, 1200, 1250, 1400, 1600, 1750, 1800, 2400, 2800)
+    )
+)
+_QUANTITIES_FROM_6_LAYERS = tuple(
+    sorted(
+        _BASE_QUANTITIES
+        + (
+            40, 60, 70, 80, 90, 110, 120, 140, 160, 175, 180, 220, 240, 270,
+            280, 320, 360, 550, 650, 750, 1200, 1250, 1400, 1600, 1750, 1800,
+            2400, 2800,
+        )
+    )
 )
 # HALSPA form smt_least_paste: the fewest boards a Standard order assembles.
 _MIN_STANDARD_ASSEMBLY = 2
@@ -291,11 +330,9 @@ OPTIONS: tuple[Option, ...] = (
             }
         ),
     ),
-    # HALSPA form selectqtylist.
-    Option(
-        "pcb.quantity",
-        Count("stencilCounts", _PCB_QUANTITIES),
-    ),
+    # 5169c5 getPcbQty (Ot); the 1 to 4 layer list is the HALSPA form's
+    # selectqtylist.
+    Option("pcb.quantity", PcbQuantity()),
     # 06a7d1 module 1532 list _, labels i18n_shared_498-500; efabb
     # ProductType buttons (~19016) set orderProductType.
     Option(
@@ -946,7 +983,7 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
             )
             continue
         try:
-            selection[option.key] = option.values.parse(table[name])
+            selection[option.key] = option.values.parse(table[name], selection)
         except ValueError as exc:
             problems.append(f"{option.key}: {exc}")
     for rule in _RULES:

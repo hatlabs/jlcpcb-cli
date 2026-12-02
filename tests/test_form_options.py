@@ -12,6 +12,7 @@ from jlcpcb_cli.core.form_options import (
     Count,
     DesignCount,
     Mismatch,
+    PcbQuantity,
     Stored,
     Text,
     compare_readback,
@@ -61,7 +62,8 @@ def test_only_options_that_keep_the_board_have_a_default():
     for option in OPTIONS:
         if option.default is not None:
             assert not option.changes_board, option.key
-            assert option.values.parse(option.default) == option.default, option.key
+            parsed = option.values.parse(option.default, {})
+            assert parsed == option.default, option.key
 
 
 def test_conditions_depend_only_on_earlier_options():
@@ -325,7 +327,7 @@ def _option_fields(option) -> set[str]:
             fields |= set(choice)
     elif isinstance(values, Count):
         fields.add(f"pcbGoods.{values.name}")
-    elif isinstance(values, DesignCount):
+    elif isinstance(values, DesignCount | PcbQuantity):
         fields |= set(values.encode(1, {}))
     elif isinstance(values, Text):
         fields |= set(values.fields)
