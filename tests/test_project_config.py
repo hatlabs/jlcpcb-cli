@@ -109,6 +109,24 @@ _HALSPA_SMT_GOODS = {
     "fixtureBackOrderFlag": False,
 }
 
+# The shared module's getPcbQty for FR-4: the list for 1 to 4 layers, which is
+# the HALSPA form's, and the values only 6 or more layers add to it.
+_QUANTITIES_TO_4_LAYERS = (
+    5, 10, 15, 20, 25, 30, 50, 75, 100, 125, 150, 200, 250, 300, 350, 400,
+    450, 500, 600, 700, 750, 800, 900, 1000, 1200, 1250, 1400, 1500, 1600,
+    1750, 1800, 2000, 2400, 2500, 2800, 3000, 3500, 4000, 4500, 5000, 5500,
+    6000, 6500, 7000, 7500, 8000, 8500, 9000, 9500, 10000, 11000, 12000,
+    13000, 14000, 15000, 16000, 17000, 18000, 19000, 25000, 30000, 40000,
+    50000, 60000, 70000,
+)
+_QUANTITIES_ONLY_FROM_6_LAYERS = (
+    40, 60, 70, 80, 90, 110, 120, 140, 160, 175, 180, 220, 240, 270, 280, 320,
+    360, 550, 650,
+)
+_EVERY_QUANTITY = tuple(
+    sorted(_QUANTITIES_TO_4_LAYERS + _QUANTITIES_ONLY_FROM_6_LAYERS)
+)
+
 _BOM = 'Comment,Designator,Footprint,LCSC\r\n3.3k,"R1,R2",R_0603,C22978\r\n'
 _CPL_HEADER = "Designator,Mid X,Mid Y,Layer,Rotation\r\n"
 _CPL = _CPL_HEADER + "C1,223.20,-13.52,B,90.00\r\nR1,11.52,-163.84,T,90.00\r\n"
@@ -443,6 +461,23 @@ class TestOptionValues:
 
         assert "pcb.quantity" in _load_error(tmp_path, config)
 
+    @pytest.mark.parametrize(
+        ("layers", "offered"),
+        [
+            (2, _QUANTITIES_TO_4_LAYERS),
+            (4, _QUANTITIES_TO_4_LAYERS),
+            (6, _EVERY_QUANTITY),
+        ],
+    )
+    def test_quantity_in_no_list_is_rejected_listing_those_the_layers_offer(
+        self, tmp_path, layers, offered
+    ):
+        config = _board(layers, 1.6, quantity=45)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.quantity: 45 is not one of: " + ", ".join(map(str, offered))
+        ]
+
     def test_layer_count_below_one_is_rejected(self, tmp_path):
         config = _halspa()
         config["pcb"]["layers"] = 0
@@ -487,6 +522,66 @@ class TestOptionValues:
         loaded = load_project_config(_project(tmp_path, config))
 
         assert loaded.payload["pcbGoods"]["adornPut"] == "ENIG-RoHS"
+
+
+class TestQuantityByLayers:
+    @pytest.mark.parametrize("layers", [2, 4, 6])
+    @pytest.mark.parametrize("quantity", _QUANTITIES_TO_4_LAYERS)
+    def test_every_quantity_of_the_short_list_loads(self, tmp_path, quantity, layers):
+        config = _board(layers, 1.6, quantity=quantity)
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["stencilCounts"] == quantity
+
+    @pytest.mark.parametrize("quantity", _QUANTITIES_ONLY_FROM_6_LAYERS)
+    def test_every_quantity_only_six_layers_offer_loads_there(
+        self, tmp_path, quantity
+    ):
+        config = _board(6, 1.6, quantity=quantity)
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["stencilCounts"] == quantity
+
+    def test_quantity_only_six_layers_offer_loads_on_eight(self, tmp_path):
+        config = _board(8, 1.6, quantity=40)
+
+        assert load_project_config(_project(tmp_path, config)).layers == 8
+
+    @pytest.mark.parametrize("layers", [1, 2, 4])
+    def test_quantity_only_six_layers_offer_is_rejected_below_six(
+        self, tmp_path, layers
+    ):
+        config = _board(layers, 1.6, quantity=40)
+
+        assert _problems(tmp_path, config) == [
+            f"pcb.quantity: 40 is not offered for {layers}-layer boards, only "
+            "from 6 layers"
+        ]
+
+    def test_quantity_in_no_list_lists_every_quantity_when_layers_are_invalid(
+        self, tmp_path
+    ):
+        config = _halspa()
+        config["pcb"].update(layers="four", quantity=45)
+
+        assert (
+            "pcb.quantity: 45 is not one of: " + ", ".join(map(str, _EVERY_QUANTITY))
+            in _problems(tmp_path, config)
+        )
+
+    @pytest.mark.parametrize("quantity", [45, 40])
+    def test_assembly_quantity_is_not_judged_against_a_quantity_not_offered(
+        self, tmp_path, quantity
+    ):
+        config = _halspa()
+        config["pcb"]["quantity"] = quantity
+        config["pcba"]["quantity"] = 50
+
+        assert [p.split(":")[0] for p in _problems(tmp_path, config)] == [
+            "pcb.quantity"
+        ]
 
 
 class TestConditionalOptions:
@@ -684,6 +779,41 @@ class TestCrossOptionRules:
 
         assert "pcba.side" in _load_error(tmp_path, config)
 
+    def test_economic_assembly_of_an_osp_board_needs_standard(self, tmp_path):
+        config = _halspa()
+        del config["pcba"]["fiducials"]
+        config["pcb"]["surface_finish"] = "OSP"
+        config["pcba"].update(
+            type="Economic", side="Top Side", tooling_holes="Added by JLCPCB"
+        )
+
+        assert _problems(tmp_path, config) == [
+            'pcba.type: "Economic" is not offered with pcb.surface_finish '
+            '"OSP"; set "Standard"'
+        ]
+
+    def test_standard_assembly_of_an_osp_board_loads(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["surface_finish"] = "OSP"
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["adornPut"] == "OSP"
+        assert loaded.payload["smtGoodsParam"]["pcbAType"] == 0
+
+    @pytest.mark.parametrize("finish", ["HASL(with lead)", "LeadFree HASL", "ENIG"])
+    def test_economic_assembly_of_other_finishes_loads(self, tmp_path, finish):
+        config = _board(4, 1.6, surface_finish=finish)
+        del config["pcba"]["fiducials"]
+        config["pcba"].update(
+            type="Economic", side="Top Side", tooling_holes="Added by JLCPCB"
+        )
+        cpl = _CPL_HEADER + "R1,1,1,T,0\r\n"
+
+        loaded = load_project_config(_project(tmp_path, config, cpl=cpl))
+
+        assert loaded.payload["smtGoodsParam"]["pcbAType"] == 1
+
     def test_pcba_quantity_above_the_pcb_quantity_is_rejected(self, tmp_path):
         config = _halspa()
         config["pcba"]["quantity"] = 10
@@ -790,15 +920,18 @@ class TestFormDisables:
             'pcb.surface_finish: "OSP" is not offered for 1-layer boards'
         ]
 
-    @pytest.mark.parametrize(("layers", "thickness"), [(1, 1.6), (2, 0.6)])
+    @pytest.mark.parametrize(
+        ("layers", "thickness", "offered"),
+        [(1, 1.6, "1"), (2, 0.6, "1, 3.5, 4.5")],
+    )
     def test_two_oz_outer_copper_is_not_offered_on_thin_stack_ups(
-        self, tmp_path, layers, thickness
+        self, tmp_path, layers, thickness, offered
     ):
         config = _board(layers, thickness, outer_copper_weight=2, surface_finish="ENIG")
 
         assert _problems(tmp_path, config) == [
             "pcb.outer_copper_weight: 2 oz is not offered for a "
-            f"{layers}-layer board of {thickness} mm"
+            f"{layers}-layer board of {thickness} mm; choose one of: {offered}"
         ]
 
     @pytest.mark.parametrize("thickness", [0.8, 1.0])
@@ -841,6 +974,82 @@ class TestFormDisables:
         assert _problems(tmp_path, config) == [
             "pcb.castellated_holes: not offered for 1-layer boards"
         ]
+
+
+class TestHeavyCopper:
+    def test_two_and_a_half_oz_on_a_two_layer_1_6_mm_board_is_sent(self, tmp_path):
+        config = _board(2, 1.6, outer_copper_weight=2.5)
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.options["pcb.outer_copper_weight"] == 2.5
+        assert loaded.payload["pcbGoods"]["cuprumThickness"] == 2.5
+
+    @pytest.mark.parametrize("copper", [3.5, 4.5])
+    @pytest.mark.parametrize("thickness", [0.6, 2.0])
+    def test_three_and_a_half_and_four_and_a_half_oz_span_the_thicknesses(
+        self, tmp_path, copper, thickness
+    ):
+        # HASL(with lead) is not offered on 2 layers at 0.6 mm.
+        config = _board(
+            2, thickness, outer_copper_weight=copper, surface_finish="LeadFree HASL"
+        )
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["cuprumThickness"] == copper
+
+    @pytest.mark.parametrize("copper", [2.5, 3.5, 4.5])
+    def test_heavy_copper_is_not_offered_on_four_layers(self, tmp_path, copper):
+        config = _board(4, 1.6, outer_copper_weight=copper)
+
+        assert _problems(tmp_path, config) == [
+            f"pcb.outer_copper_weight: {copper} oz is not offered for a 4-layer "
+            "board of 1.6 mm; choose one of: 1, 2"
+        ]
+
+    def test_two_and_a_half_oz_is_offered_only_at_1_6_mm(self, tmp_path):
+        config = _board(2, 2.0, outer_copper_weight=2.5)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.outer_copper_weight: 2.5 oz is not offered for a 2-layer board "
+            "of 2.0 mm; choose one of: 1, 2, 3.5, 4.5"
+        ]
+
+    def test_weight_the_form_never_offers_lists_the_weights(self, tmp_path):
+        config = _board(2, 1.6, outer_copper_weight=3)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.outer_copper_weight: 3 is not one of: 1.0, 2.0, 2.5, 3.5, 4.5"
+        ]
+
+    @pytest.mark.parametrize("copper", [2.5, 3.5, 4.5])
+    def test_heavy_copper_rules_out_capped_vias(self, tmp_path, copper):
+        config = _board(
+            2, 1.6, outer_copper_weight=copper, via_covering="Epoxy Filled & Capped"
+        )
+
+        assert _problems(tmp_path, config) == [
+            'pcb.via_covering: "Epoxy Filled & Capped" is not offered for a '
+            f"2-layer board of 1.6 mm with {copper} oz outer copper; choose one "
+            'of: "Tented", "Untented", "Plugged"'
+        ]
+
+    def test_heavy_copper_loads_with_tented_vias(self, tmp_path):
+        config = _board(2, 1.6, outer_copper_weight=2.5, via_covering="Tented")
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["adornBestrow"] == 1
+
+    def test_two_oz_copper_loads_with_capped_vias(self, tmp_path):
+        config = _board(
+            2, 1.6, outer_copper_weight=2, via_covering="Epoxy Filled & Capped"
+        )
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["adornBestrow"] == 4
 
 
 def _designs(count: int, columns: int = 1, rows: int = 1) -> dict[str, Table]:

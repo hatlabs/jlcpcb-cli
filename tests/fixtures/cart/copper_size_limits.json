@@ -1,0 +1,16 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": {
+    "innerCopperAndSizeLimit": {
+      "stencilSize": 600,
+      "copper": 2
+    },
+    "outerCopperAndSizeLimit": {
+      "stencilSize": 600,
+      "copper": 2
+    }
+  }
+}

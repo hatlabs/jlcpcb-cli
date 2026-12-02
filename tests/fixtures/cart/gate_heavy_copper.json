@@ -1,0 +1,9 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": {
+    "cuprum_thickness_limit": true
+  }
+}

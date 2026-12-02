@@ -12,8 +12,9 @@ and identifier, or from the form state of the HALSPA submission JLCPCB
 accepted on 2026-12-01, cited as "HALSPA form". The bundles are
 ``efabb27055d0124497bc.js`` (the form), ``bbdf95849233537a0d90.js``
 (``i18n_shared_*`` labels), ``8285f2f0220f71f05eaf.js`` (``i18n_cart_*``
-labels) and ``06a7d14270681318b0c2.js`` (shared lists and HDI defaults).
-A citation ``~N`` is a line of the prettified bundle.
+labels), ``06a7d14270681318b0c2.js`` (shared lists and HDI defaults) and
+``5169c5b29f1776bb85e7.js`` (the shared module with ``getPcbQty``). A
+citation ``~N`` is a line of the prettified bundle.
 """
 
 import copy
@@ -77,7 +78,7 @@ class Choices:
 
     by_value: Mapping[ConfigValue, Fields]
 
-    def parse(self, value: object) -> ConfigValue:
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
         sample = next(iter(self.by_value))
         if _same_kind(value, sample):
             for allowed in self.by_value:
@@ -105,28 +106,50 @@ class Count:
     """A whole number written as is into a pcbGoods field."""
 
     name: str
-    allowed: tuple[int, ...] = ()
 
-    def parse(self, value: object) -> ConfigValue:
-        number = _whole_number(value, 1)
-        if self.allowed and number not in self.allowed:
-            raise ValueError(f"{number} is not one of: {self.describe()}")
-        return number
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
+        return _whole_number(value, 1)
 
     def encode(self, value: ConfigValue, selection: Selection) -> Fields:
         return _pcb(**{self.name: value})
 
     def describe(self) -> str:
-        if self.allowed:
-            return ", ".join(str(n) for n in self.allowed)
         return "a whole number of at least 1"
+
+
+@dataclass(frozen=True, slots=True)
+class PcbQuantity:
+    """The number of boards, one the form offers at the board's layer count."""
+
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
+        number = _whole_number(value, 1)
+        # 5169c5 getPcbQty (Ot): the list from 6 layers adds values to the
+        # 1 to 4 layer list. pcb.layers is parsed first; when it is invalid,
+        # only a quantity no layer count offers is refused.
+        layers = selection.get("pcb.layers")
+        few_layers = layers is not None and int(layers) < 6
+        offered = _QUANTITIES_TO_4_LAYERS if few_layers else _QUANTITIES_FROM_6_LAYERS
+        if number in offered:
+            return number
+        if number in _QUANTITIES_FROM_6_LAYERS:
+            raise ValueError(
+                f"{number} is not offered for {layers}-layer boards, only from "
+                "6 layers"
+            )
+        raise ValueError(f"{number} is not one of: {', '.join(map(str, offered))}")
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        return _pcb(stencilCounts=value)
+
+    def describe(self) -> str:
+        return ", ".join(str(n) for n in _QUANTITIES_FROM_6_LAYERS)
 
 
 @dataclass(frozen=True, slots=True)
 class DesignCount:
     """The number of different designs the gerbers hold."""
 
-    def parse(self, value: object) -> ConfigValue:
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
         if (
             isinstance(value, bool)
             or not isinstance(value, int)
@@ -154,7 +177,7 @@ class Text:
     # Counted in UTF-16 code units, as the browser counts maxlength.
     max_length: int
 
-    def parse(self, value: object) -> ConfigValue:
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
         if not isinstance(value, str):
             raise ValueError(f"{_show(value)} is not a string")
         length = len(value.encode("utf-16-le")) // 2
@@ -178,7 +201,7 @@ class Text:
 class AssemblyQuantity:
     """The number of boards to assemble, out of the PCB quantity."""
 
-    def parse(self, value: object) -> ConfigValue:
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
         return _whole_number(value, 1)
 
     def encode(self, value: ConfigValue, selection: Selection) -> Fields:
@@ -212,7 +235,7 @@ class Option:
     """One order-form option the config sets."""
 
     key: str
-    values: Choices | Count | DesignCount | Text | AssemblyQuantity
+    values: Choices | Count | PcbQuantity | DesignCount | Text | AssemblyQuantity
     when: Condition | None = None
     # Whether it changes the board or what is delivered: a stored field of
     # such an option that the read-back cannot check fails the run; one of
@@ -244,13 +267,29 @@ def _pcba(**values: JsonValue) -> dict[str, JsonValue]:
     }
 
 
-_PCB_QUANTITIES = (
+# 5169c5 getPcbQty (Ot): the FR-4 quantity list is the base list n with
+# more values for 1 to 4 layers, and with still more from 6 layers.
+_BASE_QUANTITIES = (
     5, 10, 15, 20, 25, 30, 50, 75, 100, 125, 150, 200, 250, 300, 350, 400,
-    450, 500, 600, 700, 750, 800, 900, 1000, 1200, 1250, 1400, 1500, 1600,
-    1750, 1800, 2000, 2400, 2500, 2800, 3000, 3500, 4000, 4500, 5000, 5500,
-    6000, 6500, 7000, 7500, 8000, 8500, 9000, 9500, 10000, 11000, 12000,
-    13000, 14000, 15000, 16000, 17000, 18000, 19000, 25000, 30000, 40000,
-    50000, 60000, 70000,
+    450, 500, 600, 700, 800, 900, 1000, 1500, 2000, 2500, 3000, 3500, 4000,
+    4500, 5000, 5500, 6000, 6500, 7000, 7500, 8000, 8500, 9000, 9500, 10000,
+    11000, 12000, 13000, 14000, 15000, 16000, 17000, 18000, 19000, 25000,
+    30000, 40000, 50000, 60000, 70000,
+)
+_QUANTITIES_TO_4_LAYERS = tuple(
+    sorted(
+        _BASE_QUANTITIES + (750, 1200, 1250, 1400, 1600, 1750, 1800, 2400, 2800)
+    )
+)
+_QUANTITIES_FROM_6_LAYERS = tuple(
+    sorted(
+        _BASE_QUANTITIES
+        + (
+            40, 60, 70, 80, 90, 110, 120, 140, 160, 175, 180, 220, 240, 270,
+            280, 320, 360, 550, 650, 750, 1200, 1250, 1400, 1600, 1750, 1800,
+            2400, 2800,
+        )
+    )
 )
 # HALSPA form smt_least_paste: the fewest boards a Standard order assembles.
 _MIN_STANDARD_ASSEMBLY = 2
@@ -291,11 +330,9 @@ OPTIONS: tuple[Option, ...] = (
             }
         ),
     ),
-    # HALSPA form selectqtylist.
-    Option(
-        "pcb.quantity",
-        Count("stencilCounts", _PCB_QUANTITIES),
-    ),
+    # 5169c5 getPcbQty (Ot); the 1 to 4 layer list is the HALSPA form's
+    # selectqtylist.
+    Option("pcb.quantity", PcbQuantity()),
     # 06a7d1 module 1532 list _, labels i18n_shared_498-500; efabb
     # ProductType buttons (~19016) set orderProductType.
     Option(
@@ -376,11 +413,21 @@ OPTIONS: tuple[Option, ...] = (
             _pcb(goldThickness=1),
         ),
     ),
-    # efabb Ki: FR-4 outer copper "1 oz", "2 oz" (i18n_shared_302); heavier
-    # copper is offered only to whitelisted accounts.
+    # efabb Ki (~26035-26047): FR-4 outer copper "1 oz", "2 oz" and, on 2
+    # layers, "2.5 oz", "3.5 oz", "4.5 oz" (i18n_shared_302). The heavy
+    # weights are shown only to accounts whose copper gate is open and are
+    # sent as numbers, which a replayed draft stored as sent for 2.5 and 3.5.
     Option(
         "pcb.outer_copper_weight",
-        Choices({1.0: _pcb(cuprumThickness=1), 2.0: _pcb(cuprumThickness=2)}),
+        Choices(
+            {
+                1.0: _pcb(cuprumThickness=1),
+                2.0: _pcb(cuprumThickness=2),
+                2.5: _pcb(cuprumThickness=2.5),
+                3.5: _pcb(cuprumThickness=3.5),
+                4.5: _pcb(cuprumThickness=4.5),
+            }
+        ),
     ),
     # efabb Ji: inner copper 0.5, 1, 2 oz (i18n_shared_304), shown when
     # stencilLayer >= 4. Below that efabb gr() and bo() send null in
@@ -634,29 +681,44 @@ def _silkscreen(s: Selection) -> str | None:
     return None
 
 
-def via_coverings(layers: int, thickness: float) -> tuple[str, ...]:
+# efabb compares the outer copper weight with 2.5 oz wherever heavy copper
+# changes what the form offers.
+_HEAVY_COPPER = 2.5
+# efabb Ki (~26043): the thicknesses at which 2-layer boards offer 3.5 and
+# 4.5 oz; 2.5 oz is offered at 1.6 mm only (~26042).
+_HEAVIEST_COPPER_THICKNESSES = (0.6, 0.8, 1.0, 1.2, 1.6, 2.0)
+
+
+def via_coverings(
+    layers: int, thickness: float, outer_copper: float
+) -> tuple[str, ...]:
     """The via coverings efabb Us() leaves enabled for a board."""
+    # Us() disables both capped coverings from 2.5 oz (~31631, ~31644).
+    heavy = outer_copper >= _HEAVY_COPPER
     offered = []
     if layers != 4 and layers < 6:
         offered.append("Tented")
     offered.append("Untented" if layers < 6 else "Epoxy Filled & Untented")
     if layers != 1 and layers <= 4:
         offered.append("Plugged")
-    if layers != 1 and not (layers == 2 and thickness <= 0.6):
+    if layers != 1 and not (layers == 2 and thickness <= 0.6) and not heavy:
         offered.append("Epoxy Filled & Capped")
-    if layers > 2:
+    if layers > 2 and not heavy:
         offered.append("Copper paste Filled & Capped")
     return tuple(offered)
 
 
 def _via_covering(s: Selection) -> str | None:
     layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
-    offered = via_coverings(layers, thickness)
+    copper = float(s["pcb.outer_copper_weight"])
+    offered = via_coverings(layers, thickness, copper)
     if s["pcb.via_covering"] not in offered:
+        board = f"a {layers}-layer board of {_show(thickness)} mm"
+        if copper >= _HEAVY_COPPER:
+            board += f" with {copper:g} oz outer copper"
         return (
             f"pcb.via_covering: {_show(s['pcb.via_covering'])} is not offered "
-            f"for a {layers}-layer board of {_show(thickness)} mm; choose one "
-            "of: " + ", ".join(_show(v) for v in offered)
+            f"for {board}; choose one of: " + ", ".join(_show(v) for v in offered)
         )
     return None
 
@@ -682,6 +744,17 @@ def _different_design(s: Selection) -> str | None:
 def _assembly_side(s: Selection) -> str | None:
     if s["pcba.side"] == "Both Sides" and s["pcba.type"] != "Standard":
         return 'pcba.side: "Both Sides" needs pcba.type "Standard"'
+    return None
+
+
+def _economic_osp(s: Selection) -> str | None:
+    # efabb (~27995-27997) switches pcbAType to 0, Standard, when adornPut is
+    # "OSP".
+    if s["pcba.type"] == "Economic" and s["pcb.surface_finish"] == "OSP":
+        return (
+            'pcba.type: "Economic" is not offered with pcb.surface_finish '
+            '"OSP"; set "Standard"'
+        )
     return None
 
 
@@ -750,17 +823,30 @@ def _osp_layers(s: Selection) -> str | None:
     return None
 
 
-def _outer_copper(s: Selection) -> str | None:
+def outer_copper_weights(layers: int, thickness: float) -> tuple[float, ...]:
+    """The outer copper weights efabb Ki offers a board and leaves enabled."""
+    offered = [1.0]
     # efabb cuprumThicknessDisabled(): la disables 2 oz on 1 layer and, through
     # oa, on 2 layers at 0.6 mm or less; stencilPlyDisabled() disables those
     # thicknesses for 2 oz on 1 or 2 layers.
+    if layers != 1 and not (layers == 2 and thickness <= 0.6):
+        offered.append(2.0)
+    if layers == 2 and thickness == 1.6:
+        offered.append(2.5)
+    if layers == 2 and thickness in _HEAVIEST_COPPER_THICKNESSES:
+        offered += [3.5, 4.5]
+    return tuple(offered)
+
+
+def _outer_copper(s: Selection) -> str | None:
     layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
-    if s["pcb.outer_copper_weight"] == 2 and (
-        layers == 1 or (layers == 2 and thickness <= 0.6)
-    ):
+    copper = float(s["pcb.outer_copper_weight"])
+    offered = outer_copper_weights(layers, thickness)
+    if copper not in offered:
         return (
-            "pcb.outer_copper_weight: 2 oz is not offered for a "
-            f"{layers}-layer board of {_show(thickness)} mm"
+            f"pcb.outer_copper_weight: {copper:g} oz is not offered for a "
+            f"{layers}-layer board of {_show(thickness)} mm; choose one of: "
+            + ", ".join(f"{w:g}" for w in offered)
         )
     return None
 
@@ -862,7 +948,15 @@ def _electrical_test_castellated(s: Selection) -> str | None:
 _RULES = (
     Rule(("pcb.different_design", "pcb.delivery_format"), _different_design),
     Rule(("pcb.color", "pcb.silkscreen"), _silkscreen),
-    Rule(("pcb.layers", "pcb.thickness", "pcb.via_covering"), _via_covering),
+    Rule(
+        (
+            "pcb.layers",
+            "pcb.thickness",
+            "pcb.outer_copper_weight",
+            "pcb.via_covering",
+        ),
+        _via_covering,
+    ),
     Rule(("pcb.layers", "pcb.surface_finish"), _hasl_layers),
     Rule(
         ("pcb.layers", "pcb.thickness", "pcb.surface_finish"),
@@ -885,6 +979,7 @@ _RULES = (
         _electrical_test_castellated,
     ),
     Rule(("pcba.type", "pcba.side"), _assembly_side),
+    Rule(("pcb.surface_finish", "pcba.type"), _economic_osp),
     Rule(("pcb.quantity", "pcba.type", "pcba.quantity"), _assembly_quantity),
     Rule(
         ("pcba.type", "pcba.stencil_storage"),
@@ -946,7 +1041,7 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
             )
             continue
         try:
-            selection[option.key] = option.values.parse(table[name])
+            selection[option.key] = option.values.parse(table[name], selection)
         except ValueError as exc:
             problems.append(f"{option.key}: {exc}")
     for rule in _RULES:

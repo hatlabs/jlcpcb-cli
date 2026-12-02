@@ -328,13 +328,43 @@ _RESULT = f"{_CORE}/bomCpl/analyze/result"
 _READ_BACK = f"{_CORE}/newShoppingCart/pcbGoods/temp/info"
 _STOCK = f"{_CORE}/bomCpl/valid/component/stock"
 _PRICE = f"{_CORE}/newShoppingCart/calculation"
+_ORDER_LIMITS = f"{_CORE}/order/getOrderMaxDimensions"
+_ASSEMBLY_MAX = f"{_CORE}/order/getOrderSmtMaxQty"
+_THICKNESSES = f"{_CORE}/shoppingCart/queryStencilLayerPly"
+_VIA_GATE = f"{_CORE}/order/getAdornBestrowOpenCustomer"
+_STANDARD_GATE = f"{_CORE}/order/getSmtStandardOpenCustomer"
+_BOTH_SIDES_GATE = f"{_CORE}/order/getSmtStandardDoubleOpenCustomer"
+_CONFIRM_GATE = f"{_CORE}/order/getSmtConfirmFileOpenCustomer"
+_STORAGE_GATE = f"{_CORE}/bomMatchRecordController/checkWhiteList/smt_fixture_storage"
+_PERMISSIONS = f"{_CORE}/clientAuth/checkWhiteByCodeList"
+_SERVER_CONFIG = "/overseas-basic-data/v1/config/getConfigValueList"
+_ECONOMIC_LIST = f"{_CORE}/order/getSmtOrderConfig"
+_COPPER_SIZE = f"{_CORE}/order/queryPcbConfigProcessLimit"
+_PLATE_SIZE = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
+_ORDER_LIMIT_CHECK = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
+_RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 
-# The calls of the recorded browser submission, up to the draft and its price.
-_RECORDED_FLOW = [
+# A HALSPA run's calls up to the gerber upload: the session check, then the
+# limit calls the order form makes for HALSPA's options, Plugged vias among
+# them, and Standard PCBA on both sides.
+_BEFORE_UPLOAD = [
     _SESSION,
+    _ORDER_LIMITS,
+    _ASSEMBLY_MAX,
+    _THICKNESSES,
+    _COPPER_SIZE,
+    _VIA_GATE,
+    _STANDARD_GATE,
+    _BOTH_SIDES_GATE,
+]
+# A HALSPA run's calls: those of the recorded browser submission, up to the
+# draft and its price, with the limit calls before the upload.
+_RECORDED_FLOW = [
+    *_BEFORE_UPLOAD,
     _UPLOAD_GERBER,
     _DETECT,
     _DETECT,
+    _ORDER_LIMIT_CHECK,
     _ADD,
     _UPLOAD_BOM_CPL,
     _UPLOAD_BOM_CPL,
@@ -466,6 +496,23 @@ def _responses(analysis: dict) -> dict:
         _READ_BACK: read_back,
         _STOCK: _fixture("component_stock"),
         _PRICE: _fixture("assembly_price"),
+        _ORDER_LIMITS: _fixture("order_max_dimensions"),
+        _ASSEMBLY_MAX: _fixture("order_smt_max_qty"),
+        _THICKNESSES: _fixture("stencil_layer_ply"),
+        _VIA_GATE: _fixture("gate_via_covering"),
+        _STANDARD_GATE: _fixture("gate_standard_pcba"),
+        _BOTH_SIDES_GATE: _fixture("gate_both_sides"),
+        _CONFIRM_GATE: _fixture("gate_confirm_placement"),
+        _STORAGE_GATE: _fixture("gate_storage"),
+        _PERMISSIONS: _fixture("gate_heavy_copper"),
+        _SERVER_CONFIG: _fixture("copper_restriction"),
+        _ECONOMIC_LIST: _fixture("smt_order_config"),
+        _COPPER_SIZE: _fixture("copper_size_limits"),
+        _PLATE_SIZE: [
+            _fixture("plate_size_limit_standard"),
+            _fixture("plate_size_limit_economic"),
+        ],
+        _ORDER_LIMIT_CHECK: _fixture("smt_order_limit_check"),
     }
 
 
@@ -927,19 +974,22 @@ class TestCleanRun:
             client, config, progress=lambda step: steps.append((step, len(client.calls)))
         )
 
+        before = len(_BEFORE_UPLOAD)
         assert steps == [
             ("Checking the session", 0),
-            ("Uploading gerbers", 1),
-            ("Waiting for gerber detection", 2),
-            (f"Making the assembly draft at {_DRAFT_URL}", 4),
-            ("Draft made", 5),
-            ("Uploading the BOM", 5),
-            ("Uploading the CPL", 6),
-            ("Waiting for BOM matching", 7),
-            ("Reading back the stored options", 12),
-            ("Checking the BOM", 13),
-            ("Checking stock", 13),
-            ("Getting the price", 14),
+            ("Checking the order against JLCPCB's limits", 1),
+            ("Uploading gerbers", before),
+            ("Waiting for gerber detection", before + 1),
+            ("Checking the board against JLCPCB's limits", before + 3),
+            (f"Making the assembly draft at {_DRAFT_URL}", before + 4),
+            ("Draft made", before + 5),
+            ("Uploading the BOM", before + 5),
+            ("Uploading the CPL", before + 6),
+            ("Waiting for BOM matching", before + 7),
+            ("Reading back the stored options", before + 12),
+            ("Checking the BOM", before + 13),
+            ("Checking stock", before + 13),
+            ("Getting the price", before + 14),
         ]
 
 
@@ -1369,7 +1419,7 @@ class TestBeforeTheDraft:
         with pytest.raises(ConfigError, match="changed since the config was loaded"):
             submit.submit(client, config)
 
-        assert client.paths() == [_SESSION]
+        assert client.paths() == _BEFORE_UPLOAD
 
     def test_upload_jlcpcb_wants_sent_to_s3_is_refused(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -1378,7 +1428,7 @@ class TestBeforeTheDraft:
         with pytest.raises(JlcpcbAPIError, match="S3"):
             submit.submit(client, config)
 
-        assert client.paths() == [_SESSION, _UPLOAD_GERBER]
+        assert client.paths() == [*_BEFORE_UPLOAD, _UPLOAD_GERBER]
 
     def test_detection_failure_names_jlcpcbs_message(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -1411,7 +1461,7 @@ class TestBeforeTheDraft:
         with pytest.raises(ConfigError, match="pcb.layers.*4.*2"):
             submit.submit(client, config)
 
-        assert client.paths() == [_SESSION, _UPLOAD_GERBER, _DETECT]
+        assert client.paths() == [*_BEFORE_UPLOAD, _UPLOAD_GERBER, _DETECT]
 
     def test_refusal_before_the_draft_is_raised_unchanged(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -1420,6 +1470,983 @@ class TestBeforeTheDraft:
 
         with pytest.raises(JlcpcbRefusedError):
             submit.submit(client, config)
+
+
+_SIX_LAYERS = (
+    _CONFIG.replace("layers = 4", "layers = 6")
+    .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
+    .replace('"Plugged"', '"Epoxy Filled & Untented"')
+)
+
+
+def _limited_run(tmp_path: Path, config_text: str = _CONFIG):
+    """A clean run of a config whose answers a test changes."""
+    client, config = _clean_run(tmp_path)
+    config.path.write_text(config_text)
+    return client, load_project_config(config.path)
+
+
+def _refused_before_upload(client: FakeClient, config) -> str:
+    with pytest.raises(ConfigError) as raised:
+        submit.submit(client, config)
+    assert _UPLOAD_GERBER not in client.paths()
+    return str(raised.value)
+
+
+def _holiday(client: FakeClient) -> None:
+    client.responses[_ORDER_LIMITS]["data"]["addOrderProhibitTechnologyFlag"] = "yes"
+
+
+class TestLimitsBeforeUpload:
+    def test_each_limit_call_is_made_once_between_the_session_and_upload(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        paths = client.paths()
+        assert paths[: paths.index(_UPLOAD_GERBER)] == _BEFORE_UPLOAD
+        assert all(paths.count(path) == 1 for path in _BEFORE_UPLOAD)
+        assert all(client.bodies(path)[0].keys() == {"_t"} for path in _BEFORE_UPLOAD)
+
+    def test_thickness_the_list_does_not_offer_names_the_offered_ones(
+        self, tmp_path
+    ):
+        client, config = _limited_run(
+            tmp_path, _SIX_LAYERS.replace("thickness = 1.6", "thickness = 0.6")
+        )
+        entries = client.responses[_THICKNESSES]["data"]
+        (six,) = [e for e in entries if e["stencilLayer"] == 6]
+        six["details"][0]["chooseFlag"] = False
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            "pcb.thickness: 0.6 mm is not offered for 6-layer boards; choose one "
+            "of: 0.8, 1.0, 1.2, 1.6, 2.0" in message
+        )
+
+    def test_entries_for_other_materials_and_batch_orders_are_passed_over(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        first = client.responses[_THICKNESSES]["data"][:2]
+        assert [(e["plateType"], e["orderType"]) for e in first] == [(2, "1"), (1, "0")]
+        assert all(e["stencilLayer"] == 4 for e in first)
+
+        assert submit.submit(client, config).ready
+
+    def test_layer_count_the_list_does_not_have_offers_no_thickness(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        entries = client.responses[_THICKNESSES]["data"]
+        client.responses[_THICKNESSES]["data"] = [
+            e for e in entries if e["stencilLayer"] != 4
+        ]
+
+        message = _refused_before_upload(client, config)
+
+        assert "pcb.thickness: JLCPCB offers no thickness for 4-layer boards" in message
+
+    def test_holiday_restrictions_rule_out_0_6_mm(self, tmp_path):
+        # efabb stencilPlyDisabled() (~35601) disables only thicknesses up
+        # to 0.6 mm while they are on.
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace("thickness = 1.6", "thickness = 0.6").replace(
+                '"HASL(with lead)"', '"ENIG"\ngold_thickness = \'1 U"\''
+            ),
+        )
+        _holiday(client)
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            "pcb.thickness: 0.6 mm is not offered while JLCPCB's holiday "
+            "restrictions are on; choose one of: 0.8, 1.0, 1.2, 1.6, 2.0" in message
+        )
+
+    @pytest.mark.parametrize("thickness", [1.2, 1.6])
+    def test_holiday_restrictions_leave_thicker_boards(self, tmp_path, thickness):
+        client, config = _board_run(
+            tmp_path,
+            4,
+            _CONFIG.replace("thickness = 1.6", f"thickness = {thickness}"),
+            stencilPly=thickness,
+        )
+        _holiday(client)
+
+        assert submit.submit(client, config).ready
+
+    def test_holiday_restrictions_rule_out_yellow(self, tmp_path):
+        client, config = _limited_run(tmp_path, _CONFIG.replace('"Green"', '"Yellow"'))
+        _holiday(client)
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            'pcb.color: "Yellow" is not offered while JLCPCB\'s holiday '
+            "restrictions are on; choose another color" in message
+        )
+
+    def test_gold_thickness_switch_off_rules_out_2_u(self, tmp_path):
+        client, config = _limited_run(tmp_path, _SIX_LAYERS)
+        client.responses[_ORDER_LIMITS]["data"]["goldThicknessSwitch"] = False
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            'pcb.gold_thickness: "2 U\\"" needs JLCPCB\'s gold thickness switch, '
+            'which is off; set "1 U\\""' in message
+        )
+
+    def test_gold_thickness_switch_off_takes_1_u(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            6,
+            _SIX_LAYERS.replace("'2 U\"'", "'1 U\"'"),
+            adornPut="ENIG-RoHS",
+            adornBestrow="过孔开窗",
+            goldThickness=1.0,
+        )
+        client.responses[_ORDER_LIMITS]["data"]["goldThicknessSwitch"] = False
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["goldThickness"] == 1
+        assert result.ready
+
+    def test_pcb_quantity_above_jlcpcbs_assembly_maximum_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ASSEMBLY_MAX]["data"]["smtPcbMaxStencilCounts"] = 4
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            "pcb.quantity: JLCPCB assembles orders of at most 4 boards; set 4 or "
+            "fewer" in message
+        )
+
+    @pytest.mark.parametrize("maximum", [None, 0])
+    def test_assembly_maximum_left_unset_sets_no_limit(self, tmp_path, maximum):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ASSEMBLY_MAX]["data"]["smtPcbMaxStencilCounts"] = maximum
+
+        assert submit.submit(client, config).ready
+
+    def test_every_problem_is_named_at_once(self, tmp_path):
+        client, config = _limited_run(tmp_path, _CONFIG.replace('"Green"', '"Yellow"'))
+        _holiday(client)
+        client.responses[_ASSEMBLY_MAX]["data"]["smtPcbMaxStencilCounts"] = 4
+
+        message = _refused_before_upload(client, config)
+
+        assert message.startswith(f"{config.path}:\n")
+        assert "\n  pcb.color: " in message
+        assert "\n  pcb.quantity: " in message
+
+    @pytest.mark.parametrize(
+        ("path", "data", "named"),
+        [
+            (_THICKNESSES, {"stencilLayer": 4}, "thickness list carries no data"),
+            (_ORDER_LIMITS, {"goldThicknessSwitch": "yes"}, "goldThicknessSwitch"),
+            (_ASSEMBLY_MAX, {"smtPcbMaxStencilCounts": "many"}, "smtPcbMaxStencilCounts"),
+        ],
+    )
+    def test_answer_of_another_shape_is_an_error(self, tmp_path, path, data, named):
+        client, config = _clean_run(tmp_path)
+        client.responses[path]["data"] = data
+
+        with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
+_TWO_LAYERS = (
+    _CONFIG.replace("layers = 4", "layers = 2")
+    .replace("inner_copper_weight = 0.5\n", "")
+    .replace("specify_stackup = false\n", "")
+)
+_TOP_CPL = "Designator,Mid X,Mid Y,Layer,Rotation\r\nD170,213.50,-62.85,T,270.00\r\n"
+_ECONOMIC = (
+    _CONFIG.replace('type = "Standard"', 'type = "Economic"')
+    .replace('"Both Sides"', '"Top Side"')
+    .replace('fiducials = "Added by Customer"', 'tooling_holes = "Added by JLCPCB"')
+)
+# What JLCPCB stores in smtGoodsCache for _ECONOMIC.
+_ECONOMIC_CACHE = {
+    "pcbAType": 1,
+    "patchLocation": "T",
+    "fiducials": "no",
+    "locaitonHole": "yes",
+}
+
+
+def _assembly_run(tmp_path: Path, config_text: str, *, cpl: str = _CPL, **cache):
+    """A clean run with other assembly options: its config, CPL and the
+    fields JLCPCB stores in smtGoodsCache."""
+    client, config = _clean_run(tmp_path)
+    config.path.write_text(config_text)
+    config.cpl.path.write_text(cpl)
+    client.responses[_READ_BACK]["data"]["smtGoodsCache"].update(cache)
+    return client, load_project_config(config.path)
+
+
+def _heavy_copper_run(
+    tmp_path: Path, copper: float = 2.5, *, stored: float | None = None
+):
+    """A 2-layer 1.6 mm run of heavy copper, which JLCPCB stores as ``stored``
+    or else as sent."""
+    return _board_run(
+        tmp_path,
+        2,
+        _TWO_LAYERS.replace("outer_copper_weight = 1", f"outer_copper_weight = {copper}"),
+        insideCuprumThickness=None,
+        cuprumThickness=copper if stored is None else stored,
+    )
+
+
+def _not_permitted(key: str, value: str, permission: str, instead: str) -> str:
+    return (
+        f"{key}: {value} needs JLCPCB's {permission} permission, which this "
+        f"account does not have; {instead}"
+    )
+
+
+class TestAccountGates:
+    @pytest.mark.parametrize(
+        ("gate", "problem"),
+        [
+            (
+                _VIA_GATE,
+                _not_permitted(
+                    "pcb.via_covering", '"Plugged"', "via covering", 'set "Tented"'
+                ),
+            ),
+            (
+                _STANDARD_GATE,
+                _not_permitted(
+                    "pcba.type", '"Standard"', "Standard PCBA", 'set "Economic"'
+                ),
+            ),
+            (
+                _BOTH_SIDES_GATE,
+                _not_permitted(
+                    "pcba.side",
+                    '"Both Sides"',
+                    "assembly on both sides",
+                    'set "Top Side" or "Bottom Side"',
+                ),
+            ),
+        ],
+    )
+    def test_closed_gate_of_a_halspa_value_fails_before_upload(
+        self, tmp_path, gate, problem
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[gate]["data"] = False
+
+        assert problem in _refused_before_upload(client, config)
+
+    def test_values_that_need_no_gate_make_no_gate_call(self, tmp_path):
+        # 1 oz copper, Confirm Parts Placement false and no storage.
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        for path in (_PERMISSIONS, _SERVER_CONFIG, _CONFIRM_GATE, _STORAGE_GATE):
+            assert path not in client.paths()
+
+    def test_tented_vias_make_no_via_covering_call(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            2,
+            _TWO_LAYERS.replace('"Plugged"', '"Tented"'),
+            insideCuprumThickness=None,
+            adornBestrow="\u8fc7\u5b54\u76d6\u6cb9",
+        )
+        client.responses[_VIA_GATE]["data"] = False
+
+        assert submit.submit(client, config).ready
+        assert _VIA_GATE not in client.paths()
+
+    def test_one_side_makes_no_both_sides_call(self, tmp_path):
+        client, config = _assembly_run(
+            tmp_path,
+            _CONFIG.replace('"Both Sides"', '"Top Side"'),
+            cpl=_TOP_CPL,
+            patchLocation="T",
+        )
+        client.responses[_BOTH_SIDES_GATE]["data"] = False
+
+        assert submit.submit(client, config).ready
+        assert _BOTH_SIDES_GATE not in client.paths()
+
+    def test_economic_makes_no_standard_call(self, tmp_path):
+        client, config = _assembly_run(
+            tmp_path, _ECONOMIC, cpl=_TOP_CPL, **_ECONOMIC_CACHE
+        )
+        client.responses[_STANDARD_GATE]["data"] = False
+
+        assert submit.submit(client, config).ready
+        assert _STANDARD_GATE not in client.paths()
+
+    def test_confirm_parts_placement_needs_its_gate(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "confirm_parts_placement = false", "confirm_parts_placement = true"
+            ),
+        )
+        client.responses[_CONFIRM_GATE]["data"] = False
+
+        assert _not_permitted(
+            "pcba.confirm_parts_placement",
+            "true",
+            "Confirm Parts Placement",
+            "set false",
+        ) in _refused_before_upload(client, config)
+
+    def test_either_storage_needs_the_one_storage_gate(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + "stencil_storage = true\nfixture_storage = true\n"
+        )
+        client.responses[_STORAGE_GATE]["data"] = False
+
+        message = _refused_before_upload(client, config)
+
+        for key in ("pcba.stencil_storage", "pcba.fixture_storage"):
+            assert _not_permitted(
+                key, "true", "stencil and fixture storage", "set false"
+            ) in message
+        assert client.paths().count(_STORAGE_GATE) == 1
+
+    def test_open_gates_let_their_values_through(self, tmp_path):
+        client, config = _assembly_run(
+            tmp_path,
+            _CONFIG.replace(
+                "confirm_parts_placement = false", "confirm_parts_placement = true"
+            )
+            + "stencil_storage = true\n",
+            confirmFile=True,
+            steelBackOrderFlag=True,
+        )
+
+        assert submit.submit(client, config).ready
+        assert _CONFIRM_GATE in client.paths()
+        assert _STORAGE_GATE in client.paths()
+
+    def test_heavy_copper_needs_its_permission(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+        client.responses[_PERMISSIONS]["data"]["cuprum_thickness_limit"] = False
+
+        assert _not_permitted(
+            "pcb.outer_copper_weight", "2.5 oz", "heavy copper", "set 1 or 2"
+        ) in _refused_before_upload(client, config)
+
+    def test_heavy_copper_permission_is_asked_by_its_code(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+
+        assert submit.submit(client, config).ready
+        assert client.bodies(_PERMISSIONS) == [["cuprum_thickness_limit"]]
+
+    @pytest.mark.parametrize(
+        ("path", "data", "named"),
+        [
+            (_VIA_GATE, "yes", "via covering permission"),
+            (_PERMISSIONS, {}, "cuprum_thickness_limit"),
+        ],
+    )
+    def test_gate_answer_of_another_shape_is_an_error(
+        self, tmp_path, path, data, named
+    ):
+        client, config = _heavy_copper_run(tmp_path)
+        client.responses[path]["data"] = data
+
+        with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
+def _economic_run(tmp_path: Path):
+    return _assembly_run(tmp_path, _ECONOMIC, cpl=_TOP_CPL, **_ECONOMIC_CACHE)
+
+
+def _four_layer_economic(client: FakeClient) -> dict:
+    (entry,) = [
+        e for e in client.responses[_ECONOMIC_LIST]["data"] if e["stencilLayer"] == 4
+    ]
+    return entry
+
+
+def _refused_before_draft(client: FakeClient, config) -> str:
+    with pytest.raises(ConfigError) as raised:
+        submit.submit(client, config)
+    assert _UPLOAD_GERBER in client.paths()
+    assert _ADD not in client.paths()
+    return str(raised.value)
+
+
+_NO_ECONOMIC = 'pcba.type: "Economic" is not offered for this board; set "Standard"'
+
+
+class TestEconomicList:
+    def test_economic_board_the_list_takes_passes(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+
+        assert submit.submit(client, config).ready
+        paths = client.paths()
+        assert paths.count(_ECONOMIC_LIST) == 1
+        assert paths.index(_ECONOMIC_LIST) < paths.index(_UPLOAD_GERBER)
+
+    def test_standard_makes_no_economic_list_call(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert _ECONOMIC_LIST not in client.paths()
+
+    def test_empty_list_offers_no_economic(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        client.responses[_ECONOMIC_LIST]["data"] = []
+
+        assert _NO_ECONOMIC in _refused_before_upload(client, config)
+
+    def test_list_without_an_entry_for_the_board_fails_naming_standard(
+        self, tmp_path
+    ):
+        client, config = _economic_run(tmp_path)
+        _four_layer_economic(client)["adornBestrow"] = "1,2"
+
+        assert _NO_ECONOMIC in _refused_before_upload(client, config)
+
+    def test_quantity_above_the_entrys_maximum_fails_naming_standard(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        _four_layer_economic(client)["maxStencilCounts"] = 4
+
+        assert (
+            'pcba.type: "Economic" takes at most 4 of these boards, and '
+            'pcb.quantity is 5; set "Standard"'
+        ) in _refused_before_upload(client, config)
+
+    def test_board_above_the_entrys_size_fails_after_detection(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        _four_layer_economic(client)["maxLengthWidth"] = "25x19"
+
+        assert (
+            'pcba.type: "Economic" is not offered for a 255.3 x 194.34 mm board; '
+            'set "Standard"'
+        ) in _refused_before_draft(client, config)
+
+    def test_entry_of_another_shape_is_an_error(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        client.responses[_ECONOMIC_LIST]["data"] = {"stencilLayer": 4}
+
+        with pytest.raises(JlcpcbAPIError, match="Economic PCBA list"):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
+def _detected_as(client: FakeClient, length: float, width: float) -> None:
+    detection = _fixture("analysis_gerber_done")
+    detection["data"].update(pcsLength=str(length), pcsWidth=str(width))
+    client.responses[_DETECT] = [detection]
+
+
+def _order_limit(client: FakeClient, **limits) -> None:
+    client.responses[_ORDER_LIMITS]["data"].update(limits)
+
+
+class TestSizeLimits:
+    def test_halspa_passes_every_size_limit(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        assert submit.submit(client, config).ready
+        assert _PLATE_SIZE not in client.paths()
+
+    def test_castellated_holes_on_a_board_with_an_8_mm_side_fail(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "castellated_holes = false",
+                "castellated_holes = true\ncastellated_hole_edges = 1",
+            ),
+        )
+        _detected_as(client, 50, 8)
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            "pcb.castellated_holes: true needs both board sides of 10 mm or more; "
+            "the board is 50 x 8 mm; set false" in message
+        )
+        assert (
+            "files.gerbers: JLCPCB assembles boards of at least 10 mm a side; "
+            "the board is 50 x 8 mm" in message
+        )
+
+    @pytest.mark.parametrize(("length", "width"), [(60, 45), (45, 60), (49.9, 80)])
+    def test_chamfer_below_the_minimum_size_fails(self, tmp_path, length, width):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "gold_fingers = false", 'gold_fingers = true\ngold_finger_chamfer = "45°"'
+            ),
+        )
+        _detected_as(client, length, width)
+
+        assert (
+            'pcb.gold_finger_chamfer: "45°" needs a board of at least 50 x 50 mm; '
+            f'the board is {length:g} x {width:g} mm; set "No"'
+        ) in _refused_before_draft(client, config)
+
+    def test_chamfer_on_a_board_of_the_minimum_size_is_allowed(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "gold_fingers = false", 'gold_fingers = true\ngold_finger_chamfer = "45°"'
+            ),
+        )
+        _detected_as(client, 50, 50)
+        client.responses[_ADD] = JlcpcbAPIError("stop after the checks")
+
+        with pytest.raises(submit.SubmitError):
+            submit.submit(client, config)
+
+        assert _ADD in client.paths()
+
+    @pytest.mark.parametrize(
+        ("key", "limit"),
+        [
+            ("pcb.outer_copper_weight", "outerCopperAndSizeLimit"),
+            ("pcb.inner_copper_weight", "innerCopperAndSizeLimit"),
+        ],
+    )
+    def test_2_oz_copper_above_the_copper_size_limit_fails(self, tmp_path, key, limit):
+        name = key.removeprefix("pcb.")
+        client, config = _limited_run(
+            tmp_path,
+            re.sub(rf"^{name} = .*$", f"{name} = 2", _CONFIG, flags=re.MULTILINE),
+        )
+        client.responses[_COPPER_SIZE]["data"][limit]["stencilSize"] = 255.3
+
+        assert (
+            f"{key}: 2 oz needs both board sides under 255.3 mm; the board is "
+            "255.3 x 194.34 mm; choose a weight under 2 oz"
+        ) in _refused_before_draft(client, config)
+
+    def test_standard_pcba_above_the_standard_maximum_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit(client, smtStandardOrderMaxLength=250)
+
+        assert (
+            'pcba.type: "Standard" takes boards of at most 250 x 460 mm; '
+            "the board is 255.3 x 194.34 mm"
+        ) in _refused_before_draft(client, config)
+
+    def test_board_above_the_economic_maximum_is_not_assembled(self, tmp_path):
+        # efabb ie (~11709) holds Standard to the Economic maximum as well.
+        client, config = _clean_run(tmp_path)
+        _order_limit(client, smtEconomyOrderMaxWidth=190)
+
+        assert (
+            "files.gerbers: JLCPCB assembles boards of at most 570 x 190 mm; "
+            "the board is 255.3 x 194.34 mm"
+        ) in _refused_before_draft(client, config)
+
+    def test_maximum_left_unset_sets_no_limit(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit(
+            client, smtStandardOrderMaxLength=None, smtEconomyOrderMaxWidth=None
+        )
+
+        assert submit.submit(client, config).ready
+
+    def test_board_below_the_minimum_size_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit(client, minLength=260)
+
+        assert (
+            "files.gerbers: JLCPCB makes boards of at least 260 x 3 mm; "
+            "the board is 255.3 x 194.34 mm"
+        ) in _refused_before_draft(client, config)
+
+    def test_panel_by_customer_outside_both_plate_limits_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                'delivery_format = "Single PCB"',
+                'delivery_format = "Panel by Customer"\npanel_columns = 1\n'
+                "panel_rows = 1",
+            ),
+        )
+        # efabb ee (~11697) takes the larger of the two maximum lengths.
+        standard, economic = client.responses[_PLATE_SIZE]
+        standard["data"]["pcbMaxLength"] = 250
+        economic["data"]["pcbMaxLength"] = 240
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            'pcb.delivery_format: JLCPCB assembles "Panel by Customer" panels from '
+            "10 x 10 mm to 250 x 460 mm; the panel is 255.3 x 194.34 mm"
+        ) in message
+        assert [body["pcbAType"] for body in client.bodies(_PLATE_SIZE)] == ["0", "1"]
+
+    def test_panel_by_customer_within_either_plate_limit_passes_them(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                'delivery_format = "Single PCB"',
+                'delivery_format = "Panel by Customer"\npanel_columns = 1\n'
+                "panel_rows = 1",
+            ),
+        )
+        client.responses[_PLATE_SIZE][0]["data"]["pcbMaxLength"] = 250
+        client.responses[_ADD] = JlcpcbAPIError("stop after the checks")
+
+        with pytest.raises(submit.SubmitError):
+            submit.submit(client, config)
+
+        assert _ADD in client.paths()
+
+    def test_every_size_problem_is_named_at_once(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit(client, smtStandardOrderMaxLength=250, minLength=260)
+
+        message = _refused_before_draft(client, config)
+
+        assert message.startswith(f"{config.path}:\n")
+        assert "\n  files.gerbers: JLCPCB makes boards" in message
+        assert '\n  pcba.type: "Standard" takes boards' in message
+
+    def test_answer_of_another_shape_is_an_error_before_upload(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        del client.responses[_COPPER_SIZE]["data"]["outerCopperAndSizeLimit"]
+
+        with pytest.raises(JlcpcbAPIError, match="copper size limits carries no"):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
+def _order_limit_check(client: FakeClient, status: str, tips, ruled_out) -> None:
+    client.responses[_ORDER_LIMIT_CHECK]["data"] = {
+        "checkStatus": status,
+        "tips": tips,
+        "limitSmtProductType": ruled_out,
+    }
+
+
+_TIPS = "<p>Assembly of <b>this order</b> is paused &amp; resumes on 1 March.</p>"
+_TIPS_TEXT = "Assembly of this order is paused & resumes on 1 March."
+
+
+class TestOrderLimitCheck:
+    def test_request_is_built_as_the_form_builds_it(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert client.bodies(_ORDER_LIMIT_CHECK) == [
+            {
+                "achieveTime": 72,
+                "maxStencilCounts": 5,
+                "pcbAdornColor": "Green",
+                "pcbAdornPut": "HASL(with lead)",
+                "pcbPlateType": "1",
+                "pcbStencilLayer": "4",
+                "pcbThicknessType": "1.6",
+                "cuprumThickness": "1",
+                "adornBestrow": 3,
+                "insideCuprumThickness": 0.5,
+                "panelLength": 255.3,
+                "panelWidth": 194.34,
+            }
+        ]
+
+    def test_two_layer_request_sends_the_forms_inner_copper(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+
+        submit.submit(client, config)
+
+        (body,) = client.bodies(_ORDER_LIMIT_CHECK)
+        assert body["insideCuprumThickness"] == 0.5
+        assert body["cuprumThickness"] == "2.5"
+        assert body["pcbStencilLayer"] == "2"
+
+    def test_whole_thickness_is_sent_as_javascript_writes_it(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            4,
+            _CONFIG.replace("thickness = 1.6", "thickness = 2.0"),
+            stencilPly=2.0,
+        )
+
+        submit.submit(client, config)
+
+        (body,) = client.bodies(_ORDER_LIMIT_CHECK)
+        assert body["pcbThicknessType"] == "2"
+
+    def test_no_assembly_fails_after_detection_with_the_tip_as_text(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit_check(client, "2", _TIPS, None)
+
+        assert (
+            f"pcba.type: JLCPCB does not assemble this order now: {_TIPS_TEXT}"
+        ) in _refused_before_draft(client, config)
+
+    def test_economic_ruled_out_fails_naming_standard(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        _order_limit_check(client, "3", _TIPS, ["1"])
+
+        assert (
+            f'pcba.type: JLCPCB rules out "Economic" for this order: {_TIPS_TEXT}; '
+            'set "Standard"'
+        ) in _refused_before_draft(client, config)
+
+    def test_economic_ruled_out_is_a_warning_for_standard(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit_check(client, "3", _TIPS, ["1"])
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["warnings"] == [
+            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}"
+        ]
+
+    def test_standard_ruled_out_is_only_a_warning(self, tmp_path):
+        # efabb (~27929) sets isCanStandard, which leaves the Standard button
+        # enabled.
+        client, config = _clean_run(tmp_path)
+        _order_limit_check(client, "3", _TIPS, ["0"])
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["warnings"] == [
+            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}"
+        ]
+
+    @pytest.mark.parametrize(("ruled_out", "warned"), [(["0"], True), (["1"], False)])
+    def test_tips_for_a_type_are_warnings_for_that_type(
+        self, tmp_path, ruled_out, warned
+    ):
+        client, config = _clean_run(tmp_path)
+        _order_limit_check(client, "1", _TIPS, ruled_out)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert bool(result.report["warnings"]) is warned
+
+    @pytest.mark.parametrize(
+        ("data", "named"),
+        [
+            ({"checkStatus": 0}, "checkStatus"),
+            ({"checkStatus": "0", "tips": 5}, "tips"),
+            ({"checkStatus": "3", "limitSmtProductType": "1"}, "limitSmtProductType"),
+        ],
+    )
+    def test_answer_of_another_shape_is_an_error_before_the_draft(
+        self, tmp_path, data, named
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ORDER_LIMIT_CHECK]["data"] = data
+
+        with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _ADD not in client.paths()
+
+
+_JLCPCB_RAILS = _CONFIG.replace(
+    'fiducials = "Added by Customer"', 'fiducials = "Added by JLCPCB"'
+)
+
+
+def _rails_run(tmp_path: Path, detected: tuple[float, float], ordered: tuple[float, float]):
+    """A Standard run with JLCPCB's edge rails on a board detected at
+    ``detected``, which JLCPCB stores at ``ordered``."""
+    (length, width), (railed_length, railed_width) = detected, ordered
+    added = {
+        "increaseLength": round(railed_length - length, 6),
+        "increaseWidth": round(railed_width - width, 6),
+    }
+    client, config = _assembly_run(tmp_path, _JLCPCB_RAILS, fiducials="no", **added)
+    _detected_as(client, length, width)
+    client.responses[_READ_BACK]["data"]["pcbGoods"].update(
+        stencilLength=railed_length,
+        stencilLengthInch=railed_length,
+        stencilWidth=railed_width,
+        stencilWidthInch=railed_width,
+    )
+    return client, config
+
+
+def _sizes(fields: dict) -> dict:
+    keys = (
+        "stencilLength",
+        "stencilLengthInch",
+        "stencilWidth",
+        "stencilWidthInch",
+        "increaseLength",
+        "increaseWidth",
+    )
+    return {key: fields.get(key) for key in keys if key in fields}
+
+
+class TestEdgeRails:
+    def test_halspa_orders_the_detected_size_without_growth(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert _sizes(form["pcbGoods"]) == {
+            "stencilLength": 255.3,
+            "stencilLengthInch": 255.3,
+            "stencilWidth": 194.34,
+            "stencilWidthInch": 194.34,
+            "increaseLength": 0,
+            "increaseWidth": 0,
+        }
+        assert _sizes(form["smtGoodsParam"]) == {"increaseLength": 0, "increaseWidth": 0}
+        detected = result.report["detected"]
+        assert result.report["orderedSize"] == {
+            "lengthMm": detected["lengthMm"],
+            "widthMm": detected["widthMm"],
+        }
+
+    @pytest.mark.parametrize(
+        ("detected", "ordered"),
+        [
+            ((60, 100), (70, 100)),
+            ((207.3, 243.3), (217.3, 243.3)),
+            ((66, 66), (76, 76)),
+        ],
+    )
+    def test_rails_enlarge_every_request_and_the_report(
+        self, tmp_path, detected, ordered
+    ):
+        client, config = _rails_run(tmp_path, detected, ordered)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        length, width = ordered
+        # Exact: 217.3 - 207.3 in floats is 10.000000000000014.
+        growth = {
+            "increaseLength": round(length - detected[0], 6),
+            "increaseWidth": round(width - detected[1], 6),
+        }
+        board = {
+            "stencilLength": length,
+            "stencilLengthInch": length,
+            "stencilWidth": width,
+            "stencilWidthInch": width,
+        }
+        (form,) = client.bodies(_ADD)
+        assert _sizes(form["pcbGoods"]) == board | growth
+        assert _sizes(form["smtGoodsParam"]) == growth
+        analysis = client.bodies(_RESULT)[-1]["smtGoodsParam"]
+        assert _sizes(analysis) == growth
+        (price,) = client.bodies(_PRICE)
+        assert _sizes(price["smtGoodRequest"]) == board | growth
+        (check,) = client.bodies(_ORDER_LIMIT_CHECK)
+        assert (check["panelLength"], check["panelWidth"]) == ordered
+        assert result.report["orderedSize"] == {"lengthMm": length, "widthMm": width}
+        assert result.report["detected"]["lengthMm"] == detected[0]
+
+    def test_sizes_are_sent_as_javascript_writes_them(self, tmp_path):
+        # The browser sends a whole number without a fraction: 0, not 0.0.
+        client, config = _rails_run(tmp_path, (60, 100), (70, 100))
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        (price,) = client.bodies(_PRICE)
+        analysis = client.bodies(_RESULT)[-1]["smtGoodsParam"]
+        for sent in (form["pcbGoods"], form["smtGoodsParam"], analysis, price["smtGoodRequest"]):
+            assert all(type(value) is int for value in _sizes(sent).values()), sent
+
+    def test_growth_stored_otherwise_fails_naming_the_field(self, tmp_path):
+        client, config = _rails_run(tmp_path, (60, 100), (70, 100))
+        client.responses[_READ_BACK]["data"]["smtGoodsCache"]["increaseLength"] = 0.0
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert "smtGoodsCache.increaseLength: sent 10; JLCPCB stored 0.0" in str(
+            error
+        )
+
+    def test_size_limits_judge_the_board_with_its_rails(self, tmp_path):
+        client, config = _rails_run(tmp_path, (400, 455), (410, 455))
+        _order_limit(client, smtStandardOrderMaxLength=405)
+
+        assert (
+            'pcba.type: "Standard" takes boards of at most 405 x 460 mm; '
+            "the board is 410 x 455 mm with JLCPCB's edge rails"
+        ) in _refused_before_draft(client, config)
+
+    def test_assembly_switch_judges_the_board_before_its_rails(self, tmp_path):
+        # efabb smtSwitch runs as PCBA is switched on, before the rails.
+        client, config = _rails_run(tmp_path, (9, 100), (70, 100))
+
+        assert (
+            "files.gerbers: JLCPCB assembles boards of at least 10 mm a side; "
+            "the board is 9 x 100 mm"
+        ) in _refused_before_draft(client, config)
+
+
+class TestHeavyCopperRestriction:
+    @pytest.mark.parametrize("value", ["yes", "", None])
+    def test_restriction_on_rules_out_2_5_oz_at_1_6_mm(self, tmp_path, value):
+        # efabb Fl (~24305): any value but "no" turns it on.
+        client, config = _heavy_copper_run(tmp_path)
+        client.responses[_SERVER_CONFIG]["data"][_RESTRICTION_KEY] = value
+
+        assert (
+            "pcb.outer_copper_weight: 2.5 oz is not offered for a 2-layer board of "
+            "1.6 mm while JLCPCB restricts heavy copper; choose one of: 1, 2, 3.5, "
+            "4.5" in _refused_before_upload(client, config)
+        )
+
+    def test_restriction_missing_from_the_answer_is_on(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+        client.responses[_SERVER_CONFIG]["data"] = {}
+
+        assert "while JLCPCB restricts heavy copper" in _refused_before_upload(
+            client, config
+        )
+
+    def test_restriction_no_lets_2_5_oz_through(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+
+        assert submit.submit(client, config).ready
+        assert client.bodies(_SERVER_CONFIG) == [[_RESTRICTION_KEY]]
+
+    def test_weight_the_restriction_does_not_hide_makes_no_call(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path, 3.5)
+        client.responses[_SERVER_CONFIG]["data"][_RESTRICTION_KEY] = "yes"
+
+        assert submit.submit(client, config).ready
+        assert _SERVER_CONFIG not in client.paths()
+
+    def test_answer_other_than_code_200_is_an_error(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+        client.responses[_SERVER_CONFIG] = {"code": 500, "message": "busy", "data": None}
+
+        with pytest.raises(JlcpcbAPIError, match="server config answered code 500"):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
 
 
 class TestAfterTheDraft:
@@ -1488,6 +2515,31 @@ class TestAfterTheDraft:
 
         assert result.ready
         assert result.report["warnings"] == []
+
+
+    def test_heavy_copper_reaches_the_draft_and_read_back(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["cuprumThickness"] == 2.5
+        assert result.ready
+        assert result.report["warnings"] == []
+        assert result.report["storedOptions"]["pcb.outer_copper_weight"] == {
+            "pcbGoods.cuprumThickness": 2.5
+        }
+
+    def test_heavy_copper_stored_as_another_weight_is_an_error(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path, stored=2.0)
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "pcb.outer_copper_weight (pcbGoods.cuprumThickness): sent 2.5; "
+            "JLCPCB stored 2.0" in str(error)
+        )
 
     def test_epoxy_filled_untented_vias_on_six_layers_are_checked(self, tmp_path):
         # Both HASL finishes are refused from 6 layers.

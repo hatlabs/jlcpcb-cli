@@ -227,8 +227,10 @@ class WebClient:
                 code if isinstance(code, int) and not isinstance(code, bool) else None,
             )
 
-    def api_post(self, path: str, data: dict, *, host: str = JLCPCB_HOST) -> dict:
-        """Make an authenticated JSON POST to a JLCPCB web API endpoint."""
+    def api_post(
+        self, path: str, data: dict | list, *, host: str = JLCPCB_HOST
+    ) -> dict:
+        """Make an authenticated JSON POST of an object or array body."""
         return self._api_request(
             _api_url(host, path), json.dumps(data).encode(), _JSON
         )

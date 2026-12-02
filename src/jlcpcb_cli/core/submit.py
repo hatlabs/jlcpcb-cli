@@ -11,7 +11,9 @@ with the recording's identifiers removed; the run writes its own in.
 """
 
 import hashlib
+import html
 import json
+import re
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -20,6 +22,7 @@ from dataclasses import dataclass
 from importlib import resources
 from typing import NotRequired, TypedDict
 
+from jlcpcb_cli.core import limits
 from jlcpcb_cli.core.form_options import (
     OPTIONS,
     PCB_GOODS,
@@ -50,6 +53,28 @@ _ANALYSIS_RESULT_PATH = f"{_CORE}/bomCpl/analyze/result"
 _READ_BACK_PATH = f"{_CORE}/newShoppingCart/pcbGoods/temp/info"
 _STOCK_PATH = f"{_CORE}/bomCpl/valid/component/stock"
 _PRICE_PATH = f"{_CORE}/newShoppingCart/calculation"
+_ORDER_LIMITS_PATH = f"{_CORE}/order/getOrderMaxDimensions"
+_ASSEMBLY_LIMIT_PATH = f"{_CORE}/order/getOrderSmtMaxQty"
+_THICKNESS_LIST_PATH = f"{_CORE}/shoppingCart/queryStencilLayerPly"
+_PERMISSIONS_PATH = f"{_CORE}/clientAuth/checkWhiteByCodeList"
+_GATE_PATHS = {
+    limits.Gate.VIA_COVERING: f"{_CORE}/order/getAdornBestrowOpenCustomer",
+    limits.Gate.STANDARD_PCBA: f"{_CORE}/order/getSmtStandardOpenCustomer",
+    limits.Gate.BOTH_SIDES: f"{_CORE}/order/getSmtStandardDoubleOpenCustomer",
+    limits.Gate.CONFIRM_PLACEMENT: f"{_CORE}/order/getSmtConfirmFileOpenCustomer",
+    limits.Gate.STORAGE: (
+        f"{_CORE}/bomMatchRecordController/checkWhiteList/smt_fixture_storage"
+    ),
+}
+_ECONOMIC_LIST_PATH = f"{_CORE}/order/getSmtOrderConfig"
+_COPPER_SIZE_PATH = f"{_CORE}/order/queryPcbConfigProcessLimit"
+_PLATE_SIZE_PATH = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
+_ORDER_LIMIT_CHECK_PATH = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
+_SERVER_CONFIG_PATH = "/overseas-basic-data/v1/config/getConfigValueList"
+# efabb (~29813): the permission code of heavy copper.
+_HEAVY_COPPER_CODE = "cuprum_thickness_limit"
+# efabb (~27170): the server config key of the heavy copper restriction.
+_COPPER_RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 
 _DRAFT_TEMPLATE = "pcb_goods_add_request.json"
 _ANALYSIS_TEMPLATE = "bom_analyze_result_request.json"
@@ -65,6 +90,10 @@ _DETECTING, _DETECTED = "timeout", "ok"
 _ANALYSED = 4
 # bomCpl/analyze/result's answer when the BOM lacks designators the CPL places.
 _DESIGNATORS_MISSING = 605
+_TAG = re.compile(r"<[^>]*>")
+# efabb ba() (~27349): an example order, as the template's orderType
+# "example" is, takes the thickness list's entries of orderType 1.
+_EXAMPLE_ORDER = 1
 
 # Where the draft's form state takes the run's values: U is the gerber
 # upload's data, D the detection's. Found by comparing the HALSPA form state
@@ -76,8 +105,14 @@ _DESIGNATORS_MISSING = 605
 #   pcbGoods.pcbMsg.resultJson       D.resultJson parsed, without
 #                                    _CUSTOMER_FIELDS
 #   pcbGoods.<_FROM_DETECTION key>   D.<value>
-#   pcbGoods.<_BOARD_SIZE key>       D.<value>, as a number; the price
-#                                    request's smtGoodRequest takes the same
+#   pcbGoods.<_BOARD_LENGTH key>     D.pcsLength as a number, with JLCPCB's
+#                                    edge rails (limits.edge_rails)
+#   pcbGoods.<_BOARD_WIDTH key>      D.pcsWidth likewise
+#   increaseLength, increaseWidth    what the rails add, in pcbGoods and
+#                                    smtGoodsParam
+# The BOM analysis request takes the growth and the price request's
+# smtGoodRequest the size and growth, as the smt-order page sends the
+# stored draft's.
 # The draft sends the template's build time: achieveDate hours, as option
 # orderAchieveDateNum. The price step warns unless JLCPCB marks that option
 # as the board's default.
@@ -92,12 +127,8 @@ _FROM_DETECTION = {
     "colorListArr": "colorList",
     "technologyDiscernNum": "technologyDiscernRecordNum",
 }
-_BOARD_SIZE = {
-    "stencilLength": "pcsLength",
-    "stencilLengthInch": "pcsLength",
-    "stencilWidth": "pcsWidth",
-    "stencilWidthInch": "pcsWidth",
-}
+_BOARD_LENGTH = ("stencilLength", "stencilLengthInch")
+_BOARD_WIDTH = ("stencilWidth", "stencilWidthInch")
 _CUSTOMER_FIELDS = ("customerId", "customerCode")
 
 # The status values the spike observed in BOM analysis lines; any other is a
@@ -121,6 +152,13 @@ class Detected(TypedDict):
     """What gerber detection found: the panel, as the gerbers hold it."""
 
     layers: int
+    lengthMm: float
+    widthMm: float
+
+
+class OrderedSize(TypedDict):
+    """The size the draft orders: the detected one with any edge rails."""
+
     lengthMm: float
     widthMm: float
 
@@ -182,6 +220,7 @@ class Report(TypedDict):
     defaultedOptions: dict[str, ConfigValue]
     warnings: list[str]
     detected: NotRequired[Detected]
+    orderedSize: NotRequired[OrderedSize]
     draftUrl: NotRequired[str]
     # The read-back's fields for each option sent, defaulted ones included.
     storedOptions: NotRequired[dict[str, Json]]
@@ -236,6 +275,8 @@ def submit(
     report = _report(config)
     progress("Checking the session")
     client.api_get(_SESSION_PATH, _stamped({}), host=CART_HOST)
+    progress("Checking the order against JLCPCB's limits")
+    answers = _check_before_upload(client, config)
     progress("Uploading gerbers")
     upload = _upload_gerbers(client, config.gerbers)
     file_id = _text(upload, "fileId", "gerber upload")
@@ -243,7 +284,12 @@ def submit(
     detection = _detect(client, file_id)
     detected = _detected(detection, config)
     report["detected"] = detected
-    form = _draft_form(config, upload, detection, detected)
+    progress("Checking the board against JLCPCB's limits")
+    rails = _check_after_detection(client, config, answers, detected, report)
+    report["orderedSize"] = OrderedSize(
+        lengthMm=rails.ordered.length_mm, widthMm=rails.ordered.width_mm
+    )
+    form = _draft_form(config, upload, detection, rails)
     draft = _Draft(_draft_url(file_id), report)
     report["draftUrl"] = draft.url
     with draft.step("draft"):
@@ -276,6 +322,7 @@ def submit(
             cpl_no=cpl_no,
             build_time=goods["achieveDate"],
             auto_confirm=goods["autoConfirmDfmFlag"],
+            rails=rails,
         )
         lines = _bom_lines(analysis.result)
     with draft.step("read-back"):
@@ -308,7 +355,7 @@ def submit(
             goods_id=goods_id,
             bom_no=bom_no,
             cpl_no=cpl_no,
-            detected=detected,
+            rails=rails,
         )
     return SubmitResult(report=report, draft_url=draft.url, bom_problems=0)
 
@@ -408,6 +455,264 @@ def _items(data: Json, key: str, what: str) -> list[Json]:
     return items
 
 
+def _flag(data: Json, key: str, what: str) -> bool:
+    value = data.get(key)
+    if not isinstance(value, bool):
+        raise JlcpcbAPIError(f"{what} carries no true or false in {key}: {value!r}")
+    return value
+
+
+def _limit(client: WebClient, path: str) -> Json:
+    return client.api_get(path, _stamped({}), host=CART_HOST)
+
+
+def _refused(config: ProjectConfig, problems: Sequence[str]) -> ConfigError:
+    return ConfigError(f"{config.path}:\n" + "\n".join(f"  {p}" for p in problems))
+
+
+@dataclass(frozen=True, slots=True)
+class _Answers:
+    """What stage B read that stage C judges the board's size against."""
+
+    # The form state the limits judge: the draft template's with the
+    # config's options.
+    form: Json
+    order: limits.OrderLimits
+    copper: limits.CopperSizeLimits
+    plates: tuple[limits.PlateSizeLimit, ...]
+    economic: tuple[limits.EconomicEntry, ...]
+
+
+def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
+    """Stage B: the config against JLCPCB's limits that need no board size.
+
+    Raises ConfigError naming every problem.
+    """
+    order = _order_limits(client)
+    max_boards = _assembly_max(client)
+    offered = _offered_thicknesses(client, config)
+    copper = _copper_size_limits(client)
+    s = config.options
+    # efabb (~29785) asks for both PCBA types' plate size limits; only Panel
+    # by Customer is judged against them.
+    plates = (
+        tuple(_plate_size_limit(client, pcba_type) for pcba_type in ("0", "1"))
+        if s["pcb.delivery_format"] == "Panel by Customer"
+        else ()
+    )
+    open_gates = {gate: _gate_open(client, gate) for gate in limits.gates_needed(s)}
+    restricted = limits.copper_restriction_applies(s) and _copper_restricted(client)
+    economic = _economic_list(client) if s["pcba.type"] == "Economic" else ()
+    form = (
+        _object(_template(_DRAFT_TEMPLATE), PCB_GOODS, _DRAFT_TEMPLATE)
+        | config.payload[PCB_GOODS]
+    )
+    problems = (
+        limits.thickness_problems(offered, order, s)
+        + limits.holiday_problems(order, s)
+        + limits.gold_thickness_problems(order, s)
+        + limits.assembly_quantity_problems(max_boards, s)
+        + limits.gate_problems(open_gates, s)
+        + limits.copper_restriction_problems(restricted, s)
+        + limits.economic_problems(economic, form, s)
+    )
+    if problems:
+        raise _refused(config, problems)
+    return _Answers(
+        form=form, order=order, copper=copper, plates=plates, economic=economic
+    )
+
+
+def _check_after_detection(
+    client: WebClient,
+    config: ProjectConfig,
+    answers: _Answers,
+    detected: Detected,
+    report: Report,
+) -> limits.Rails:
+    """Stage C: the board, with any edge rails, against JLCPCB's limits, and
+    JLCPCB's check of the order, whose tips the form shows as warnings.
+
+    Raises ConfigError naming every problem.
+    """
+    s = config.options
+    size = limits.Size(detected["lengthMm"], detected["widthMm"])
+    rails = limits.edge_rails(size, s)
+    ordered = rails.ordered
+    check = _order_limit_check(
+        client, limits.order_limit_check_request(answers.form, ordered)
+    )
+    report["warnings"] += limits.order_limit_warnings(check, s)
+    problems = (
+        limits.assembly_size_problems(answers.order, answers.plates, size, s)
+        + limits.board_size_problems(answers.order, answers.copper, ordered, size, s)
+        + limits.economic_problems(answers.economic, answers.form, s, ordered)
+        + limits.order_limit_problems(check, s)
+    )
+    if problems:
+        raise _refused(config, problems)
+    return rails
+
+
+def _order_limit_check(client: WebClient, body: Json) -> limits.OrderLimitCheck:
+    what = "order limit check"
+    response = client.api_post(_ORDER_LIMIT_CHECK_PATH, body, host=CART_HOST)
+    data = _object(response, "data", what)
+    tips = data.get("tips")
+    if tips is not None and not isinstance(tips, str):
+        raise JlcpcbAPIError(f"{what} carries tips that are not text: {tips!r}")
+    listed = data.get("limitSmtProductType") or []
+    if not isinstance(listed, list) or any(not isinstance(t, str) for t in listed):
+        raise JlcpcbAPIError(
+            f"{what} carries a limitSmtProductType that is not a list of text: "
+            f"{listed!r}"
+        )
+    ruled_out = tuple(t for t in listed if isinstance(t, str))
+    # The form renders the tips as HTML (~27900).
+    text = " ".join(html.unescape(_TAG.sub(" ", tips)).split()) if tips else ""
+    return limits.OrderLimitCheck(
+        status=_text(data, "checkStatus", what),
+        tips=text or None,
+        ruled_out=ruled_out,
+    )
+
+
+def _economic_list(client: WebClient) -> tuple[limits.EconomicEntry, ...]:
+    """JLCPCB's list of the orders Economic PCBA takes; it may be empty."""
+    what = "Economic PCBA list"
+    entries = _field(_limit(client, _ECONOMIC_LIST_PATH), "data", what)
+    if not isinstance(entries, list):
+        raise JlcpcbAPIError(f"{what} carries no data list")
+    parsed = []
+    for entry in entries:
+        if not isinstance(entry, dict) or any(
+            isinstance(v, (dict, list)) for v in entry.values()
+        ):
+            raise JlcpcbAPIError(f"{what} carries an entry that is not flat: {entry!r}")
+        parsed.append(
+            limits.EconomicEntry({k: limits.js_string(v) for k, v in entry.items()})
+        )
+    return tuple(parsed)
+
+
+def _gate_open(client: WebClient, gate: limits.Gate) -> bool:
+    what = f"the {gate} permission"
+    if gate is limits.Gate.HEAVY_COPPER:
+        answer = client.api_post(_PERMISSIONS_PATH, [_HEAVY_COPPER_CODE], host=CART_HOST)
+        return _flag(_object(answer, "data", what), _HEAVY_COPPER_CODE, what)
+    return _flag(_limit(client, _GATE_PATHS[gate]), "data", what)
+
+
+def _copper_restricted(client: WebClient) -> bool:
+    """Whether the server config restricts heavy copper.
+
+    efabb Fl (~24305) takes any value but "no" as on, a missing one included.
+    """
+    what = "server config"
+    answer = client.api_post(
+        _SERVER_CONFIG_PATH, [_COPPER_RESTRICTION_KEY], host=CART_HOST
+    )
+    # Its answer has no success field for WebClient to check.
+    if answer.get("code") != 200:
+        raise JlcpcbAPIError(
+            f"{what} answered code {answer.get('code')!r}: {answer.get('message')}"
+        )
+    value = _object(answer, "data", what).get(_COPPER_RESTRICTION_KEY)
+    if value is not None and not isinstance(value, str):
+        raise JlcpcbAPIError(f"{what} carries no text in {_COPPER_RESTRICTION_KEY}")
+    return (value or "").lower() != "no"
+
+
+def _order_limits(client: WebClient) -> limits.OrderLimits:
+    what = "order limits"
+    data = _object(_limit(client, _ORDER_LIMITS_PATH), "data", what)
+
+    def size(length: str, width: str) -> limits.Size:
+        return limits.Size(_number(data, length, what), _number(data, width, what))
+
+    def largest(prefix: str) -> limits.Size | None:
+        # efabb ie and ae (~11709-11735) set no limit when either is null.
+        length, width = f"{prefix}Length", f"{prefix}Width"
+        if _field(data, length, what) is None or _field(data, width, what) is None:
+            return None
+        return size(length, width)
+
+    return limits.OrderLimits(
+        gold_thickness_switch=_flag(data, "goldThicknessSwitch", what),
+        holiday=_text(data, "addOrderProhibitTechnologyFlag", what) == "yes",
+        smallest=size("minLength", "minWidth"),
+        smallest_chamfered=size("orderMinHypotenuseSizeY", "orderMinHypotenuseSizeX"),
+        economic_largest=largest("smtEconomyOrderMax"),
+        standard_largest=largest("smtStandardOrderMax"),
+    )
+
+
+def _copper_size_limits(client: WebClient) -> limits.CopperSizeLimits:
+    what = "copper size limits"
+    data = _object(_limit(client, _COPPER_SIZE_PATH), "data", what)
+
+    def limit(key: str) -> limits.CopperSizeLimit:
+        entry = _object(data, key, what)
+        return limits.CopperSizeLimit(
+            side_mm=_number(entry, "stencilSize", what),
+            copper_oz=_number(entry, "copper", what),
+        )
+
+    return limits.CopperSizeLimits(
+        outer=limit("outerCopperAndSizeLimit"), inner=limit("innerCopperAndSizeLimit")
+    )
+
+
+def _plate_size_limit(client: WebClient, pcba_type: str) -> limits.PlateSizeLimit:
+    what = "plate size limits"
+    response = client.api_get(
+        _PLATE_SIZE_PATH, _stamped({"pcbAType": pcba_type}), host=CART_HOST
+    )
+    data = _object(response, "data", what)
+    return limits.PlateSizeLimit(
+        smallest=limits.Size(
+            _number(data, "pcbMinLength", what), _number(data, "pcbMinWidth", what)
+        ),
+        largest=limits.Size(
+            _number(data, "pcbMaxLength", what), _number(data, "pcbMaxWidth", what)
+        ),
+    )
+
+
+def _assembly_max(client: WebClient) -> int | None:
+    what, key = "assembly limits", "smtPcbMaxStencilCounts"
+    data = _object(_limit(client, _ASSEMBLY_LIMIT_PATH), "data", what)
+    if _field(data, key, what) is None:
+        return None
+    return int(_number(data, key, what))
+
+
+def _offered_thicknesses(client: WebClient, config: ProjectConfig) -> list[float]:
+    """The thicknesses efabb Ya() offers the board: the details, with
+    chooseFlag, of the list's first entry for its material, order type and
+    layer count."""
+    what = "thickness list"
+    entries = _items(_limit(client, _THICKNESS_LIST_PATH), "data", what)
+    plate = config.payload[PCB_GOODS]["plateType"]
+    entry = next(
+        (
+            e
+            for e in entries
+            if _number(e, "plateType", what) == plate
+            and _number(e, "orderType", what) == _EXAMPLE_ORDER
+            and _number(e, "stencilLayer", what) == config.layers
+        ),
+        None,
+    )
+    if entry is None:
+        return []
+    return [
+        _number(detail, "stencilPly", what)
+        for detail in _items(entry, "details", what)
+        if _flag(detail, "chooseFlag", what)
+    ]
+
+
 def _upload_gerbers(client: WebClient, gerbers: OutputFile) -> Json:
     _unchanged(gerbers)
     response = client.api_upload(
@@ -477,13 +782,15 @@ def _detected(detection: Json, config: ProjectConfig) -> Detected:
 
 
 def _draft_form(
-    config: ProjectConfig, upload: Json, detection: Json, detected: Detected
+    config: ProjectConfig, upload: Json, detection: Json, rails: limits.Rails
 ) -> Json:
     """The form state ``temp/pcbGoods/add`` takes, as the mapping above says."""
     form = _template(_DRAFT_TEMPLATE)
     goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
     goods.update(config.payload[PCB_GOODS])
-    _object(form, SMT_GOODS, _DRAFT_TEMPLATE).update(config.payload[SMT_GOODS])
+    _object(form, SMT_GOODS, _DRAFT_TEMPLATE).update(
+        config.payload[SMT_GOODS] | _growth(rails)
+    )
     goods["fileMsg"] = _merged(_object(goods, "fileMsg", _DRAFT_TEMPLATE), upload)
     message = _merged(_object(goods, "pcbMsg", _DRAFT_TEMPLATE), detection)
     message["resultJson"] = _result_json(detection)
@@ -492,13 +799,23 @@ def _draft_form(
         goods[name] = _field(upload, key, "gerber upload")
     for name, key in _FROM_DETECTION.items():
         goods[name] = _field(detection, key, "gerber detection")
-    goods.update(_stencil_size(detected))
+    goods.update(_board_size(rails))
     return form
 
 
-def _stencil_size(detected: Detected) -> Json:
-    size = {"pcsLength": detected["lengthMm"], "pcsWidth": detected["widthMm"]}
-    return {name: size[key] for name, key in _BOARD_SIZE.items()}
+def _growth(rails: limits.Rails) -> Json:
+    return {
+        "increaseLength": limits.js_number(rails.added.length_mm),
+        "increaseWidth": limits.js_number(rails.added.width_mm),
+    }
+
+
+def _board_size(rails: limits.Rails) -> Json:
+    return (
+        dict.fromkeys(_BOARD_LENGTH, limits.js_number(rails.ordered.length_mm))
+        | dict.fromkeys(_BOARD_WIDTH, limits.js_number(rails.ordered.width_mm))
+        | _growth(rails)
+    )
 
 
 def _merged(template: Json, values: Json) -> Json:
@@ -552,6 +869,7 @@ def _analyse(
     cpl_no: str,
     build_time: JsonValue,
     auto_confirm: JsonValue,
+    rails: limits.Rails,
 ) -> _Analysis:
     """Run JLCPCB's BOM matching on the uploaded BOM and CPL.
 
@@ -584,6 +902,7 @@ def _analyse(
     sent.update(
         config.payload[SMT_GOODS]
         | files
+        | _growth(rails)
         | {
             "bomParsingTaskId": task_id,
             "pcbAchieveTime": build_time,
@@ -787,7 +1106,7 @@ def _price(
     goods_id: str,
     bom_no: str,
     cpl_no: str,
-    detected: Detected,
+    rails: limits.Rails,
 ) -> None:
     """Quote the PCB and the assembly for the draft as it stands.
 
@@ -802,7 +1121,7 @@ def _price(
     body["smtGoodRequest"] = (
         _object(stored, SMT_CACHE, "read-back")
         | _object(body, "smtGoodRequest", _PRICE_TEMPLATE)
-        | _stencil_size(detected)
+        | _board_size(rails)
         | {
             "bomSmtFileUuid": bom_no,
             "bomFileNo": bom_no,

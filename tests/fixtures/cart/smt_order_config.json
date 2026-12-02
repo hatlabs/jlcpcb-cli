@@ -1,0 +1,40 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": [
+    {
+      "plateType": 1,
+      "stencilLayer": 2,
+      "stencilPly": 1.6,
+      "maxStencilCounts": 30,
+      "adornColor": "Green",
+      "adornBestrow": "1,2,3",
+      "adornPut": "HASL(with lead),LeadFree HASL-RoHS,ENIG-RoHS",
+      "cuprumThickness": "1",
+      "halfHole": "no",
+      "goldFingerBevel": "0",
+      "selectPatch": 1,
+      "smallestHole": "",
+      "minLengthWidth": "",
+      "maxLengthWidth": ""
+    },
+    {
+      "plateType": 1,
+      "stencilLayer": 4,
+      "stencilPly": 1.6,
+      "maxStencilCounts": 30,
+      "adornColor": "Green",
+      "adornBestrow": "2,3",
+      "adornPut": "HASL(with lead),LeadFree HASL-RoHS,ENIG-RoHS",
+      "cuprumThickness": "1",
+      "halfHole": "no",
+      "goldFingerBevel": "0",
+      "selectPatch": 1,
+      "smallestHole": "0.3mm/(0.4/0.45mm)",
+      "minLengthWidth": "1x1",
+      "maxLengthWidth": "40x40"
+    }
+  ]
+}
