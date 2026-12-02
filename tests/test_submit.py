@@ -338,6 +338,7 @@ _CONFIRM_GATE = f"{_CORE}/order/getSmtConfirmFileOpenCustomer"
 _STORAGE_GATE = f"{_CORE}/bomMatchRecordController/checkWhiteList/smt_fixture_storage"
 _PERMISSIONS = f"{_CORE}/clientAuth/checkWhiteByCodeList"
 _SERVER_CONFIG = "/overseas-basic-data/v1/config/getConfigValueList"
+_ECONOMIC_LIST = f"{_CORE}/order/getSmtOrderConfig"
 _RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 
 # A HALSPA run's calls up to the gerber upload: the session check, then the
@@ -500,6 +501,7 @@ def _responses(analysis: dict) -> dict:
         _STORAGE_GATE: _fixture("gate_storage"),
         _PERMISSIONS: _fixture("gate_heavy_copper"),
         _SERVER_CONFIG: _fixture("copper_restriction"),
+        _ECONOMIC_LIST: _fixture("smt_order_config"),
     }
 
 
@@ -1852,6 +1854,86 @@ class TestAccountGates:
         client.responses[path]["data"] = data
 
         with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
+def _economic_run(tmp_path: Path):
+    return _assembly_run(tmp_path, _ECONOMIC, cpl=_TOP_CPL, **_ECONOMIC_CACHE)
+
+
+def _four_layer_economic(client: FakeClient) -> dict:
+    (entry,) = [
+        e for e in client.responses[_ECONOMIC_LIST]["data"] if e["stencilLayer"] == 4
+    ]
+    return entry
+
+
+def _refused_before_draft(client: FakeClient, config) -> str:
+    with pytest.raises(ConfigError) as raised:
+        submit.submit(client, config)
+    assert _UPLOAD_GERBER in client.paths()
+    assert _ADD not in client.paths()
+    return str(raised.value)
+
+
+_NO_ECONOMIC = 'pcba.type: "Economic" is not offered for this board; set "Standard"'
+
+
+class TestEconomicList:
+    def test_economic_board_the_list_takes_passes(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+
+        assert submit.submit(client, config).ready
+        paths = client.paths()
+        assert paths.count(_ECONOMIC_LIST) == 1
+        assert paths.index(_ECONOMIC_LIST) < paths.index(_UPLOAD_GERBER)
+
+    def test_standard_makes_no_economic_list_call(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert _ECONOMIC_LIST not in client.paths()
+
+    def test_empty_list_offers_no_economic(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        client.responses[_ECONOMIC_LIST]["data"] = []
+
+        assert _NO_ECONOMIC in _refused_before_upload(client, config)
+
+    def test_list_without_an_entry_for_the_board_fails_naming_standard(
+        self, tmp_path
+    ):
+        client, config = _economic_run(tmp_path)
+        _four_layer_economic(client)["adornBestrow"] = "1,2"
+
+        assert _NO_ECONOMIC in _refused_before_upload(client, config)
+
+    def test_quantity_above_the_entrys_maximum_fails_naming_standard(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        _four_layer_economic(client)["maxStencilCounts"] = 4
+
+        assert (
+            'pcba.type: "Economic" takes at most 4 of these boards, and '
+            'pcb.quantity is 5; set "Standard"'
+        ) in _refused_before_upload(client, config)
+
+    def test_board_above_the_entrys_size_fails_after_detection(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        _four_layer_economic(client)["maxLengthWidth"] = "25x19"
+
+        assert (
+            'pcba.type: "Economic" is not offered for a 255.3 x 194.34 mm board; '
+            'set "Standard"'
+        ) in _refused_before_draft(client, config)
+
+    def test_entry_of_another_shape_is_an_error(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        client.responses[_ECONOMIC_LIST]["data"] = {"stencilLayer": 4}
+
+        with pytest.raises(JlcpcbAPIError, match="Economic PCBA list"):
             submit.submit(client, config)
 
         assert _UPLOAD_GERBER not in client.paths()

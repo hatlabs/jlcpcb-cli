@@ -64,6 +64,7 @@ _GATE_PATHS = {
         f"{_CORE}/bomMatchRecordController/checkWhiteList/smt_fixture_storage"
     ),
 }
+_ECONOMIC_LIST_PATH = f"{_CORE}/order/getSmtOrderConfig"
 _SERVER_CONFIG_PATH = "/overseas-basic-data/v1/config/getConfigValueList"
 # efabb (~29813): the permission code of heavy copper.
 _HEAVY_COPPER_CODE = "cuprum_thickness_limit"
@@ -259,7 +260,7 @@ def submit(
     progress("Checking the session")
     client.api_get(_SESSION_PATH, _stamped({}), host=CART_HOST)
     progress("Checking the order against JLCPCB's limits")
-    _check_before_upload(client, config)
+    answers = _check_before_upload(client, config)
     progress("Uploading gerbers")
     upload = _upload_gerbers(client, config.gerbers)
     file_id = _text(upload, "fileId", "gerber upload")
@@ -267,6 +268,7 @@ def submit(
     detection = _detect(client, file_id)
     detected = _detected(detection, config)
     report["detected"] = detected
+    _check_after_detection(config, answers, detected)
     form = _draft_form(config, upload, detection, detected)
     draft = _Draft(_draft_url(file_id), report)
     report["draftUrl"] = draft.url
@@ -447,7 +449,17 @@ def _refused(config: ProjectConfig, problems: Sequence[str]) -> ConfigError:
     return ConfigError(f"{config.path}:\n" + "\n".join(f"  {p}" for p in problems))
 
 
-def _check_before_upload(client: WebClient, config: ProjectConfig) -> None:
+@dataclass(frozen=True, slots=True)
+class _Answers:
+    """What stage B read that stage C judges the board's size against."""
+
+    # The form state the limits judge: the draft template's with the
+    # config's options.
+    form: Json
+    economic: tuple[limits.EconomicEntry, ...]
+
+
+def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     """Stage B: the config against JLCPCB's limits that need no board size.
 
     Raises ConfigError naming every problem.
@@ -458,6 +470,11 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> None:
     s = config.options
     open_gates = {gate: _gate_open(client, gate) for gate in limits.gates_needed(s)}
     restricted = limits.copper_restriction_applies(s) and _copper_restricted(client)
+    economic = _economic_list(client) if s["pcba.type"] == "Economic" else ()
+    form = (
+        _object(_template(_DRAFT_TEMPLATE), PCB_GOODS, _DRAFT_TEMPLATE)
+        | config.payload[PCB_GOODS]
+    )
     problems = (
         limits.thickness_problems(offered, order, s)
         + limits.holiday_problems(order, s)
@@ -465,9 +482,44 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> None:
         + limits.assembly_quantity_problems(max_boards, s)
         + limits.gate_problems(open_gates, s)
         + limits.copper_restriction_problems(restricted, s)
+        + limits.economic_problems(economic, form, s)
     )
     if problems:
         raise _refused(config, problems)
+    return _Answers(form=form, economic=economic)
+
+
+def _check_after_detection(
+    config: ProjectConfig, answers: _Answers, detected: Detected
+) -> None:
+    """Stage C: the board's size against JLCPCB's limits.
+
+    Raises ConfigError naming every problem.
+    """
+    size = limits.Size(detected["lengthMm"], detected["widthMm"])
+    problems = limits.economic_problems(
+        answers.economic, answers.form, config.options, size
+    )
+    if problems:
+        raise _refused(config, problems)
+
+
+def _economic_list(client: WebClient) -> tuple[limits.EconomicEntry, ...]:
+    """JLCPCB's list of the orders Economic PCBA takes; it may be empty."""
+    what = "Economic PCBA list"
+    entries = _field(_limit(client, _ECONOMIC_LIST_PATH), "data", what)
+    if not isinstance(entries, list):
+        raise JlcpcbAPIError(f"{what} carries no data list")
+    parsed = []
+    for entry in entries:
+        if not isinstance(entry, dict) or any(
+            isinstance(v, (dict, list)) for v in entry.values()
+        ):
+            raise JlcpcbAPIError(f"{what} carries an entry that is not flat: {entry!r}")
+        parsed.append(
+            limits.EconomicEntry({k: limits.js_string(v) for k, v in entry.items()})
+        )
+    return tuple(parsed)
 
 
 def _gate_open(client: WebClient, gate: limits.Gate) -> bool:

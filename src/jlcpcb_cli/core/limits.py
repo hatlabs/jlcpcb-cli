@@ -11,11 +11,13 @@ Citations follow form_options: ``efabb`` is the form bundle
 """
 
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 
-from jlcpcb_cli.core.form_options import Selection, outer_copper_weights
+from jlcpcb_cli.core.form_options import JsonValue, Selection, outer_copper_weights
 
 # efabb stencilPlyDisabled() (~35601): while the holiday restrictions are on,
 # thicknesses up to 0.6 mm are disabled.
@@ -114,6 +116,25 @@ _GATED = (
 
 
 @dataclass(frozen=True, slots=True)
+class Size:
+    """A board's or panel's size."""
+
+    length_mm: float
+    width_mm: float
+
+    def __str__(self) -> str:
+        return f"{self.length_mm:g} x {self.width_mm:g} mm"
+
+
+@dataclass(frozen=True, slots=True)
+class EconomicEntry:
+    """An order Economic PCBA takes: an entry of ``order/getSmtOrderConfig``,
+    each field as JavaScript's String() gives it, as efabb ka() compares it."""
+
+    fields: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
 class OrderLimits:
     """What ``order/getOrderMaxDimensions`` gives the form."""
 
@@ -179,6 +200,173 @@ def copper_restriction_problems(restricted: bool, s: Selection) -> list[str]:
         f"board of {thickness:.1f} mm while JLCPCB restricts heavy copper; "
         "choose one of: " + ", ".join(f"{w:g}" for w in offered)
     ]
+
+
+def js_string(value: JsonValue) -> str:
+    """``value`` as JavaScript's String() gives it."""
+    match value:
+        case None:
+            return "null"
+        case bool():
+            return "true" if value else "false"
+        case float() if value.is_integer():
+            return str(int(value))
+        case int() | float():
+            return repr(value)
+        case str():
+            return value
+        case _:
+            return json.dumps(value, ensure_ascii=False)
+
+
+_LEADING_INT = re.compile(r"\s*([+-]?\d+)")
+
+
+def _parse_int(text: str) -> int | None:
+    """JavaScript's parseInt(), with None for NaN."""
+    match = _LEADING_INT.match(text)
+    return int(match.group(1)) if match else None
+
+
+def _number_or_zero(text: str) -> Decimal:
+    """JavaScript's ``Number(text) || 0``."""
+    try:
+        number = Decimal(text.strip() or "0")
+    except InvalidOperation:
+        return Decimal(0)
+    return number if number.is_finite() else Decimal(0)
+
+
+# efabb ka() (~27461): fields that list the values an entry takes.
+_LISTED = ("adornBestrow", "adornPut", "cuprumThickness")
+_SIZE_FIELDS = ("minLengthWidth", "maxLengthWidth")
+# efabb ka() takes the size fields in cm.
+_MM_PER_CM = 10
+_ECONOMIC_FROM_LAYERS_WITH_HOLE = 4
+
+
+def _economic_panel(form: Mapping[str, JsonValue], size: Size) -> tuple[Decimal, Decimal]:
+    """The two sides efabb ka() (~27465-27471) judges.
+
+    Panel by Customer with columns and rows multiplies them by the width
+    and length; any other order takes the panel, which for the delivery
+    formats the config offers is the board.
+    """
+    columns = form.get("customerSestencilX")
+    rows = form.get("customerSestencilY")
+    if columns and rows and js_string(form.get("customerSestencilType")) == "2":
+        return (
+            _number_or_zero(js_string(columns)) * Decimal(str(size.width_mm)),
+            _number_or_zero(js_string(rows)) * Decimal(str(size.length_mm)),
+        )
+    return Decimal(str(size.length_mm)), Decimal(str(size.width_mm))
+
+
+def _smallest_hole(form: Mapping[str, JsonValue]) -> str | None:
+    """The chosen minimum via hole size, as efabb ka() reads it."""
+    active = form.get("advancedOptionsActive")
+    for option in active if isinstance(active, list) else []:
+        if isinstance(option, dict) and option.get("serviceConfigCode") == "MVHC":
+            show = option.get("configOptionShow")
+            return show.lower() if isinstance(show, str) else None
+    return None
+
+
+def _takes(
+    entry: EconomicEntry,
+    form: Mapping[str, JsonValue],
+    size: Size | None,
+    *,
+    quantity: bool,
+) -> bool:
+    """Whether the entry takes the order, as efabb ka() (~27456-27540) judges.
+
+    Without ``size`` the size fields are passed over; without ``quantity``,
+    maxStencilCounts is.
+    """
+    for key, wanted in entry.fields.items():
+        if key == "maxStencilCounts" and not quantity:
+            continue
+        if key in _SIZE_FIELDS and size is None:
+            continue
+        sent = form.get(key)
+        value = "" if sent is None else js_string(sent)
+        if key == "stencilPly" and "." not in wanted:
+            wanted += ".0"
+        match key:
+            case "maxStencilCounts":
+                boards = _parse_int(js_string(form.get("stencilCounts")))
+                most = _parse_int(wanted)
+                ok = boards is not None and most is not None and boards <= most
+            case "smallestHole":
+                layers = _parse_int(js_string(form.get("stencilLayer"))) or 0
+                hole = _smallest_hole(form)
+                ok = (
+                    layers < _ECONOMIC_FROM_LAYERS_WITH_HOLE
+                    or not wanted
+                    or (hole is not None and hole in wanted)
+                )
+            case _ if key in _LISTED:
+                ok = value in wanted if wanted else wanted == value
+            case "minLengthWidth" | "maxLengthWidth":
+                if not wanted:
+                    continue
+                sides = wanted.split("x")
+                # efabb breaks out of the entry on a size it cannot read.
+                if len(sides) != 2 or size is None:
+                    return False
+                a, b = (_number_or_zero(side) * _MM_PER_CM for side in sides)
+                n, r = _economic_panel(form, size)
+                if key == "minLengthWidth":
+                    ok = (n >= a and r >= b) or (r >= a and n >= b)
+                else:
+                    ok = (n <= a and r <= b) or (r <= a and n <= b)
+            case "selectPatch":
+                ok = not (form.get("patchType") == "no" and wanted != "1")
+            case "halfHole":
+                ok = wanted == form.get("castellatedHoles")
+            case "goldFingerBevel":
+                bevel = form.get("goldFingerBevel")
+                beveled = isinstance(bevel, (int, float)) and bevel >= 1
+                ok = wanted == ("1" if beveled else "0")
+            case _:
+                ok = wanted != "" and wanted == value
+        if not ok:
+            return False
+    return True
+
+
+def economic_problems(
+    entries: Sequence[EconomicEntry],
+    form: Mapping[str, JsonValue],
+    s: Selection,
+    size: Size | None = None,
+) -> list[str]:
+    """Economic PCBA against JLCPCB's list of the orders it takes.
+
+    efabb wa() (~27566) and ka() set isCanSmt, without which the Economic
+    button is disabled (~13166): no entry of the list may take the order,
+    and an empty list takes none. ``form`` is the form state; without
+    ``size`` the size fields are passed over.
+    """
+    if s["pcba.type"] != "Economic":
+        return []
+    if any(_takes(e, form, size, quantity=True) for e in entries):
+        return []
+    economic = 'pcba.type: "Economic"'
+    most = [
+        n
+        for e in entries
+        if _takes(e, form, size, quantity=False)
+        and (n := _parse_int(e.fields.get("maxStencilCounts", ""))) is not None
+    ]
+    if most:
+        return [
+            f"{economic} takes at most {max(most)} of these boards, and "
+            f'pcb.quantity is {s["pcb.quantity"]}; set "Standard"'
+        ]
+    board = "this board" if size is None else f"a {size} board"
+    return [f'{economic} is not offered for {board}; set "Standard"']
 
 
 def _thicknesses(values: Sequence[float]) -> str:
