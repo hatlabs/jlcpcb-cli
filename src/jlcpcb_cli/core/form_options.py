@@ -747,6 +747,17 @@ def _assembly_side(s: Selection) -> str | None:
     return None
 
 
+def _economic_osp(s: Selection) -> str | None:
+    # efabb (~27995-27997) switches pcbAType to 0, Standard, when adornPut is
+    # "OSP".
+    if s["pcba.type"] == "Economic" and s["pcb.surface_finish"] == "OSP":
+        return (
+            'pcba.type: "Economic" is not offered with pcb.surface_finish '
+            '"OSP"; set "Standard"'
+        )
+    return None
+
+
 def _storage(key: str, s: Selection) -> str | None:
     # efabb disables storage's Yes for Economic (~13712, ~13772) and clears
     # both flags on choosing it (~12113): "Stencil Storage is only available
@@ -968,6 +979,7 @@ _RULES = (
         _electrical_test_castellated,
     ),
     Rule(("pcba.type", "pcba.side"), _assembly_side),
+    Rule(("pcb.surface_finish", "pcba.type"), _economic_osp),
     Rule(("pcb.quantity", "pcba.type", "pcba.quantity"), _assembly_quantity),
     Rule(
         ("pcba.type", "pcba.stencil_storage"),

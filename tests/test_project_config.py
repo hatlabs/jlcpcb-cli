@@ -779,6 +779,41 @@ class TestCrossOptionRules:
 
         assert "pcba.side" in _load_error(tmp_path, config)
 
+    def test_economic_assembly_of_an_osp_board_needs_standard(self, tmp_path):
+        config = _halspa()
+        del config["pcba"]["fiducials"]
+        config["pcb"]["surface_finish"] = "OSP"
+        config["pcba"].update(
+            type="Economic", side="Top Side", tooling_holes="Added by JLCPCB"
+        )
+
+        assert _problems(tmp_path, config) == [
+            'pcba.type: "Economic" is not offered with pcb.surface_finish '
+            '"OSP"; set "Standard"'
+        ]
+
+    def test_standard_assembly_of_an_osp_board_loads(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["surface_finish"] = "OSP"
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["adornPut"] == "OSP"
+        assert loaded.payload["smtGoodsParam"]["pcbAType"] == 0
+
+    @pytest.mark.parametrize("finish", ["HASL(with lead)", "LeadFree HASL", "ENIG"])
+    def test_economic_assembly_of_other_finishes_loads(self, tmp_path, finish):
+        config = _board(4, 1.6, surface_finish=finish)
+        del config["pcba"]["fiducials"]
+        config["pcba"].update(
+            type="Economic", side="Top Side", tooling_holes="Added by JLCPCB"
+        )
+        cpl = _CPL_HEADER + "R1,1,1,T,0\r\n"
+
+        loaded = load_project_config(_project(tmp_path, config, cpl=cpl))
+
+        assert loaded.payload["smtGoodsParam"]["pcbAType"] == 1
+
     def test_pcba_quantity_above_the_pcb_quantity_is_rejected(self, tmp_path):
         config = _halspa()
         config["pcba"]["quantity"] = 10
