@@ -174,9 +174,30 @@ class TestCompareReadback:
             ),
         )
 
+    @pytest.mark.parametrize(
+        ("value", "code"),
+        [
+            (1, "过孔盖油"),
+            (2, "过孔开窗"),
+            (3, "过孔塞油"),
+            (4, "过孔塞树脂"),
+            (5, "过孔塞铜浆"),
+        ],
+    )
+    def test_via_covering_is_compared_with_its_stored_code(self, value, code):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"]["adornBestrow"] = value
+        stored = _stored()
+        stored["pcbGoods"]["adornBestrow"] = code
+
+        check = compare_readback(sent, stored)
+
+        assert check.mismatches == ()
+        assert check.unverified == ()
+
     def test_value_without_a_known_code_is_unverified(self):
         sent = copy.deepcopy(_SENT)
-        sent["pcbGoods"]["adornBestrow"] = 1
+        sent["pcbGoods"]["adornBestrow"] = 6
 
         check = compare_readback(sent, _STORED)
 
@@ -312,6 +333,21 @@ def test_every_option_is_checked_by_the_read_back():
         assert any(
             sent == f or sent.startswith(f + ".") for f in fields for sent in checked
         ), option.key
+
+
+def test_every_recoded_value_an_option_sends_has_a_code():
+    for path, readback in READBACK.items():
+        if readback.stored is not Stored.RECODED or readback.sent is None:
+            continue
+        for option in OPTIONS:
+            if not isinstance(option.values, Choices):
+                continue
+            for fields in option.values.by_value.values():
+                if readback.sent in fields:
+                    assert fields[readback.sent] in readback.recoding, (
+                        option.key,
+                        path,
+                    )
 
 
 def test_flatten_readback_names_the_stored_fields_by_path():

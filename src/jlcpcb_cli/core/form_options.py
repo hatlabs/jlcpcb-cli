@@ -160,6 +160,10 @@ class Option:
     key: str
     values: Choices | Count | AssemblyQuantity
     when: Condition | None = None
+    # Whether it changes the board or what is delivered: a stored field of
+    # such an option that the read-back cannot check fails the run; one of
+    # any other option is a warning.
+    changes_board: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -448,10 +452,12 @@ OPTIONS: tuple[Option, ...] = (
             _pcba(fiducials="no"),
         ),
     ),
-    # efabb ConfirmPartsPlacement buttons (i18n_shared_411): confirmFile.
+    # efabb ConfirmPartsPlacement buttons (i18n_shared_411): confirmFile. It
+    # chooses the order's workflow, not the board.
     Option(
         "pcba.confirm_parts_placement",
         Choices({False: _pcba(confirmFile=False), True: _pcba(confirmFile=True)}),
+        changes_board=False,
     ),
 )
 
@@ -822,8 +828,18 @@ READBACK: dict[str, Readback] = {
     f"{PCB_GOODS}.isAddCustomerCode": Readback(
         Stored.RECODED, f"{PCB_GOODS}.isAddCustomerCode", {"no": "nocode"}
     ),
+    # Codes from drafts replayed on 2026-12-02. Value 2 has the same code at
+    # 6 layers, where the form labels it Epoxy Filled & Untented.
     f"{PCB_GOODS}.adornBestrow": Readback(
-        Stored.RECODED, f"{PCB_GOODS}.adornBestrow", {3: "过孔塞油"}
+        Stored.RECODED,
+        f"{PCB_GOODS}.adornBestrow",
+        {
+            1: "过孔盖油",
+            2: "过孔开窗",
+            3: "过孔塞油",
+            4: "过孔塞树脂",
+            5: "过孔塞铜浆",
+        },
     ),
     f"{PCB_GOODS}.goodsType": Readback(
         Stored.RECODED, f"{PCB_GOODS}.goodsType", {4: 1}

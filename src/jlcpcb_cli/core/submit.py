@@ -626,8 +626,9 @@ def _read_back(
 ) -> Json:
     """Read the draft's stored options and check them against those sent.
 
-    Adds the stored options and the form-change warnings to the report, then
-    raises if a stored value differs from the sent one.
+    Adds the stored options and the warnings to the report, then raises if
+    a stored value differs from the sent one, a section is missing, or a
+    field of an option that changes the board could not be checked.
     """
     response = client.api_get(
         _READ_BACK_PATH, _stamped({"fileAccessId": file_id}), host=CART_HOST
@@ -640,6 +641,16 @@ def _read_back(
         key: {path: fields[path] for path in paths if path in fields}
         for key, paths in reads.items()
     }
+    owners: dict[str, list[str]] = {}
+    for key, paths in reads.items():
+        for path in paths:
+            owners.setdefault(path, []).append(key)
+    board_keys = {option.key for option in OPTIONS if option.changes_board}
+    unchecked = [
+        path
+        for path in check.unverified
+        if any(key in board_keys for key in owners.get(path, []))
+    ]
     report["warnings"] += [
         f"{path}: JLCPCB stores a field the CLI does not know; its order form "
         "may have changed, so check the draft and update the CLI"
@@ -648,18 +659,20 @@ def _read_back(
     report["warnings"] += [
         f"{path}: could not be checked against what was sent"
         for path in check.unverified
+        if path not in unchecked
     ]
-    owners: dict[str, list[str]] = {}
-    for key, paths in reads.items():
-        for path in paths:
-            owners.setdefault(path, []).append(key)
-    problems = [_mismatch(m, owners) for m in check.mismatches] + [
-        f"the read-back has no {section}" for section in check.absent_sections
-    ]
+    problems = (
+        [_mismatch(m, owners) for m in check.mismatches]
+        + [
+            f"{_named(path, owners)}: could not be checked against what was sent"
+            for path in unchecked
+        ]
+        + [f"the read-back has no {section}" for section in check.absent_sections]
+    )
     if problems:
         raise JlcpcbAPIError(
-            "JLCPCB's stored options differ from those sent:\n"
-            + "\n".join(f"  {p}" for p in problems)
+            "JLCPCB's stored options differ from those sent or could not be "
+            "checked:\n" + "\n".join(f"  {p}" for p in problems)
         )
     return stored
 
@@ -684,9 +697,14 @@ def _within(path: str, field: str) -> bool:
     return path == field or path.startswith(f"{field}.")
 
 
+def _named(path: str, owners: Mapping[str, list[str]]) -> str:
+    """The read-back path, after the config keys that set it."""
+    keys = ", ".join(owners.get(path, []))
+    return f"{keys} ({path})" if keys else path
+
+
 def _mismatch(mismatch: Mismatch, owners: Mapping[str, list[str]]) -> str:
-    keys = ", ".join(owners.get(mismatch.field, []))
-    name = f"{keys} ({mismatch.field})" if keys else mismatch.field
+    name = _named(mismatch.field, owners)
     sent = _show(mismatch.sent)
     if mismatch.expected != mismatch.sent:
         sent += f", stored as {_show(mismatch.expected)}"
