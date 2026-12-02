@@ -1,0 +1,217 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": [
+    {
+      "serviceConfigCode": "mvhc",
+      "serviceConfigAccessId": "svc-mvhc",
+      "serviceConfigShow": "Min via hole size/diameter",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-mvhc-01",
+          "configOptionShow": "0.3mm/(0.4/0.45mm)"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "OR_BR",
+      "serviceConfigAccessId": "svc-or-br",
+      "serviceConfigShow": "order_plate_brand",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-or-br-01",
+          "configOptionShow": "No"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "BVH",
+      "serviceConfigAccessId": "svc-bvh",
+      "serviceConfigShow": "Blind Slots",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-bvh-01",
+          "configOptionShow": "No"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "VAPG",
+      "serviceConfigAccessId": "svc-vapg",
+      "serviceConfigShow": "Via Plating Method",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-vapg-01",
+          "configOptionShow": "Not Specified"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "PTH",
+      "serviceConfigAccessId": "svc-pth",
+      "serviceConfigShow": "Press-Fit Hole",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-pth-01",
+          "configOptionShow": "No"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "4WKT",
+      "serviceConfigAccessId": "svc-4wkt",
+      "serviceConfigShow": "4-Wire Kelvin Test",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-4wkt-01",
+          "configOptionShow": "No"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "FT155",
+      "serviceConfigAccessId": "svc-ft155",
+      "serviceConfigShow": "Material Type",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ft155-01",
+          "configOptionShow": "FR4-Standard TG 135-140"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "PPBP",
+      "serviceConfigAccessId": "svc-ppbp",
+      "serviceConfigShow": "Paper between PCBs",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ppbp-01",
+          "configOptionShow": "No"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "AQ",
+      "serviceConfigAccessId": "svc-aq",
+      "serviceConfigShow": "Appearance Quality",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-aq-01",
+          "configOptionShow": "IPC Class 2 Standard"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "CPF",
+      "serviceConfigAccessId": "svc-cpf",
+      "serviceConfigShow": "Confirm Production file",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-cpf-01",
+          "configOptionShow": "No"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "SI_TE",
+      "serviceConfigAccessId": "svc-si-te",
+      "serviceConfigShow": "Silkscreen Technology",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-si-te-01",
+          "configOptionShow": "Ink-jet Printing Silkscreen"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "PK_BOX",
+      "serviceConfigAccessId": "svc-pk-box",
+      "serviceConfigShow": "Package Box",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-pk-box-01",
+          "configOptionShow": "With JLCPCB logo"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "IR",
+      "serviceConfigAccessId": "svc-ir",
+      "serviceConfigShow": "Inspection Report",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ir-01",
+          "configOptionShow": "No"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "BOT",
+      "serviceConfigAccessId": "svc-bot",
+      "serviceConfigShow": "Board Outline Tolerance",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-bot-01",
+          "configOptionShow": "±0.2mm(Regular)"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "ME_TR",
+      "serviceConfigAccessId": "svc-me-tr",
+      "serviceConfigShow": "Edge Plating",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-me-tr-01",
+          "configOptionShow": "No"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "N2B",
+      "serviceConfigAccessId": "svc-n2b",
+      "serviceConfigShow": "Need 2D Barcode",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-n2b-01",
+          "configOptionShow": "Don't Add"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "UL",
+      "serviceConfigAccessId": "svc-ul",
+      "serviceConfigShow": "UL Marking",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ul-01",
+          "configOptionShow": "No"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "CKHE",
+      "serviceConfigAccessId": "svc-ckhe",
+      "serviceConfigShow": "Countersink Hole",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ckhe-01",
+          "configOptionShow": "No"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "BKDG",
+      "serviceConfigAccessId": "svc-bkdg",
+      "serviceConfigShow": "Backdrill",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-bkdg-01",
+          "configOptionShow": "No"
+        }
+      ]
+    }
+  ]
+}

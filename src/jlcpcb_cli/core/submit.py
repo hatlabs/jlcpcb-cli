@@ -70,6 +70,7 @@ _ECONOMIC_LIST_PATH = f"{_CORE}/order/getSmtOrderConfig"
 _COPPER_SIZE_PATH = f"{_CORE}/order/queryPcbConfigProcessLimit"
 _PLATE_SIZE_PATH = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
 _ORDER_LIMIT_CHECK_PATH = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
+_SERVICE_LIST_PATH = f"{_CORE}/shoppingCart/quereyOrderService"
 _SERVER_CONFIG_PATH = "/overseas-basic-data/v1/config/getConfigValueList"
 # efabb (~29813): the permission code of heavy copper.
 _HEAVY_COPPER_CODE = "cuprum_thickness_limit"
@@ -94,6 +95,12 @@ _TAG = re.compile(r"<[^>]*>")
 # efabb ba() (~27349): an example order, as the template's orderType
 # "example" is, takes the thickness list's entries of orderType 1.
 _EXAMPLE_ORDER = 1
+# The draft's services the quote leaves out, as efabb fr() (~28926) does.
+# vl() (~34423) then adds N2B's "不增加" option back to the form's quote;
+# the CLI leaves it out, which JLCPCB's quote accepts, and the form's add
+# gives N2B a fee of 0 when the quote lists none (~32773). Unit 4b replaces
+# this with fr()'s choice of services by board.
+_NOT_QUOTED = ("QRCPT", "2DBS", "N2B")
 
 # Where the draft's form state takes the run's values: U is the gerber
 # upload's data, D the detection's. Found by comparing the HALSPA form state
@@ -481,7 +488,8 @@ def _refused(config: ProjectConfig, problems: Sequence[str]) -> ConfigError:
 
 @dataclass(frozen=True, slots=True)
 class _Answers:
-    """What stage B read that stage C judges the board's size against."""
+    """What stage B read that stage C judges the board's size against and
+    quotes with."""
 
     # The form state the limits judge: the draft template's with the
     # config's options.
@@ -490,12 +498,16 @@ class _Answers:
     copper: limits.CopperSizeLimits
     plates: tuple[limits.PlateSizeLimit, ...]
     economic: tuple[limits.EconomicEntry, ...]
+    # The quote's entry for each service the draft sends.
+    services: tuple[Json, ...]
 
 
 def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
-    """Stage B: the config against JLCPCB's limits that need no board size.
+    """Stage B: the config against JLCPCB's limits that need no board size,
+    and the draft's services against JLCPCB's service list.
 
-    Raises ConfigError naming every problem.
+    Raises ConfigError naming every problem with the config, and
+    JlcpcbAPIError naming every service the list lacks.
     """
     order = _order_limits(client)
     max_boards = _assembly_max(client)
@@ -512,10 +524,8 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     open_gates = {gate: _gate_open(client, gate) for gate in limits.gates_needed(s)}
     restricted = limits.copper_restriction_applies(s) and _copper_restricted(client)
     economic = _economic_list(client) if s["pcba.type"] == "Economic" else ()
-    form = (
-        _object(_template(_DRAFT_TEMPLATE), PCB_GOODS, _DRAFT_TEMPLATE)
-        | config.payload[PCB_GOODS]
-    )
+    template = _template(_DRAFT_TEMPLATE)
+    form = _object(template, PCB_GOODS, _DRAFT_TEMPLATE) | config.payload[PCB_GOODS]
     problems = (
         limits.thickness_problems(offered, order, s)
         + limits.holiday_problems(order, s)
@@ -527,9 +537,70 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     )
     if problems:
         raise _refused(config, problems)
-    return _Answers(
-        form=form, order=order, copper=copper, plates=plates, economic=economic
+    services = _quoted_services(
+        client, _items(template, "orderServiceAddCartVos", _DRAFT_TEMPLATE)
     )
+    return _Answers(
+        form=form,
+        order=order,
+        copper=copper,
+        plates=plates,
+        economic=economic,
+        services=services,
+    )
+
+
+def _quoted_services(client: WebClient, sent: Sequence[Json]) -> tuple[Json, ...]:
+    """The quote's entry for each of the draft's services, with the ids
+    JLCPCB's service list gives it and its option, as efabb fr()
+    (~28921-28937) builds it.
+
+    The list is asked for as efabb jr() (~29516) asks. A service is matched
+    by its code in capitals, as jr() writes the list's codes (~29534), and
+    its option by the English label. Raises JlcpcbAPIError naming each service or
+    option the list lacks.
+    """
+    what = "service list"
+    response = client.api_post(_SERVICE_LIST_PATH, {}, host=CART_HOST)
+    listed = {
+        _text(service, "serviceConfigCode", what).upper(): service
+        for service in _items(response, "data", what)
+    }
+    entries: list[Json] = []
+    problems: list[str] = []
+    for entry in sent:
+        code = _text(entry, "serviceConfigCode", _DRAFT_TEMPLATE)
+        if code.upper() in _NOT_QUOTED:
+            continue
+        label = _text(entry, "configOptionShow", _DRAFT_TEMPLATE)
+        named = (
+            f"{code} ({_text(entry, 'serviceConfigShow', _DRAFT_TEMPLATE)}), "
+            f"option {_show(label)}"
+        )
+        service = listed.get(code.upper())
+        if service is None:
+            problems.append(f"{named}: JLCPCB's service list has no such service")
+            continue
+        options = _items(service, "configOptionListVos", what)
+        option = next((o for o in options if o.get("configOptionShow") == label), None)
+        if option is None:
+            offered = ", ".join(_show(o.get("configOptionShow")) for o in options)
+            problems.append(f"{named}: JLCPCB offers only {offered}")
+            continue
+        entries.append(
+            {
+                "serviceConfigAccessId": _text(service, "serviceConfigAccessId", what),
+                "serviceConfigShow": _text(service, "serviceConfigShow", what),
+                "configOptionAccessId": _text(option, "configOptionAccessId", what),
+                "configOptionShow": label,
+            }
+        )
+    if problems:
+        raise JlcpcbAPIError(
+            "JLCPCB's service list lacks what the draft sends, so the CLI's "
+            "service table is out of date:\n" + "\n".join(f"  {p}" for p in problems)
+        )
+    return tuple(entries)
 
 
 def _check_after_detection(

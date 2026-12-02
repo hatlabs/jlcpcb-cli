@@ -343,11 +343,12 @@ _ECONOMIC_LIST = f"{_CORE}/order/getSmtOrderConfig"
 _COPPER_SIZE = f"{_CORE}/order/queryPcbConfigProcessLimit"
 _PLATE_SIZE = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
 _ORDER_LIMIT_CHECK = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
+_SERVICES = f"{_CORE}/shoppingCart/quereyOrderService"
 _RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 
 # A HALSPA run's calls up to the gerber upload: the session check, then the
 # limit calls the order form makes for HALSPA's options, Plugged vias among
-# them, and Standard PCBA on both sides.
+# them, and Standard PCBA on both sides, and the service list.
 _BEFORE_UPLOAD = [
     _SESSION,
     _ORDER_LIMITS,
@@ -357,6 +358,7 @@ _BEFORE_UPLOAD = [
     _VIA_GATE,
     _STANDARD_GATE,
     _BOTH_SIDES_GATE,
+    _SERVICES,
 ]
 # A HALSPA run's calls: those of the recorded browser submission, up to the
 # draft and its price, with the limit calls before the upload.
@@ -538,6 +540,7 @@ def _responses(analysis: dict) -> dict:
             _fixture("plate_size_limit_economic"),
         ],
         _ORDER_LIMIT_CHECK: _fixture("smt_order_limit_check"),
+        _SERVICES: _fixture("order_services"),
     }
 
 
@@ -1723,7 +1726,9 @@ class TestLimitsBeforeUpload:
         paths = client.paths()
         assert paths[: paths.index(_UPLOAD_GERBER)] == _BEFORE_UPLOAD
         assert all(paths.count(path) == 1 for path in _BEFORE_UPLOAD)
-        assert all(client.bodies(path)[0].keys() == {"_t"} for path in _BEFORE_UPLOAD)
+        gets = [call for call in client.calls[: len(_BEFORE_UPLOAD)] if call.method == "GET"]
+        assert [call.path for call in gets] == [p for p in _BEFORE_UPLOAD if p != _SERVICES]
+        assert all(call.body.keys() == {"_t"} for call in gets)
 
     def test_thickness_the_list_does_not_offer_names_the_offered_ones(
         self, tmp_path
@@ -1872,6 +1877,92 @@ class TestLimitsBeforeUpload:
     def test_answer_of_another_shape_is_an_error(self, tmp_path, path, data, named):
         client, config = _clean_run(tmp_path)
         client.responses[path]["data"] = data
+
+        with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
+def _listed_service(client: FakeClient, code: str) -> dict:
+    (service,) = [
+        s
+        for s in client.responses[_SERVICES]["data"]
+        if s["serviceConfigCode"].upper() == code
+    ]
+    return service
+
+
+def _out_of_date_before_upload(client: FakeClient, config) -> str:
+    with pytest.raises(JlcpcbAPIError) as raised:
+        submit.submit(client, config)
+    assert _UPLOAD_GERBER not in client.paths()
+    return str(raised.value)
+
+
+class TestServiceList:
+    def test_list_is_asked_once_before_upload_as_the_form_asks(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        calls = [call for call in client.calls if call.path == _SERVICES]
+        assert calls == [Call("POST", _SERVICES, {}, CART_HOST)]
+        assert client.paths().index(_SERVICES) < client.paths().index(_UPLOAD_GERBER)
+
+    def test_service_the_list_lacks_fails_before_upload(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_SERVICES]["data"].remove(_listed_service(client, "BOT"))
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert "the CLI's service table is out of date" in message
+        assert (
+            '\n  BOT (Board Outline Tolerance), option "±0.2mm(Regular)": '
+            "JLCPCB's service list has no such service"
+        ) in message
+
+    def test_option_the_list_does_not_offer_fails_naming_the_offered_ones(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        (option,) = _listed_service(client, "BOT")["configOptionListVos"]
+        option["configOptionShow"] = "±0.1mm(Precision)"
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert "the CLI's service table is out of date" in message
+        assert (
+            '\n  BOT (Board Outline Tolerance), option "±0.2mm(Regular)": '
+            'JLCPCB offers only "±0.1mm(Precision)"'
+        ) in message
+
+    def test_service_the_form_never_quotes_may_be_missing(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_SERVICES]["data"].remove(_listed_service(client, "N2B"))
+
+        assert submit.submit(client, config).ready
+
+    @pytest.mark.parametrize(
+        ("edit", "named"),
+        [
+            (lambda services: services.clear(), "service list carries no data"),
+            (lambda services: services[0].pop("serviceConfigCode"), "serviceConfigCode"),
+            (
+                lambda services: services[0].pop("serviceConfigAccessId"),
+                "serviceConfigAccessId",
+            ),
+            (
+                lambda services: services[0]["configOptionListVos"][0].pop(
+                    "configOptionAccessId"
+                ),
+                "configOptionAccessId",
+            ),
+        ],
+    )
+    def test_answer_of_another_shape_is_an_error(self, tmp_path, edit, named):
+        client, config = _clean_run(tmp_path)
+        edit(client.responses[_SERVICES]["data"])
 
         with pytest.raises(JlcpcbAPIError, match=named):
             submit.submit(client, config)
