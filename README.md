@@ -178,7 +178,7 @@ These are the options, with the order form's label for each. An option that does
 | `pcb.layers` | Layers | a whole number, which must match the layer count gerber detection finds | required | always |
 | `pcb.base_material` | Base Material | `"FR-4"` | required | always |
 | `pcb.thickness` | PCB Thickness | `0.6`, `0.8`, `1.0`, `1.2`, `1.6`, `2.0` (mm) | required | always |
-| `pcb.quantity` | PCB Qty | one of the form's quantities, from `5` to `70000` | required | always |
+| `pcb.quantity` | PCB Qty | one of the form's quantities, from `5` to `70000`; `40`, `60`, `70`, `80`, `90`, `110`, `120`, `140`, `160`, `175`, `180`, `220`, `240`, `270`, `280`, `320`, `360`, `550` and `650` only from 6 layers | required | always |
 | `pcb.product_type` | Product Type | `"Industrial/Consumer electronics"`, `"Aerospace"`, `"Medical"` | required | always |
 | `pcb.different_design` | Different Design | `1` to `50`; above 1 needs `delivery_format = "Panel by Customer"` with 1 column and 1 row | required | always |
 | `pcb.delivery_format` | Delivery Format | `"Single PCB"`, `"Panel by Customer"` | required | always |
@@ -188,9 +188,9 @@ These are the options, with the order form's label for each. An option that does
 | `pcb.silkscreen` | Silkscreen | `"White"`, `"Black"`: black on a white mask, white on any other | required | always |
 | `pcb.surface_finish` | Surface Finish | `"HASL(with lead)"`, `"LeadFree HASL"`, `"ENIG"`, `"OSP"` | required | always |
 | `pcb.gold_thickness` | Gold Thickness | `'1 U"'`, `'2 U"'` | required | `surface_finish` is `"ENIG"` |
-| `pcb.outer_copper_weight` | Outer Copper Weight | `1`, `2` (oz) | required | always |
+| `pcb.outer_copper_weight` | Outer Copper Weight | `1`, `2` (oz); on 2-layer boards also `2.5` at 1.6 mm, and `3.5` and `4.5` at 0.6 to 2.0 mm | required | always |
 | `pcb.inner_copper_weight` | Inner Copper Weight | `0.5`, `1`, `2` (oz) | required | `layers` is 4 or more |
-| `pcb.via_covering` | Via Covering | `"Tented"`, `"Untented"`, `"Epoxy Filled & Untented"`, `"Plugged"`, `"Epoxy Filled & Capped"`, `"Copper paste Filled & Capped"`, as the layer count and thickness allow | required | always |
+| `pcb.via_covering` | Via Covering | `"Tented"`, `"Untented"`, `"Epoxy Filled & Untented"`, `"Plugged"`, `"Epoxy Filled & Capped"`, `"Copper paste Filled & Capped"`, as the layer count and thickness allow; neither capped covering with 2.5 oz or more outer copper | required | always |
 | `pcb.mark_on_pcb` | Mark on PCB | `"Remove Mark"` | required | always |
 | `pcb.castellated_holes` | Castellated Holes | `true`, `false` | required | always |
 | `pcb.castellated_hole_edges` | Castellated Holes, Edges | `1` to `4` | required | `castellated_holes` is `true` |
@@ -199,7 +199,7 @@ These are the options, with the order form's label for each. An option that does
 | `pcb.gold_finger_chamfer` | Gold Fingers, chamfer | `"No"`, `"30°"`, `"45°"` | required | `gold_fingers` is `true` |
 | `pcb.electrical_test` | Electrical Test | `"Not Test"` (1 layer), `"Flying Probe Random Test"` (1 or 2 layers), `"Flying Probe Fully Test"`, `"E-Test Fixture"` | `"Flying Probe Fully Test"`, also on 1 layer, where the form starts at Not Test | always |
 | `pcb.remark` | PCB Remark | text of at most 200 characters, an emoji counting 2 | `""` | always |
-| `pcba.type` | PCBA Type | `"Economic"`, `"Standard"` | required | always |
+| `pcba.type` | PCBA Type | `"Economic"` (not with `pcb.surface_finish = "OSP"`), `"Standard"` | required | always |
 | `pcba.side` | Assembly Side | `"Top Side"`, `"Bottom Side"`, `"Both Sides"` (Standard only) | required | always |
 | `pcba.quantity` | PCBA Qty | a whole number up to `pcb.quantity` | required | always |
 | `pcba.tooling_holes` | Tooling Holes | `"Added by JLCPCB"`, `"Added by Customer"` | required | `type` is `"Economic"` |
