@@ -105,8 +105,14 @@ _EXAMPLE_ORDER = 1
 #   pcbGoods.pcbMsg.resultJson       D.resultJson parsed, without
 #                                    _CUSTOMER_FIELDS
 #   pcbGoods.<_FROM_DETECTION key>   D.<value>
-#   pcbGoods.<_BOARD_SIZE key>       D.<value>, as a number; the price
-#                                    request's smtGoodRequest takes the same
+#   pcbGoods.<_BOARD_LENGTH key>     D.pcsLength as a number, with JLCPCB's
+#                                    edge rails (limits.edge_rails)
+#   pcbGoods.<_BOARD_WIDTH key>      D.pcsWidth likewise
+#   increaseLength, increaseWidth    what the rails add, in pcbGoods and
+#                                    smtGoodsParam
+# The BOM analysis request takes the growth and the price request's
+# smtGoodRequest the size and growth, as the smt-order page sends the
+# stored draft's.
 # The draft sends the template's build time: achieveDate hours, as option
 # orderAchieveDateNum. The price step warns unless JLCPCB marks that option
 # as the board's default.
@@ -121,12 +127,8 @@ _FROM_DETECTION = {
     "colorListArr": "colorList",
     "technologyDiscernNum": "technologyDiscernRecordNum",
 }
-_BOARD_SIZE = {
-    "stencilLength": "pcsLength",
-    "stencilLengthInch": "pcsLength",
-    "stencilWidth": "pcsWidth",
-    "stencilWidthInch": "pcsWidth",
-}
+_BOARD_LENGTH = ("stencilLength", "stencilLengthInch")
+_BOARD_WIDTH = ("stencilWidth", "stencilWidthInch")
 _CUSTOMER_FIELDS = ("customerId", "customerCode")
 
 # The status values the spike observed in BOM analysis lines; any other is a
@@ -150,6 +152,13 @@ class Detected(TypedDict):
     """What gerber detection found: the panel, as the gerbers hold it."""
 
     layers: int
+    lengthMm: float
+    widthMm: float
+
+
+class OrderedSize(TypedDict):
+    """The size the draft orders: the detected one with any edge rails."""
+
     lengthMm: float
     widthMm: float
 
@@ -211,6 +220,7 @@ class Report(TypedDict):
     defaultedOptions: dict[str, ConfigValue]
     warnings: list[str]
     detected: NotRequired[Detected]
+    orderedSize: NotRequired[OrderedSize]
     draftUrl: NotRequired[str]
     # The read-back's fields for each option sent, defaulted ones included.
     storedOptions: NotRequired[dict[str, Json]]
@@ -275,8 +285,11 @@ def submit(
     detected = _detected(detection, config)
     report["detected"] = detected
     progress("Checking the board against JLCPCB's limits")
-    _check_after_detection(client, config, answers, detected, report)
-    form = _draft_form(config, upload, detection, detected)
+    rails = _check_after_detection(client, config, answers, detected, report)
+    report["orderedSize"] = OrderedSize(
+        lengthMm=rails.ordered.length_mm, widthMm=rails.ordered.width_mm
+    )
+    form = _draft_form(config, upload, detection, rails)
     draft = _Draft(_draft_url(file_id), report)
     report["draftUrl"] = draft.url
     with draft.step("draft"):
@@ -309,6 +322,7 @@ def submit(
             cpl_no=cpl_no,
             build_time=goods["achieveDate"],
             auto_confirm=goods["autoConfirmDfmFlag"],
+            rails=rails,
         )
         lines = _bom_lines(analysis.result)
     with draft.step("read-back"):
@@ -341,7 +355,7 @@ def submit(
             goods_id=goods_id,
             bom_no=bom_no,
             cpl_no=cpl_no,
-            detected=detected,
+            rails=rails,
         )
     return SubmitResult(report=report, draft_url=draft.url, bom_problems=0)
 
@@ -515,26 +529,29 @@ def _check_after_detection(
     answers: _Answers,
     detected: Detected,
     report: Report,
-) -> None:
-    """Stage C: the board's size against JLCPCB's limits, and JLCPCB's
-    check of the order, whose tips the form shows as warnings.
+) -> limits.Rails:
+    """Stage C: the board, with any edge rails, against JLCPCB's limits, and
+    JLCPCB's check of the order, whose tips the form shows as warnings.
 
     Raises ConfigError naming every problem.
     """
     s = config.options
     size = limits.Size(detected["lengthMm"], detected["widthMm"])
+    rails = limits.edge_rails(size, s)
+    ordered = rails.ordered
     check = _order_limit_check(
-        client, limits.order_limit_check_request(answers.form, size)
+        client, limits.order_limit_check_request(answers.form, ordered)
     )
     report["warnings"] += limits.order_limit_warnings(check, s)
     problems = (
         limits.assembly_size_problems(answers.order, answers.plates, size, s)
-        + limits.board_size_problems(answers.order, answers.copper, size, size, s)
-        + limits.economic_problems(answers.economic, answers.form, s, size)
+        + limits.board_size_problems(answers.order, answers.copper, ordered, size, s)
+        + limits.economic_problems(answers.economic, answers.form, s, ordered)
         + limits.order_limit_problems(check, s)
     )
     if problems:
         raise _refused(config, problems)
+    return rails
 
 
 def _order_limit_check(client: WebClient, body: Json) -> limits.OrderLimitCheck:
@@ -765,13 +782,15 @@ def _detected(detection: Json, config: ProjectConfig) -> Detected:
 
 
 def _draft_form(
-    config: ProjectConfig, upload: Json, detection: Json, detected: Detected
+    config: ProjectConfig, upload: Json, detection: Json, rails: limits.Rails
 ) -> Json:
     """The form state ``temp/pcbGoods/add`` takes, as the mapping above says."""
     form = _template(_DRAFT_TEMPLATE)
     goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
     goods.update(config.payload[PCB_GOODS])
-    _object(form, SMT_GOODS, _DRAFT_TEMPLATE).update(config.payload[SMT_GOODS])
+    _object(form, SMT_GOODS, _DRAFT_TEMPLATE).update(
+        config.payload[SMT_GOODS] | _growth(rails)
+    )
     goods["fileMsg"] = _merged(_object(goods, "fileMsg", _DRAFT_TEMPLATE), upload)
     message = _merged(_object(goods, "pcbMsg", _DRAFT_TEMPLATE), detection)
     message["resultJson"] = _result_json(detection)
@@ -780,13 +799,23 @@ def _draft_form(
         goods[name] = _field(upload, key, "gerber upload")
     for name, key in _FROM_DETECTION.items():
         goods[name] = _field(detection, key, "gerber detection")
-    goods.update(_stencil_size(detected))
+    goods.update(_board_size(rails))
     return form
 
 
-def _stencil_size(detected: Detected) -> Json:
-    size = {"pcsLength": detected["lengthMm"], "pcsWidth": detected["widthMm"]}
-    return {name: size[key] for name, key in _BOARD_SIZE.items()}
+def _growth(rails: limits.Rails) -> Json:
+    return {
+        "increaseLength": limits.js_number(rails.added.length_mm),
+        "increaseWidth": limits.js_number(rails.added.width_mm),
+    }
+
+
+def _board_size(rails: limits.Rails) -> Json:
+    return (
+        dict.fromkeys(_BOARD_LENGTH, limits.js_number(rails.ordered.length_mm))
+        | dict.fromkeys(_BOARD_WIDTH, limits.js_number(rails.ordered.width_mm))
+        | _growth(rails)
+    )
 
 
 def _merged(template: Json, values: Json) -> Json:
@@ -840,6 +869,7 @@ def _analyse(
     cpl_no: str,
     build_time: JsonValue,
     auto_confirm: JsonValue,
+    rails: limits.Rails,
 ) -> _Analysis:
     """Run JLCPCB's BOM matching on the uploaded BOM and CPL.
 
@@ -872,6 +902,7 @@ def _analyse(
     sent.update(
         config.payload[SMT_GOODS]
         | files
+        | _growth(rails)
         | {
             "bomParsingTaskId": task_id,
             "pcbAchieveTime": build_time,
@@ -1075,7 +1106,7 @@ def _price(
     goods_id: str,
     bom_no: str,
     cpl_no: str,
-    detected: Detected,
+    rails: limits.Rails,
 ) -> None:
     """Quote the PCB and the assembly for the draft as it stands.
 
@@ -1090,7 +1121,7 @@ def _price(
     body["smtGoodRequest"] = (
         _object(stored, SMT_CACHE, "read-back")
         | _object(body, "smtGoodRequest", _PRICE_TEMPLATE)
-        | _stencil_size(detected)
+        | _board_size(rails)
         | {
             "bomSmtFileUuid": bom_no,
             "bomFileNo": bom_no,

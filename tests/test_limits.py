@@ -146,3 +146,44 @@ class TestEconomicEntry:
         assert not limits.economic_problems(
             [], _FORM, _SELECTION | {"pcba.type": "Standard"}
         )
+
+
+_RAILS = {"pcba.type": "Standard", "pcba.fiducials": "Added by JLCPCB"}
+
+
+class TestEdgeRails:
+    @pytest.mark.parametrize(
+        ("detected", "ordered"),
+        [
+            # Go: each side under 70 mm takes rails of at least 5 mm a side.
+            (Size(60, 100), Size(70, 100)),
+            (Size(66, 66), Size(76, 76)),
+            (Size(50, 100), Size(70, 100)),
+            (Size(69.5, 120), Size(79.5, 120)),
+            # Qo: both sides of 70 mm or more, the shorter one takes 10 mm.
+            (Size(207.3, 243.3), Size(217.3, 243.3)),
+            (Size(96, 72), Size(96, 82)),
+            (Size(220.12, 256.12), Size(230.12, 256.12)),
+            (Size(70, 70), Size(80, 70)),
+        ],
+    )
+    def test_rails_enlarge_the_board_as_the_form_does(self, detected, ordered):
+        rails = limits.edge_rails(detected, _RAILS)
+
+        assert rails.ordered == ordered
+        assert rails.added == Size(
+            round(ordered.length_mm - detected.length_mm, 6),
+            round(ordered.width_mm - detected.width_mm, 6),
+        )
+
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            {"pcba.type": "Standard", "pcba.fiducials": "Added by Customer"},
+            {"pcba.type": "Economic"},
+        ],
+    )
+    def test_no_rails_without_jlcpcbs_fiducials_on_standard(self, selection):
+        rails = limits.edge_rails(Size(60, 100), selection)
+
+        assert rails == limits.Rails(ordered=Size(60, 100), added=Size(0, 0))

@@ -14,7 +14,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from enum import StrEnum
 
 from jlcpcb_cli.core.form_options import JsonValue, Selection, outer_copper_weights
@@ -141,6 +141,15 @@ class Size:
         """Whether it fits within ``most``, turned as needed; ``most`` gives
         the longer side as its length."""
         return self.shorter <= most.width_mm and self.longer <= most.length_mm
+
+
+@dataclass(frozen=True, slots=True)
+class Rails:
+    """The board as the draft orders it, JLCPCB's edge rails included."""
+
+    ordered: Size
+    # What the rails add to each side: increaseLength and increaseWidth.
+    added: Size
 
 
 @dataclass(frozen=True, slots=True)
@@ -432,6 +441,48 @@ def economic_problems(
     return [f'{economic} is not offered for {board}; set "Standard"']
 
 
+# efabb totalStencilNum (~8409-8416): a side under 70 mm takes a rail on
+# each edge, of at least 5 mm and enough to reach 70 mm.
+_RAILED_SIDE = Decimal(70)
+_MIN_RAIL = Decimal(5)
+# efabb Qo (~33980-34035): a board with both sides of 70 mm or more takes
+# 10 mm on its shorter side, its length when they are equal.
+_ONE_RAIL = Decimal(10)
+
+
+def _railed(side: Decimal) -> Decimal:
+    if side >= _RAILED_SIDE:
+        return side
+    rail = max(((_RAILED_SIDE - side) / 2).to_integral_value(ROUND_CEILING), _MIN_RAIL)
+    return side + 2 * rail
+
+
+def edge_rails(detected: Size, s: Selection) -> Rails:
+    """The size the draft orders.
+
+    efabb runs Qo, then Go (~27650, ~28033), on a Standard board whose
+    fiducials JLCPCB adds (fiducials "no"). Qo rails a board with both
+    sides of 70 mm or more; Go (~33925-33978) any other, each side through
+    totalStencilNum.
+    """
+    length, width = Decimal(str(detected.length_mm)), Decimal(str(detected.width_mm))
+    if s["pcba.type"] == "Standard" and s.get("pcba.fiducials") == "Added by JLCPCB":
+        if length >= _RAILED_SIDE and width >= _RAILED_SIDE:
+            if length <= width:
+                length += _ONE_RAIL
+            else:
+                width += _ONE_RAIL
+        else:
+            length, width = _railed(length), _railed(width)
+    return Rails(
+        ordered=Size(float(length), float(width)),
+        added=Size(
+            float(length - Decimal(str(detected.length_mm))),
+            float(width - Decimal(str(detected.width_mm))),
+        ),
+    )
+
+
 def _board(ordered: Size, detected: Size) -> str:
     board = f"the board is {ordered}"
     return board if ordered == detected else f"{board} with JLCPCB's edge rails"
@@ -550,7 +601,7 @@ _TYPE_RULED_OUT = "3"
 _PCBA_TYPES = {"Economic": "1", "Standard": "0"}
 
 
-def _js_number(value: JsonValue) -> int | float:
+def js_number(value: JsonValue) -> int | float:
     """JavaScript's Number(value), integral values as int; NaN as 0."""
     number = float(_number_or_zero(js_string(value)))
     return int(number) if number.is_integer() else number
@@ -567,16 +618,16 @@ def order_limit_check_request(
         "maxStencilCounts": _parse_int(js_string(form.get("stencilCounts"))),
         "pcbAdornColor": js_string(form.get("adornColor")),
         "pcbAdornPut": js_string(form.get("adornPut")),
-        "pcbPlateType": js_string(_js_number(form.get("plateType"))),
-        "pcbStencilLayer": js_string(_js_number(form.get("stencilLayer"))),
-        "pcbThicknessType": js_string(_js_number(form.get("stencilPly"))),
+        "pcbPlateType": js_string(js_number(form.get("plateType"))),
+        "pcbStencilLayer": js_string(js_number(form.get("stencilLayer"))),
+        "pcbThicknessType": js_string(js_number(form.get("stencilPly"))),
         "cuprumThickness": js_string(form.get("cuprumThickness")),
-        "adornBestrow": _js_number(form.get("adornBestrow")),
-        "insideCuprumThickness": _js_number(
+        "adornBestrow": js_number(form.get("adornBestrow")),
+        "insideCuprumThickness": js_number(
             _FORM_INNER_COPPER if inner is None else inner
         ),
-        "panelLength": _js_number(ordered.length_mm),
-        "panelWidth": _js_number(ordered.width_mm),
+        "panelLength": js_number(ordered.length_mm),
+        "panelWidth": js_number(ordered.width_mm),
     }
 
 

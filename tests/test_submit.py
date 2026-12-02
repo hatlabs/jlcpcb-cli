@@ -2265,6 +2265,146 @@ class TestOrderLimitCheck:
         assert _ADD not in client.paths()
 
 
+_JLCPCB_RAILS = _CONFIG.replace(
+    'fiducials = "Added by Customer"', 'fiducials = "Added by JLCPCB"'
+)
+
+
+def _rails_run(tmp_path: Path, detected: tuple[float, float], ordered: tuple[float, float]):
+    """A Standard run with JLCPCB's edge rails on a board detected at
+    ``detected``, which JLCPCB stores at ``ordered``."""
+    (length, width), (railed_length, railed_width) = detected, ordered
+    added = {
+        "increaseLength": round(railed_length - length, 6),
+        "increaseWidth": round(railed_width - width, 6),
+    }
+    client, config = _assembly_run(tmp_path, _JLCPCB_RAILS, fiducials="no", **added)
+    _detected_as(client, length, width)
+    client.responses[_READ_BACK]["data"]["pcbGoods"].update(
+        stencilLength=railed_length,
+        stencilLengthInch=railed_length,
+        stencilWidth=railed_width,
+        stencilWidthInch=railed_width,
+    )
+    return client, config
+
+
+def _sizes(fields: dict) -> dict:
+    keys = (
+        "stencilLength",
+        "stencilLengthInch",
+        "stencilWidth",
+        "stencilWidthInch",
+        "increaseLength",
+        "increaseWidth",
+    )
+    return {key: fields.get(key) for key in keys if key in fields}
+
+
+class TestEdgeRails:
+    def test_halspa_orders_the_detected_size_without_growth(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert _sizes(form["pcbGoods"]) == {
+            "stencilLength": 255.3,
+            "stencilLengthInch": 255.3,
+            "stencilWidth": 194.34,
+            "stencilWidthInch": 194.34,
+            "increaseLength": 0,
+            "increaseWidth": 0,
+        }
+        assert _sizes(form["smtGoodsParam"]) == {"increaseLength": 0, "increaseWidth": 0}
+        detected = result.report["detected"]
+        assert result.report["orderedSize"] == {
+            "lengthMm": detected["lengthMm"],
+            "widthMm": detected["widthMm"],
+        }
+
+    @pytest.mark.parametrize(
+        ("detected", "ordered"),
+        [
+            ((60, 100), (70, 100)),
+            ((207.3, 243.3), (217.3, 243.3)),
+            ((66, 66), (76, 76)),
+        ],
+    )
+    def test_rails_enlarge_every_request_and_the_report(
+        self, tmp_path, detected, ordered
+    ):
+        client, config = _rails_run(tmp_path, detected, ordered)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        length, width = ordered
+        # Exact: 217.3 - 207.3 in floats is 10.000000000000014.
+        growth = {
+            "increaseLength": round(length - detected[0], 6),
+            "increaseWidth": round(width - detected[1], 6),
+        }
+        board = {
+            "stencilLength": length,
+            "stencilLengthInch": length,
+            "stencilWidth": width,
+            "stencilWidthInch": width,
+        }
+        (form,) = client.bodies(_ADD)
+        assert _sizes(form["pcbGoods"]) == board | growth
+        assert _sizes(form["smtGoodsParam"]) == growth
+        analysis = client.bodies(_RESULT)[-1]["smtGoodsParam"]
+        assert _sizes(analysis) == growth
+        (price,) = client.bodies(_PRICE)
+        assert _sizes(price["smtGoodRequest"]) == board | growth
+        (check,) = client.bodies(_ORDER_LIMIT_CHECK)
+        assert (check["panelLength"], check["panelWidth"]) == ordered
+        assert result.report["orderedSize"] == {"lengthMm": length, "widthMm": width}
+        assert result.report["detected"]["lengthMm"] == detected[0]
+
+    def test_sizes_are_sent_as_javascript_writes_them(self, tmp_path):
+        # The browser sends a whole number without a fraction: 0, not 0.0.
+        client, config = _rails_run(tmp_path, (60, 100), (70, 100))
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        (price,) = client.bodies(_PRICE)
+        analysis = client.bodies(_RESULT)[-1]["smtGoodsParam"]
+        for sent in (form["pcbGoods"], form["smtGoodsParam"], analysis, price["smtGoodRequest"]):
+            assert all(type(value) is int for value in _sizes(sent).values()), sent
+
+    def test_growth_stored_otherwise_fails_naming_the_field(self, tmp_path):
+        client, config = _rails_run(tmp_path, (60, 100), (70, 100))
+        client.responses[_READ_BACK]["data"]["smtGoodsCache"]["increaseLength"] = 0.0
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert "smtGoodsCache.increaseLength: sent 10; JLCPCB stored 0.0" in str(
+            error
+        )
+
+    def test_size_limits_judge_the_board_with_its_rails(self, tmp_path):
+        client, config = _rails_run(tmp_path, (400, 455), (410, 455))
+        _order_limit(client, smtStandardOrderMaxLength=405)
+
+        assert (
+            'pcba.type: "Standard" takes boards of at most 405 x 460 mm; '
+            "the board is 410 x 455 mm with JLCPCB's edge rails"
+        ) in _refused_before_draft(client, config)
+
+    def test_assembly_switch_judges_the_board_before_its_rails(self, tmp_path):
+        # efabb smtSwitch runs as PCBA is switched on, before the rails.
+        client, config = _rails_run(tmp_path, (9, 100), (70, 100))
+
+        assert (
+            "files.gerbers: JLCPCB assembles boards of at least 10 mm a side; "
+            "the board is 9 x 100 mm"
+        ) in _refused_before_draft(client, config)
+
+
 class TestHeavyCopperRestriction:
     @pytest.mark.parametrize("value", ["yes", "", None])
     def test_restriction_on_rules_out_2_5_oz_at_1_6_mm(self, tmp_path, value):
