@@ -27,6 +27,8 @@ _HALSPA: dict[str, Table] = {
         "base_material": "FR-4",
         "thickness": 1.6,
         "quantity": 5,
+        "product_type": "Industrial/Consumer electronics",
+        "different_design": 1,
         "delivery_format": "Single PCB",
         "color": "Green",
         "silkscreen": "White",
@@ -55,6 +57,9 @@ _HALSPA_PCB_GOODS = {
     "plateType": 1,
     "stencilPly": "1.6",
     "stencilCounts": 5,
+    "orderProductType": 1,
+    "stencilNumber": 1,
+    "inputStencilNumber": None,
     "customerSestencilType": 1,
     "customerSestencilX": 1,
     "customerSestencilY": 1,
@@ -443,6 +448,24 @@ class TestOptionValues:
 
         assert "pcb.thickness" in _load_error(tmp_path, config)
 
+    @pytest.mark.parametrize(("product", "code"), [("Aerospace", 2), ("Medical", 3)])
+    def test_product_type_label_maps_to_its_code(self, tmp_path, product, code):
+        config = _halspa()
+        config["pcb"]["product_type"] = product
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["orderProductType"] == code
+
+    def test_product_type_is_required(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["product_type"]
+
+        assert _problems(tmp_path, config) == [
+            'pcb.product_type: missing; set one of: "Industrial/Consumer '
+            'electronics", "Aerospace", "Medical"'
+        ]
+
     def test_surface_finish_label_maps_to_the_payload_value(self, tmp_path):
         config = _halspa()
         config["pcb"]["surface_finish"] = "ENIG"
@@ -774,6 +797,83 @@ class TestFormDisables:
 
         assert _problems(tmp_path, config) == [
             "pcb.castellated_holes: not offered for 1-layer boards"
+        ]
+
+
+def _designs(count: int, columns: int = 1, rows: int = 1) -> dict[str, Table]:
+    """The HALSPA config with several designs on a Panel by Customer."""
+    config = _halspa()
+    config["pcb"].update(
+        different_design=count,
+        delivery_format="Panel by Customer",
+        panel_columns=columns,
+        panel_rows=rows,
+    )
+    return config
+
+
+class TestDifferentDesign:
+    def test_count_above_the_buttons_is_also_sent_as_typed(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _designs(5)))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["stencilNumber"], goods["inputStencilNumber"]) == (5, 5)
+
+    def test_count_a_button_offers_is_not_typed(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _designs(4)))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["stencilNumber"], goods["inputStencilNumber"]) == (4, None)
+
+    def test_fifty_designs_are_the_most(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _designs(50)))
+
+        assert loaded.payload["pcbGoods"]["stencilNumber"] == 50
+
+    @pytest.mark.parametrize(("value", "shown"), [(0, "0"), (51, "51"), (True, "true")])
+    def test_count_outside_the_range_is_rejected(self, tmp_path, value, shown):
+        config = _halspa()
+        config["pcb"]["different_design"] = value
+
+        assert _problems(tmp_path, config) == [
+            f"pcb.different_design: {shown} is not a whole number from 1 to 50"
+        ]
+
+    def test_count_is_required(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["different_design"]
+
+        assert _problems(tmp_path, config) == [
+            "pcb.different_design: missing; set one of: a whole number from 1 to 50"
+        ]
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            pytest.param(
+                {"different_design": 2, "delivery_format": "Single PCB"},
+                id="single PCB",
+            ),
+            pytest.param(
+                {
+                    "different_design": 2,
+                    "delivery_format": "Panel by Customer",
+                    "panel_columns": 2,
+                    "panel_rows": 1,
+                },
+                id="2x1 panel",
+            ),
+        ],
+    )
+    def test_several_designs_need_a_one_by_one_customer_panel(
+        self, tmp_path, config
+    ):
+        halspa = _halspa()
+        halspa["pcb"].update(config)
+
+        assert _problems(tmp_path, halspa) == [
+            'pcb.different_design: 2 designs need pcb.delivery_format "Panel by '
+            'Customer" with pcb.panel_columns 1 and pcb.panel_rows 1'
         ]
 
 

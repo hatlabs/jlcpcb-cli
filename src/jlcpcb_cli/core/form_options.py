@@ -12,7 +12,8 @@ and identifier, or from the form state of the HALSPA submission JLCPCB
 accepted on 2026-12-01, cited as "HALSPA form". The bundles are
 ``efabb27055d0124497bc.js`` (the form), ``bbdf95849233537a0d90.js``
 (``i18n_shared_*`` labels), ``8285f2f0220f71f05eaf.js`` (``i18n_cart_*``
-labels) and ``06a7d14270681318b0c2.js`` (HDI defaults).
+labels) and ``06a7d14270681318b0c2.js`` (shared lists and HDI defaults).
+A citation ``~N`` is a line of the prettified bundle.
 """
 
 import copy
@@ -121,6 +122,30 @@ class Count:
 
 
 @dataclass(frozen=True, slots=True)
+class DesignCount:
+    """The number of different designs the gerbers hold."""
+
+    def parse(self, value: object) -> ConfigValue:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 1 <= value <= _MAX_DESIGNS
+        ):
+            raise ValueError(f"{_show(value)} is not {self.describe()}")
+        return value
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        # efabb gr() (~28802-28864) sends the count as stencilNumber and the
+        # input's value, set only for a count above the buttons, as
+        # inputStencilNumber.
+        typed = value if int(value) > _DESIGN_BUTTONS else None
+        return _pcb(stencilNumber=value, inputStencilNumber=typed)
+
+    def describe(self) -> str:
+        return f"a whole number from 1 to {_MAX_DESIGNS}"
+
+
+@dataclass(frozen=True, slots=True)
 class AssemblyQuantity:
     """The number of boards to assemble, out of the PCB quantity."""
 
@@ -158,7 +183,7 @@ class Option:
     """One order-form option the config sets."""
 
     key: str
-    values: Choices | Count | AssemblyQuantity
+    values: Choices | Count | DesignCount | AssemblyQuantity
     when: Condition | None = None
     # Whether it changes the board or what is delivered: a stored field of
     # such an option that the read-back cannot check fails the run; one of
@@ -202,6 +227,10 @@ _PCB_QUANTITIES = (
 _MIN_STANDARD_ASSEMBLY = 2
 # efabb: SmtQty Economic buttons, shown with smtFiveChoiceTwoSwitch "yes".
 _ECONOMIC_PARTIAL = (5, 2)
+# efabb Different Design: buttons for 1 to 4 designs and an input for more
+# (~19225-19300), which gr() caps at 50.
+_DESIGN_BUTTONS = 4
+_MAX_DESIGNS = 50
 
 _COLOURS = ("Green", "Purple", "Red", "Yellow", "Blue", "White", "Black")
 
@@ -238,6 +267,19 @@ OPTIONS: tuple[Option, ...] = (
         "pcb.quantity",
         Count("stencilCounts", _PCB_QUANTITIES),
     ),
+    # 06a7d1 module 1532 list _, labels i18n_shared_498-500; efabb
+    # ProductType buttons (~19016) set orderProductType.
+    Option(
+        "pcb.product_type",
+        Choices(
+            {
+                "Industrial/Consumer electronics": _pcb(orderProductType=1),
+                "Aerospace": _pcb(orderProductType=2),
+                "Medical": _pcb(orderProductType=3),
+            }
+        ),
+    ),
+    Option("pcb.different_design", DesignCount()),
     # efabb Aa(): customerSestencilType 1 = i18n_shared_231 "Single PCB",
     # 2 = i18n_shared_232 "Panel by Customer". The HALSPA form sends X and Y 1
     # for a single PCB. 3 "Panel by JLCPCB" needs rails, spacing and fiducial
@@ -539,6 +581,24 @@ def _via_covering(s: Selection) -> str | None:
     return None
 
 
+def _different_design(s: Selection) -> str | None:
+    # efabb (~28825) switches more than one design to Panel by Customer,
+    # whose 1 column and 1 row it sends (~28880), and disables Single PCB and
+    # Panel by JLCPCB (~19461, ~19505).
+    designs = s["pcb.different_design"]
+    panel = (
+        s["pcb.delivery_format"],
+        s.get("pcb.panel_columns"),
+        s.get("pcb.panel_rows"),
+    )
+    if designs != 1 and panel != ("Panel by Customer", 1, 1):
+        return (
+            f"pcb.different_design: {designs} designs need pcb.delivery_format "
+            '"Panel by Customer" with pcb.panel_columns 1 and pcb.panel_rows 1'
+        )
+    return None
+
+
 def _assembly_side(s: Selection) -> str | None:
     if s["pcba.side"] == "Both Sides" and s["pcba.type"] != "Standard":
         return 'pcba.side: "Both Sides" needs pcba.type "Standard"'
@@ -711,6 +771,7 @@ def _electrical_test_castellated(s: Selection) -> str | None:
 # lists), on the board size from gerber detection, or on service options the
 # template fixes are not checked here.
 _RULES = (
+    Rule(("pcb.different_design", "pcb.delivery_format"), _different_design),
     Rule(("pcb.color", "pcb.silkscreen"), _silkscreen),
     Rule(("pcb.layers", "pcb.thickness", "pcb.via_covering"), _via_covering),
     Rule(("pcb.layers", "pcb.surface_finish"), _hasl_layers),

@@ -7,8 +7,10 @@ import pytest
 from jlcpcb_cli.core.form_options import (
     OPTIONS,
     READBACK,
+    AssemblyQuantity,
     Choices,
     Count,
+    DesignCount,
     Mismatch,
     Stored,
     compare_readback,
@@ -322,8 +324,12 @@ def _option_fields(option) -> set[str]:
             fields |= set(choice)
     elif isinstance(values, Count):
         fields.add(f"pcbGoods.{values.name}")
+    elif isinstance(values, DesignCount):
+        fields |= set(values.encode(1, {}))
+    elif isinstance(values, AssemblyQuantity):
+        fields.add("smtGoodsParam.pasteNumber")
     else:
-        fields |= {"smtGoodsParam.pasteNumber"}
+        pytest.fail(f"{option.key}: no fields known for {type(values).__name__}")
     if option.when:
         fields |= set(option.when.otherwise)
     return fields

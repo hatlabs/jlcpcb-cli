@@ -328,6 +328,8 @@ layers = 4
 base_material = "FR-4"
 thickness = 1.6
 quantity = 5
+product_type = "Industrial/Consumer electronics"
+different_design = 1
 delivery_format = "Single PCB"
 color = "Green"
 silkscreen = "White"
@@ -576,6 +578,8 @@ class TestCleanRun:
         stored = submit.submit(client, config).report["storedOptions"]
 
         assert stored["pcb.color"] == {"pcbGoods.adornColor": "Green"}
+        assert stored["pcb.product_type"] == {"pcbGoods.orderProductType": 1}
+        assert stored["pcb.different_design"] == {"pcbGoods.stencilNumber": 1}
         assert stored["pcb.via_covering"] == {
             "pcbGoods.adornBestrow": "\u8fc7\u5b54\u585e\u6cb9"
         }
@@ -1176,6 +1180,30 @@ class TestAfterTheDraft:
             "pcbGoods.adornColor": "Black"
         }
         assert _STOCK not in client.paths()
+
+    def test_stored_product_type_other_than_sent_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["orderProductType"] = 3
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "pcb.product_type (pcbGoods.orderProductType): sent 1; JLCPCB "
+            "stored 3" in str(error)
+        )
+
+    def test_product_type_missing_from_the_read_back_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        del client.responses[_READ_BACK]["data"]["pcbGoods"]["orderProductType"]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "pcb.product_type (pcbGoods.orderProductType): could not be checked "
+            "against what was sent" in str(error)
+        )
 
     def test_recoded_option_names_the_sent_value_and_its_code(self, tmp_path):
         client, config = _clean_run(tmp_path)
