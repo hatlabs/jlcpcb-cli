@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
@@ -448,12 +449,36 @@ def _bom_csv(lines: list[dict]) -> str:
     return "\r\n".join(rows) + "\r\n"
 
 
+def _copper(layers: int) -> list[str]:
+    """HALSPA's copper gerbers at a layer count, L1 first, as KiCad names
+    them and gerber detection lists them in the fixture."""
+    inner = [f"HALSPA-panel-inner{n}.g{n}" for n in range(1, layers - 1)]
+    return ["HALSPA-panel-CuTop.gtl", *inner, "HALSPA-panel-CuBottom.gbl"]
+
+
+def _write_gerbers(path: Path, layers: int) -> None:
+    """KiKit's gerber zip: the copper gerbers and KiCad's job file, which
+    gives each its layer."""
+    names = _copper(layers)
+    sides = ["Top", *["Inr"] * (layers - 2), "Bot"]
+    job = {
+        "FilesAttributes": [
+            {"Path": name, "FileFunction": f"Copper,L{n},{side}"}
+            for n, (name, side) in enumerate(zip(names, sides, strict=True), 1)
+        ]
+    }
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("gerber/HALSPA-panel.gbrjob", json.dumps(job))
+        for name in names:
+            archive.writestr(f"gerber/{name}", "G04 gerber*\n")
+
+
 def _project(root: Path, lines: list[dict], cpl: str = _CPL):
     """A HALSPA-like project whose BOM gives the lines' parts."""
     (root / "HALSPA.kicad_pcb").write_text("(kicad_pcb)\n")
     out = root / "assembly-panel"
     out.mkdir()
-    (out / "gerbers.zip").write_bytes(b"PK\x05\x06" + bytes(18))
+    _write_gerbers(out / "gerbers.zip", 4)
     (out / "bom.csv").write_text(_bom_csv(lines))
     (out / "pos.csv").write_text(cpl)
     (root / "jlcpcb.toml").write_text(_CONFIG)
@@ -607,6 +632,7 @@ def _board_run(tmp_path: Path, layers: int, config_text: str, **stored):
     """A clean run of another board: its config, layer count and stored fields."""
     client, config = _clean_run(tmp_path)
     config.path.write_text(config_text)
+    _write_gerbers(config.gerbers.path, layers)
     detection = _fixture("analysis_gerber_done")
     detection["data"]["stencilLayer"] = str(layers)
     client.responses[_DETECT] = [detection]
@@ -1479,10 +1505,12 @@ _SIX_LAYERS = (
 )
 
 
-def _limited_run(tmp_path: Path, config_text: str = _CONFIG):
-    """A clean run of a config whose answers a test changes."""
+def _limited_run(tmp_path: Path, config_text: str = _CONFIG, layers: int = 4):
+    """A clean run of a config whose answers a test changes, with gerbers of
+    its layer count."""
     client, config = _clean_run(tmp_path)
     config.path.write_text(config_text)
+    _write_gerbers(config.gerbers.path, layers)
     return client, load_project_config(config.path)
 
 
@@ -1514,7 +1542,7 @@ class TestLimitsBeforeUpload:
         self, tmp_path
     ):
         client, config = _limited_run(
-            tmp_path, _SIX_LAYERS.replace("thickness = 1.6", "thickness = 0.6")
+            tmp_path, _SIX_LAYERS.replace("thickness = 1.6", "thickness = 0.6"), 6
         )
         entries = client.responses[_THICKNESSES]["data"]
         (six,) = [e for e in entries if e["stencilLayer"] == 6]
@@ -1590,7 +1618,7 @@ class TestLimitsBeforeUpload:
         )
 
     def test_gold_thickness_switch_off_rules_out_2_u(self, tmp_path):
-        client, config = _limited_run(tmp_path, _SIX_LAYERS)
+        client, config = _limited_run(tmp_path, _SIX_LAYERS, 6)
         client.responses[_ORDER_LIMITS]["data"]["goldThicknessSwitch"] = False
 
         message = _refused_before_upload(client, config)
