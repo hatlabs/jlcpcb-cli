@@ -12,11 +12,13 @@ and identifier, or from the form state of the HALSPA submission JLCPCB
 accepted on 2026-12-01, cited as "HALSPA form". The bundles are
 ``efabb27055d0124497bc.js`` (the form), ``bbdf95849233537a0d90.js``
 (``i18n_shared_*`` labels), ``8285f2f0220f71f05eaf.js`` (``i18n_cart_*``
-labels) and ``06a7d14270681318b0c2.js`` (HDI defaults).
+labels) and ``06a7d14270681318b0c2.js`` (shared lists and HDI defaults).
+A citation ``~N`` is a line of the prettified bundle.
 """
 
 import copy
 import difflib
+import functools
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -121,6 +123,58 @@ class Count:
 
 
 @dataclass(frozen=True, slots=True)
+class DesignCount:
+    """The number of different designs the gerbers hold."""
+
+    def parse(self, value: object) -> ConfigValue:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 1 <= value <= _MAX_DESIGNS
+        ):
+            raise ValueError(f"{_show(value)} is not {self.describe()}")
+        return value
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        # efabb gr() (~28802-28864) sends the count as stencilNumber and the
+        # input's value, set only for a count above the buttons, as
+        # inputStencilNumber.
+        typed = value if int(value) > _DESIGN_BUTTONS else None
+        return _pcb(stencilNumber=value, inputStencilNumber=typed)
+
+    def describe(self) -> str:
+        return f"a whole number from 1 to {_MAX_DESIGNS}"
+
+
+@dataclass(frozen=True, slots=True)
+class Text:
+    """Text written as is into payload fields, up to the form's maxlength."""
+
+    fields: tuple[str, ...]
+    # Counted in UTF-16 code units, as the browser counts maxlength.
+    max_length: int
+
+    def parse(self, value: object) -> ConfigValue:
+        if not isinstance(value, str):
+            raise ValueError(f"{_show(value)} is not a string")
+        length = len(value.encode("utf-16-le")) // 2
+        if length > self.max_length:
+            raise ValueError(
+                f"the text is {length} characters long as the browser counts "
+                "them (an emoji or other character outside the Basic "
+                "Multilingual Plane counts 2); the form takes at most "
+                f"{self.max_length}"
+            )
+        return value
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        return {name: value for name in self.fields}
+
+    def describe(self) -> str:
+        return f"text of at most {self.max_length} characters"
+
+
+@dataclass(frozen=True, slots=True)
 class AssemblyQuantity:
     """The number of boards to assemble, out of the PCB quantity."""
 
@@ -158,12 +212,15 @@ class Option:
     """One order-form option the config sets."""
 
     key: str
-    values: Choices | Count | AssemblyQuantity
+    values: Choices | Count | DesignCount | Text | AssemblyQuantity
     when: Condition | None = None
     # Whether it changes the board or what is delivered: a stored field of
     # such an option that the read-back cannot check fails the run; one of
     # any other option is a warning.
     changes_board: bool = True
+    # The value taken when the config leaves the option out; without
+    # one the option is required. Only options that keep the board have one.
+    default: ConfigValue | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,8 +256,15 @@ _PCB_QUANTITIES = (
 _MIN_STANDARD_ASSEMBLY = 2
 # efabb: SmtQty Economic buttons, shown with smtFiveChoiceTwoSwitch "yes".
 _ECONOMIC_PARTIAL = (5, 2)
+# efabb Different Design: buttons for 1 to 4 designs and an input for more
+# (~19225-19300), which gr() caps at 50.
+_DESIGN_BUTTONS = 4
+_MAX_DESIGNS = 50
 
 _COLOURS = ("Green", "Purple", "Red", "Yellow", "Blue", "White", "Black")
+
+_NO_STACKUP = _pcb(impedanceFlag="no", impedanceTemplateCode=None)
+_FULLY_TESTED = "Flying Probe Fully Test"
 
 _PANEL_BY_CUSTOMER = Condition(
     ("pcb.delivery_format",),
@@ -232,6 +296,19 @@ OPTIONS: tuple[Option, ...] = (
         "pcb.quantity",
         Count("stencilCounts", _PCB_QUANTITIES),
     ),
+    # 06a7d1 module 1532 list _, labels i18n_shared_498-500; efabb
+    # ProductType buttons (~19016) set orderProductType.
+    Option(
+        "pcb.product_type",
+        Choices(
+            {
+                "Industrial/Consumer electronics": _pcb(orderProductType=1),
+                "Aerospace": _pcb(orderProductType=2),
+                "Medical": _pcb(orderProductType=3),
+            }
+        ),
+    ),
+    Option("pcb.different_design", DesignCount()),
     # efabb Aa(): customerSestencilType 1 = i18n_shared_231 "Single PCB",
     # 2 = i18n_shared_232 "Panel by Customer". The HALSPA form sends X and Y 1
     # for a single PCB. 3 "Panel by JLCPCB" needs rails, spacing and fiducial
@@ -284,6 +361,19 @@ OPTIONS: tuple[Option, ...] = (
                 "ENIG": _pcb(adornPut="ENIG-RoHS"),
                 "OSP": _pcb(adornPut="OSP"),
             }
+        ),
+    ),
+    # efabb Oi (~25965): goldThickness 1 and 2, offered with ENIG. The form
+    # sends 1 unless the finish is ENIG and its gold thickness switch is on
+    # (~32886).
+    Option(
+        "pcb.gold_thickness",
+        Choices({'1 U"': _pcb(goldThickness=1), '2 U"': _pcb(goldThickness=2)}),
+        when=Condition(
+            ("pcb.surface_finish",),
+            lambda s: s["pcb.surface_finish"] == "ENIG",
+            'pcb.surface_finish is "ENIG"',
+            _pcb(goldThickness=1),
         ),
     ),
     # efabb Ki: FR-4 outer copper "1 oz", "2 oz" (i18n_shared_302); heavier
@@ -371,11 +461,25 @@ OPTIONS: tuple[Option, ...] = (
             "pcb.castellated_holes is true",
         ),
     ),
-    # efabb impedanceFlag (i18n_cart_138). "yes" needs a stackup's
-    # impedanceTemplateCode from the server and is left out.
+    # efabb impedanceFlag row (~39551, i18n_cart_138), shown from 4 layers.
+    # "yes" needs a stackup's impedanceTemplateCode from the server, which
+    # _stackup refuses until the config can name one. Below 4 layers efabb
+    # gr() (~28866) sends null, but this sends "no": JLCPCB stored it on a
+    # 2-layer draft replayed on 2026-12-02, and null was not tried.
     Option(
-        "pcb.impedance_control",
-        Choices({False: _pcb(impedanceFlag="no", impedanceTemplateCode=None)}),
+        "pcb.specify_stackup",
+        Choices(
+            {
+                False: _NO_STACKUP,
+                True: _pcb(impedanceFlag="yes"),
+            }
+        ),
+        when=Condition(
+            ("pcb.layers",),
+            lambda s: int(s["pcb.layers"]) >= 4,
+            "pcb.layers is 4 or more",
+            _NO_STACKUP,
+        ),
     ),
     # efabb GoldFingers buttons (i18n_cart_140): goldFingerBevel 0 is "No",
     # any other value "Yes"; the chamfer then sets the value.
@@ -398,6 +502,33 @@ OPTIONS: tuple[Option, ...] = (
             lambda s: s["pcb.gold_fingers"] is True,
             "pcb.gold_fingers is true",
         ),
+    ),
+    # efabb electrical test buttons (~41630-41850; i18n_shared_308-310 and
+    # i18n_shared_engineering_text_rack) set flyingTest, which gr() (~28851)
+    # also sends as testProduct.
+    Option(
+        "pcb.electrical_test",
+        Choices(
+            {
+                label: _pcb(flyingTest=code, testProduct=code)
+                for label, code in (
+                    ("Not Test", 0),
+                    ("Flying Probe Random Test", 1),
+                    (_FULLY_TESTED, 2),
+                    ("E-Test Fixture", 6),
+                )
+            }
+        ),
+        changes_board=False,
+        default=_FULLY_TESTED,
+    ),
+    # efabb PCB Remark textarea (~43942): maxlength 200 on form.remark, which
+    # gr() (~28865) also sends as orderRemark.
+    Option(
+        "pcb.remark",
+        Text((f"{PCB_GOODS}.remark", f"{PCB_GOODS}.orderRemark"), max_length=200),
+        changes_board=False,
+        default="",
     ),
     # efabb changePcbAType(): pcbAType 1 = i18n_shared_400 "Economic",
     # 0 = i18n_shared_394 "Standard".
@@ -459,6 +590,36 @@ OPTIONS: tuple[Option, ...] = (
         Choices({False: _pcba(confirmFile=False), True: _pcba(confirmFile=True)}),
         changes_board=False,
     ),
+    # efabb: Confirm Parts Placement's Yes opens a dialog whose "Do not
+    # confirm automatically" box sets autoConfirmDfmFlag to its negation
+    # (~10919-10928). The draft request sends the flag only in pcbGoods
+    # (~33066-33094); without the dialog it is the template's true.
+    Option(
+        "pcba.parts_placement_auto_confirm",
+        Choices({flag: _pcb(autoConfirmDfmFlag=flag) for flag in (False, True)}),
+        when=Condition(
+            ("pcba.confirm_parts_placement",),
+            lambda s: s["pcba.confirm_parts_placement"] is True,
+            "pcba.confirm_parts_placement is true",
+            _pcb(autoConfirmDfmFlag=True),
+        ),
+        changes_board=False,
+        default=True,
+    ),
+    # efabb Stencil Storage and Fixture Storage buttons (~13712, ~13772). The
+    # template sends both flags in pcbGoods and smtGoodsParam.
+    Option(
+        "pcba.stencil_storage",
+        Choices({flag: _pcba(steelBackOrderFlag=flag) for flag in (False, True)}),
+        changes_board=False,
+        default=False,
+    ),
+    Option(
+        "pcba.fixture_storage",
+        Choices({flag: _pcba(fixtureBackOrderFlag=flag) for flag in (False, True)}),
+        changes_board=False,
+        default=False,
+    ),
 )
 
 
@@ -500,9 +661,36 @@ def _via_covering(s: Selection) -> str | None:
     return None
 
 
+def _different_design(s: Selection) -> str | None:
+    # efabb (~28825) switches more than one design to Panel by Customer,
+    # whose 1 column and 1 row it sends (~28880), and disables Single PCB and
+    # Panel by JLCPCB (~19461, ~19505).
+    designs = s["pcb.different_design"]
+    panel = (
+        s["pcb.delivery_format"],
+        s.get("pcb.panel_columns"),
+        s.get("pcb.panel_rows"),
+    )
+    if designs != 1 and panel != ("Panel by Customer", 1, 1):
+        return (
+            f"pcb.different_design: {designs} designs need pcb.delivery_format "
+            '"Panel by Customer" with pcb.panel_columns 1 and pcb.panel_rows 1'
+        )
+    return None
+
+
 def _assembly_side(s: Selection) -> str | None:
     if s["pcba.side"] == "Both Sides" and s["pcba.type"] != "Standard":
         return 'pcba.side: "Both Sides" needs pcba.type "Standard"'
+    return None
+
+
+def _storage(key: str, s: Selection) -> str | None:
+    # efabb disables storage's Yes for Economic (~13712, ~13772) and clears
+    # both flags on choosing it (~12113): "Stencil Storage is only available
+    # for Standard PCBA service."
+    if s[key] is True and s["pcba.type"] == "Economic":
+        return f'{key}: true needs pcba.type "Standard"'
     return None
 
 
@@ -617,10 +805,62 @@ def _castellated_layers(s: Selection) -> str | None:
     return None
 
 
+def _stackup(s: Selection) -> str | None:
+    # efabb impedanceFlag "yes" sends the impedanceTemplateCode of a stackup
+    # chosen from the server's list, which the config cannot name yet.
+    if s["pcb.specify_stackup"] is True:
+        return (
+            "pcb.specify_stackup: a named layer stackup is not supported yet; "
+            "set false"
+        )
+    return None
+
+
+def _electrical_test_layers(s: Selection) -> str | None:
+    # efabb renders Not Test only when stencilLayer is 1 (~41769) and Random
+    # Test only at 1 layer or for 2-layer batch orders (~41636); from 4
+    # layers Sr() (~29361) and gr() (~28812) switch Random Test to Fully
+    # Test. What the order forces on 2-layer boards is not checked here.
+    test, layers = s["pcb.electrical_test"], int(s["pcb.layers"])
+    if (test == "Not Test" and layers != 1) or (
+        test == "Flying Probe Random Test" and layers >= 4
+    ):
+        return (
+            f"pcb.electrical_test: {_show(test)} is not offered for "
+            f"{layers}-layer boards; set {_show(_FULLY_TESTED)}"
+        )
+    return None
+
+
+def _electrical_test_purple(s: Selection) -> str | None:
+    # efabb (~28278) switches Not Test on Purple solder mask to Fully Test.
+    if s["pcb.electrical_test"] == "Not Test" and s["pcb.color"] == "Purple":
+        return (
+            'pcb.electrical_test: "Not Test" is not offered on "Purple" solder '
+            f"mask; set {_show(_FULLY_TESTED)}"
+        )
+    return None
+
+
+def _electrical_test_castellated(s: Selection) -> str | None:
+    # efabb fa() (~27300) switches Random Test to Fully Test when castellated
+    # holes are on, and the Random Test button is disabled with them.
+    if (
+        s["pcb.electrical_test"] == "Flying Probe Random Test"
+        and s["pcb.castellated_holes"] is True
+    ):
+        return (
+            'pcb.electrical_test: "Flying Probe Random Test" is not offered '
+            f"with pcb.castellated_holes true; set {_show(_FULLY_TESTED)}"
+        )
+    return None
+
+
 # Clauses that depend on server state (holiday mode, build time, account
 # lists), on the board size from gerber detection, or on service options the
 # template fixes are not checked here.
 _RULES = (
+    Rule(("pcb.different_design", "pcb.delivery_format"), _different_design),
     Rule(("pcb.color", "pcb.silkscreen"), _silkscreen),
     Rule(("pcb.layers", "pcb.thickness", "pcb.via_covering"), _via_covering),
     Rule(("pcb.layers", "pcb.surface_finish"), _hasl_layers),
@@ -637,8 +877,23 @@ _RULES = (
     ),
     Rule(("pcb.thickness", "pcb.color", "pcb.surface_finish"), _purple),
     Rule(("pcb.layers", "pcb.castellated_holes"), _castellated_layers),
+    Rule(("pcb.specify_stackup",), _stackup),
+    Rule(("pcb.layers", "pcb.electrical_test"), _electrical_test_layers),
+    Rule(("pcb.color", "pcb.electrical_test"), _electrical_test_purple),
+    Rule(
+        ("pcb.castellated_holes", "pcb.electrical_test"),
+        _electrical_test_castellated,
+    ),
     Rule(("pcba.type", "pcba.side"), _assembly_side),
     Rule(("pcb.quantity", "pcba.type", "pcba.quantity"), _assembly_quantity),
+    Rule(
+        ("pcba.type", "pcba.stencil_storage"),
+        functools.partial(_storage, "pcba.stencil_storage"),
+    ),
+    Rule(
+        ("pcba.type", "pcba.fixture_storage"),
+        functools.partial(_storage, "pcba.fixture_storage"),
+    ),
 )
 
 
@@ -648,15 +903,21 @@ class EncodedOptions:
 
     options: dict[str, ConfigValue]
     payload: Payload
+    # The options the config left out that took their default, in OPTIONS
+    # order; ``options`` holds their values.
+    defaulted: tuple[str, ...]
 
 
 def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptions:
     """Validate the ``pcb`` and ``pcba`` sections and encode them.
 
-    Raises OptionsError naming every unknown, missing or invalid option.
+    A left-out option that applies takes its default, and the rules judge
+    the options with the defaults filled in. Raises OptionsError naming
+    every unknown, missing or invalid option.
     """
     problems = _unknown_keys(sections)
     selection: dict[str, ConfigValue] = {}
+    defaulted: list[str] = []
     fields: dict[str, JsonValue] = {}
     for option in OPTIONS:
         condition = option.when
@@ -670,6 +931,10 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
                     f"{option.key}: applies only when {condition.description}"
                 )
             fields.update(condition.otherwise)
+            continue
+        if name not in table and option.default is not None:
+            selection[option.key] = option.default
+            defaulted.append(option.key)
             continue
         if name not in table:
             required = (
@@ -697,7 +962,7 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
             value = selection[option.key]
             options[option.key] = value
             fields.update(option.values.encode(value, selection))
-    return EncodedOptions(options, _payload(fields))
+    return EncodedOptions(options, _payload(fields), tuple(defaulted))
 
 
 def _unknown_keys(sections: Mapping[str, Mapping[str, object]]) -> list[str]:

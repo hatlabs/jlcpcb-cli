@@ -7,10 +7,13 @@ import pytest
 from jlcpcb_cli.core.form_options import (
     OPTIONS,
     READBACK,
+    AssemblyQuantity,
     Choices,
     Count,
+    DesignCount,
     Mismatch,
     Stored,
+    Text,
     compare_readback,
     flatten_readback,
     via_coverings,
@@ -52,6 +55,13 @@ def test_option_keys_are_unique():
     keys = [option.key for option in OPTIONS]
 
     assert len(keys) == len(set(keys))
+
+
+def test_only_options_that_keep_the_board_have_a_default():
+    for option in OPTIONS:
+        if option.default is not None:
+            assert not option.changes_board, option.key
+            assert option.values.parse(option.default) == option.default, option.key
 
 
 def test_conditions_depend_only_on_earlier_options():
@@ -315,8 +325,14 @@ def _option_fields(option) -> set[str]:
             fields |= set(choice)
     elif isinstance(values, Count):
         fields.add(f"pcbGoods.{values.name}")
+    elif isinstance(values, DesignCount):
+        fields |= set(values.encode(1, {}))
+    elif isinstance(values, Text):
+        fields |= set(values.fields)
+    elif isinstance(values, AssemblyQuantity):
+        fields.add("smtGoodsParam.pasteNumber")
     else:
-        fields |= {"smtGoodsParam.pasteNumber"}
+        pytest.fail(f"{option.key}: no fields known for {type(values).__name__}")
     if option.when:
         fields |= set(option.when.otherwise)
     return fields

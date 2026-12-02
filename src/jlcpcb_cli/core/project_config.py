@@ -1,7 +1,8 @@
 """A board's ``jlcpcb.toml``: the KiKit outputs to submit and the order options.
 
 Paths in the config are relative to the config file. Every option of
-``form_options.OPTIONS`` that applies to the board must be set.
+``form_options.OPTIONS`` that applies to the board must be set, except one
+with a default, which the config may leave out.
 """
 
 import csv
@@ -67,6 +68,8 @@ class ProjectConfig:
     cpl_designators: tuple[str, ...]
     layers: int
     options: dict[str, ConfigValue]
+    # The options the config left out, which took their default.
+    defaulted: tuple[str, ...]
     payload: Payload
     warnings: tuple[str, ...]
 
@@ -110,6 +113,7 @@ def load_project_config(path: Path) -> ProjectConfig:
         cpl_designators=cpl_designators,
         layers=layers,
         options=encoded.options,
+        defaulted=encoded.defaulted,
         payload=encoded.payload,
         warnings=(*_stale(outputs, sources), *_unsaved(sources)),
     )

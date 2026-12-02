@@ -4,11 +4,13 @@ import copy
 import hashlib
 import json
 import os
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from jlcpcb_cli.core import form_options
 from jlcpcb_cli.core.project_config import ConfigError, load_project_config
 
 type Table = dict[str, str | int | float | bool]
@@ -25,6 +27,8 @@ _HALSPA: dict[str, Table] = {
         "base_material": "FR-4",
         "thickness": 1.6,
         "quantity": 5,
+        "product_type": "Industrial/Consumer electronics",
+        "different_design": 1,
         "delivery_format": "Single PCB",
         "color": "Green",
         "silkscreen": "White",
@@ -34,7 +38,7 @@ _HALSPA: dict[str, Table] = {
         "via_covering": "Plugged",
         "mark_on_pcb": "Remove Mark",
         "castellated_holes": False,
-        "impedance_control": False,
+        "specify_stackup": False,
         "gold_fingers": False,
     },
     "pcba": {
@@ -53,6 +57,9 @@ _HALSPA_PCB_GOODS = {
     "plateType": 1,
     "stencilPly": "1.6",
     "stencilCounts": 5,
+    "orderProductType": 1,
+    "stencilNumber": 1,
+    "inputStencilNumber": None,
     "customerSestencilType": 1,
     "customerSestencilX": 1,
     "customerSestencilY": 1,
@@ -61,6 +68,7 @@ _HALSPA_PCB_GOODS = {
     "preAdornColor": "Green",
     "charFontColor": "White",
     "adornPut": "HASL(with lead)",
+    "goldThickness": 1,
     "cuprumThickness": 1,
     "insideCuprumThickness": 0.5,
     "adornBestrow": 3,
@@ -74,6 +82,10 @@ _HALSPA_PCB_GOODS = {
     "impedanceFlag": "no",
     "impedanceTemplateCode": None,
     "goldFingerBevel": 0,
+    "flyingTest": 2,
+    "testProduct": 2,
+    "remark": "",
+    "orderRemark": "",
     "pcbAType": 0,
     "patchLocation": "TB",
     "patchType": "all",
@@ -81,6 +93,9 @@ _HALSPA_PCB_GOODS = {
     "locaitonHole": "yes",
     "fiducials": "yes",
     "confirmFile": False,
+    "autoConfirmDfmFlag": True,
+    "steelBackOrderFlag": False,
+    "fixtureBackOrderFlag": False,
 }
 _HALSPA_SMT_GOODS = {
     "pcbAType": 0,
@@ -90,6 +105,8 @@ _HALSPA_SMT_GOODS = {
     "locaitonHole": "yes",
     "fiducials": "yes",
     "confirmFile": False,
+    "steelBackOrderFlag": False,
+    "fixtureBackOrderFlag": False,
 }
 
 _BOM = 'Comment,Designator,Footprint,LCSC\r\n3.3k,"R1,R2",R_0603,C22978\r\n'
@@ -128,7 +145,7 @@ def _toml(config: dict[str, Table]) -> str:
             if isinstance(value, bool):
                 text = "true" if value else "false"
             elif isinstance(value, str):
-                text = json.dumps(value)
+                text = json.dumps(value, ensure_ascii=False)
             else:
                 text = repr(value)
             lines.append(f"{key} = {text}")
@@ -187,6 +204,7 @@ def _board(
     config["pcb"].update(layers=layers, thickness=thickness)
     if layers < 4:
         del config["pcb"]["inner_copper_weight"]
+        del config["pcb"]["specify_stackup"]
     if layers == 1:
         config["pcb"]["via_covering"] = "Untented"
     if layers >= 6:
@@ -194,6 +212,8 @@ def _board(
             surface_finish="ENIG", via_covering="Epoxy Filled & Capped"
         )
     config["pcb"].update(pcb)
+    if config["pcb"]["surface_finish"] == "ENIG":
+        config["pcb"].setdefault("gold_thickness", '1 U"')
     return config
 
 
@@ -230,6 +250,17 @@ class TestHalspa:
 
         assert loaded.options["pcb.via_covering"] == "Plugged"
         assert loaded.options["pcba.side"] == "Both Sides"
+
+    def test_left_out_options_take_the_forms_defaults(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        assert loaded.defaulted == (
+            "pcb.electrical_test",
+            "pcb.remark",
+            "pcba.stencil_storage",
+            "pcba.fixture_storage",
+        )
+        assert loaded.options["pcb.electrical_test"] == "Flying Probe Fully Test"
 
     def test_fresh_outputs_give_no_warning(self, tmp_path):
         assert load_project_config(_project(tmp_path)).warnings == ()
@@ -341,6 +372,13 @@ class TestOptionKeys:
 
         assert _problems(tmp_path, config) == ["pcb.x_ray_inspection: unknown option"]
 
+    def test_impedance_control_is_not_a_key(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["impedance_control"] = False
+
+        (problem,) = _problems(tmp_path, config)
+        assert problem.startswith("pcb.impedance_control: unknown option")
+
     def test_unknown_files_key_is_rejected(self, tmp_path):
         config = _halspa()
         config["files"]["stencil"] = "stencil.zip"
@@ -425,9 +463,26 @@ class TestOptionValues:
 
         assert "pcb.thickness" in _load_error(tmp_path, config)
 
-    def test_surface_finish_label_maps_to_the_payload_value(self, tmp_path):
+    @pytest.mark.parametrize(("product", "code"), [("Aerospace", 2), ("Medical", 3)])
+    def test_product_type_label_maps_to_its_code(self, tmp_path, product, code):
         config = _halspa()
-        config["pcb"]["surface_finish"] = "ENIG"
+        config["pcb"]["product_type"] = product
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["orderProductType"] == code
+
+    def test_product_type_is_required(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["product_type"]
+
+        assert _problems(tmp_path, config) == [
+            'pcb.product_type: missing; set one of: "Industrial/Consumer '
+            'electronics", "Aerospace", "Medical"'
+        ]
+
+    def test_surface_finish_label_maps_to_the_payload_value(self, tmp_path):
+        config = _board(4, 1.6, surface_finish="ENIG")
 
         loaded = load_project_config(_project(tmp_path, config))
 
@@ -448,13 +503,33 @@ class TestConditionalOptions:
         assert "pcb.inner_copper_weight" in _load_error(tmp_path, config)
 
     def test_two_layer_board_sends_no_inner_copper(self, tmp_path):
-        config = _halspa()
-        config["pcb"]["layers"] = 2
-        del config["pcb"]["inner_copper_weight"]
+        config = _board(2, 1.6)
 
         loaded = load_project_config(_project(tmp_path, config))
 
         assert loaded.payload["pcbGoods"]["insideCuprumThickness"] is None
+
+    def test_specify_stackup_is_required_from_four_layers(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["specify_stackup"]
+
+        assert _problems(tmp_path, config) == [
+            "pcb.specify_stackup: missing (required when pcb.layers is 4 or more); "
+            "set one of: false, true"
+        ]
+
+    def test_specify_stackup_is_rejected_below_four_layers(self, tmp_path):
+        config = _board(2, 1.6, specify_stackup=False)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.specify_stackup: applies only when pcb.layers is 4 or more"
+        ]
+
+    def test_two_layer_board_sends_no_stackup(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _board(2, 1.6)))
+
+        assert loaded.payload["pcbGoods"]["impedanceFlag"] == "no"
+        assert loaded.payload["pcbGoods"]["impedanceTemplateCode"] is None
 
     def test_dependent_of_an_invalid_option_is_not_judged(self, tmp_path):
         config = _halspa()
@@ -501,6 +576,35 @@ class TestConditionalOptions:
         assert goods["castellatedHolesNum"] == 2
         assert goods["halfHole"] == "yes"
         assert goods["halfHoleNumber"] == 2
+
+    def test_gold_thickness_is_required_with_enig(self, tmp_path):
+        config = _board(4, 1.6, surface_finish="ENIG")
+        del config["pcb"]["gold_thickness"]
+
+        assert _problems(tmp_path, config) == [
+            'pcb.gold_thickness: missing (required when pcb.surface_finish is '
+            '"ENIG"); set one of: "1 U\\"", "2 U\\""'
+        ]
+
+    def test_gold_thickness_is_rejected_without_enig(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["gold_thickness"] = '1 U"'
+
+        assert _problems(tmp_path, config) == [
+            'pcb.gold_thickness: applies only when pcb.surface_finish is "ENIG"'
+        ]
+
+    def test_enig_sends_its_gold_thickness(self, tmp_path):
+        config = _board(4, 1.6, surface_finish="ENIG", gold_thickness='2 U"')
+
+        goods = load_project_config(_project(tmp_path, config)).payload["pcbGoods"]
+
+        assert goods["goldThickness"] == 2
+
+    def test_finish_other_than_enig_sends_one_microinch_of_gold(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        assert loaded.payload["pcbGoods"]["goldThickness"] == 1
 
     def test_gold_fingers_send_their_chamfer(self, tmp_path):
         config = _halspa()
@@ -563,6 +667,15 @@ class TestCrossOptionRules:
         config["pcb"].update(layers=6, via_covering="Untented")
 
         assert "Epoxy Filled & Untented" in _load_error(tmp_path, config)
+
+    def test_named_stackup_is_not_supported_yet(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["specify_stackup"] = True
+
+        assert _problems(tmp_path, config) == [
+            "pcb.specify_stackup: a named layer stackup is not supported yet; "
+            "set false"
+        ]
 
     def test_both_sides_needs_standard_assembly(self, tmp_path):
         config = _halspa()
@@ -727,6 +840,304 @@ class TestFormDisables:
 
         assert _problems(tmp_path, config) == [
             "pcb.castellated_holes: not offered for 1-layer boards"
+        ]
+
+
+def _designs(count: int, columns: int = 1, rows: int = 1) -> dict[str, Table]:
+    """The HALSPA config with several designs on a Panel by Customer."""
+    config = _halspa()
+    config["pcb"].update(
+        different_design=count,
+        delivery_format="Panel by Customer",
+        panel_columns=columns,
+        panel_rows=rows,
+    )
+    return config
+
+
+class TestDifferentDesign:
+    def test_count_above_the_buttons_is_also_sent_as_typed(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _designs(5)))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["stencilNumber"], goods["inputStencilNumber"]) == (5, 5)
+
+    def test_count_a_button_offers_is_not_typed(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _designs(4)))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["stencilNumber"], goods["inputStencilNumber"]) == (4, None)
+
+    def test_fifty_designs_are_the_most(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _designs(50)))
+
+        assert loaded.payload["pcbGoods"]["stencilNumber"] == 50
+
+    @pytest.mark.parametrize(("value", "shown"), [(0, "0"), (51, "51"), (True, "true")])
+    def test_count_outside_the_range_is_rejected(self, tmp_path, value, shown):
+        config = _halspa()
+        config["pcb"]["different_design"] = value
+
+        assert _problems(tmp_path, config) == [
+            f"pcb.different_design: {shown} is not a whole number from 1 to 50"
+        ]
+
+    def test_count_is_required(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["different_design"]
+
+        assert _problems(tmp_path, config) == [
+            "pcb.different_design: missing; set one of: a whole number from 1 to 50"
+        ]
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            pytest.param(
+                {"different_design": 2, "delivery_format": "Single PCB"},
+                id="single PCB",
+            ),
+            pytest.param(
+                {
+                    "different_design": 2,
+                    "delivery_format": "Panel by Customer",
+                    "panel_columns": 2,
+                    "panel_rows": 1,
+                },
+                id="2x1 panel",
+            ),
+        ],
+    )
+    def test_several_designs_need_a_one_by_one_customer_panel(
+        self, tmp_path, config
+    ):
+        halspa = _halspa()
+        halspa["pcb"].update(config)
+
+        assert _problems(tmp_path, halspa) == [
+            'pcb.different_design: 2 designs need pcb.delivery_format "Panel by '
+            'Customer" with pcb.panel_columns 1 and pcb.panel_rows 1'
+        ]
+
+
+class TestElectricalTest:
+    def test_stated_test_is_sent_and_not_defaulted(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["electrical_test"] = "E-Test Fixture"
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["flyingTest"], goods["testProduct"]) == (6, 6)
+        assert "pcb.electrical_test" not in loaded.defaulted
+
+    def test_one_layer_board_defaults_to_fully_test(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _board(1, 1.6)))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["flyingTest"], goods["testProduct"]) == (2, 2)
+        assert "pcb.electrical_test" in loaded.defaulted
+
+    @pytest.mark.parametrize(
+        ("layers", "test", "code"),
+        [
+            (1, "Not Test", 0),
+            (1, "Flying Probe Random Test", 1),
+            (2, "Flying Probe Random Test", 1),
+        ],
+    )
+    def test_low_layer_counts_offer_lighter_tests(self, tmp_path, layers, test, code):
+        config = _board(layers, 1.6, electrical_test=test)
+
+        goods = load_project_config(_project(tmp_path, config)).payload["pcbGoods"]
+
+        assert (goods["flyingTest"], goods["testProduct"]) == (code, code)
+
+    @pytest.mark.parametrize(
+        ("layers", "test"),
+        [
+            (2, "Not Test"),
+            (4, "Not Test"),
+            (4, "Flying Probe Random Test"),
+            (6, "Flying Probe Random Test"),
+        ],
+    )
+    def test_test_not_offered_for_the_layer_count_is_rejected(
+        self, tmp_path, layers, test
+    ):
+        config = _board(layers, 1.6, electrical_test=test)
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.electrical_test: "{test}" is not offered for {layers}-layer '
+            'boards; set "Flying Probe Fully Test"'
+        ]
+
+    def test_not_test_on_purple_is_rejected(self, tmp_path):
+        config = _board(1, 1.6, color="Purple", electrical_test="Not Test")
+
+        assert _problems(tmp_path, config) == [
+            'pcb.electrical_test: "Not Test" is not offered on "Purple" solder '
+            'mask; set "Flying Probe Fully Test"'
+        ]
+
+    def test_random_test_with_castellated_holes_is_rejected(self, tmp_path):
+        config = _board(
+            2,
+            1.6,
+            castellated_holes=True,
+            castellated_hole_edges=1,
+            electrical_test="Flying Probe Random Test",
+        )
+
+        assert _problems(tmp_path, config) == [
+            'pcb.electrical_test: "Flying Probe Random Test" is not offered with '
+            'pcb.castellated_holes true; set "Flying Probe Fully Test"'
+        ]
+
+    def test_default_the_board_rules_out_names_the_value_to_set(
+        self, tmp_path, monkeypatch
+    ):
+        options = tuple(
+            replace(option, default="Not Test")
+            if option.key == "pcb.electrical_test"
+            else option
+            for option in form_options.OPTIONS
+        )
+        monkeypatch.setattr(form_options, "OPTIONS", options)
+
+        assert _problems(tmp_path, _halspa()) == [
+            'pcb.electrical_test: "Not Test" is not offered for 4-layer boards; '
+            'set "Flying Probe Fully Test"'
+        ]
+
+    def test_unknown_test_lists_the_tests(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["electrical_test"] = "Fully"
+
+        assert _problems(tmp_path, config) == [
+            'pcb.electrical_test: "Fully" is not one of: "Not Test", '
+            '"Flying Probe Random Test", "Flying Probe Fully Test", "E-Test Fixture"'
+        ]
+
+
+# A character outside the Basic Multilingual Plane: two UTF-16 code units.
+_EMOJI = "\N{GRINNING FACE}"
+
+
+class TestRemark:
+    def test_left_out_remark_is_sent_empty(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["remark"], goods["orderRemark"]) == ("", "")
+        assert "pcb.remark" in loaded.defaulted
+
+    def test_remark_of_the_most_characters_is_sent_to_both_fields(self, tmp_path):
+        remark = "\N{LATIN SMALL LETTER A WITH DIAERESIS}" * 200
+        config = _halspa()
+        config["pcb"]["remark"] = remark
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["remark"], goods["orderRemark"]) == (remark, remark)
+        assert "pcb.remark" not in loaded.defaulted
+
+    def test_remark_of_too_many_characters_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["remark"] = "x" * 201
+
+        assert _problems(tmp_path, config) == [
+            "pcb.remark: the text is 201 characters long as the browser counts "
+            "them (an emoji or other character outside the Basic Multilingual "
+            "Plane counts 2); the form takes at most 200"
+        ]
+
+    def test_characters_outside_the_bmp_count_twice(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["remark"] = _EMOJI * 200
+
+        (problem,) = _problems(tmp_path, config)
+
+        assert problem.startswith("pcb.remark: the text is 400 characters long")
+
+    def test_characters_outside_the_bmp_up_to_the_limit_load(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["remark"] = _EMOJI * 100
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["orderRemark"] == _EMOJI * 100
+
+    def test_remark_that_is_not_text_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["remark"] = 5
+
+        assert _problems(tmp_path, config) == ["pcb.remark: 5 is not a string"]
+
+
+class TestPartsPlacement:
+    def test_left_out_box_confirms_automatically(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["confirm_parts_placement"] = True
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["autoConfirmDfmFlag"] is True
+        assert "pcba.parts_placement_auto_confirm" in loaded.defaulted
+
+    def test_ticked_box_is_sent_only_in_pcb_goods(self, tmp_path):
+        config = _halspa()
+        config["pcba"].update(
+            confirm_parts_placement=True, parts_placement_auto_confirm=False
+        )
+
+        payload = load_project_config(_project(tmp_path, config)).payload
+
+        assert payload["pcbGoods"]["autoConfirmDfmFlag"] is False
+        assert "autoConfirmDfmFlag" not in payload["smtGoodsParam"]
+
+    def test_box_is_rejected_without_confirming_placements(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["parts_placement_auto_confirm"] = False
+
+        assert _problems(tmp_path, config) == [
+            "pcba.parts_placement_auto_confirm: applies only when "
+            "pcba.confirm_parts_placement is true"
+        ]
+
+
+_STORAGE = pytest.mark.parametrize(
+    ("key", "flag"),
+    [
+        ("stencil_storage", "steelBackOrderFlag"),
+        ("fixture_storage", "fixtureBackOrderFlag"),
+    ],
+)
+
+
+class TestStorage:
+    @_STORAGE
+    def test_storage_for_standard_assembly_is_sent(self, tmp_path, key, flag):
+        config = _halspa()
+        config["pcba"][key] = True
+
+        payload = load_project_config(_project(tmp_path, config)).payload
+
+        assert payload["pcbGoods"][flag] is True
+        assert payload["smtGoodsParam"][flag] is True
+
+    @_STORAGE
+    def test_storage_for_economic_assembly_is_rejected(self, tmp_path, key, flag):
+        config = _halspa()
+        del config["pcba"]["fiducials"]
+        config["pcba"].update(
+            type="Economic", side="Top Side", tooling_holes="Added by JLCPCB"
+        )
+        config["pcba"][key] = True
+
+        assert _problems(tmp_path, config) == [
+            f'pcba.{key}: true needs pcba.type "Standard"'
         ]
 
 

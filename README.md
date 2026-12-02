@@ -131,7 +131,7 @@ A run takes several minutes, gerber detection alone about two. Each step is prin
 
 ### The config
 
-The config names the board's `.kicad_pcb`, KiKit's gerber zip, BOM and CPL, and every option that changes the board. Paths are relative to the config file. An unknown key, a value the order form does not offer, or a missing option is an error naming the key. This is the HALSPA board's config, a 4-layer board assembled on both sides:
+The config names the board's `.kicad_pcb`, KiKit's gerber zip, BOM and CPL, and the order options. An option with a default in the table below may be left out and then takes that default, which the report lists under `defaultedOptions`; every other option is required. Paths are relative to the config file. An unknown key, a value the order form does not offer, a missing required option, or a combination of options the form does not allow is an error naming the key. This is the HALSPA board's config, a 4-layer board assembled on both sides, which leaves out every option that has a default:
 
 ```toml
 [board]
@@ -147,6 +147,8 @@ layers = 4
 base_material = "FR-4"
 thickness = 1.6
 quantity = 5
+product_type = "Industrial/Consumer electronics"
+different_design = 1
 delivery_format = "Single PCB"
 color = "Green"
 silkscreen = "White"
@@ -156,7 +158,7 @@ inner_copper_weight = 0.5
 via_covering = "Plugged"
 mark_on_pcb = "Remove Mark"
 castellated_holes = false
-impedance_control = false
+specify_stackup = false
 gold_fingers = false
 
 [pcba]
@@ -166,6 +168,50 @@ quantity = 5
 fiducials = "Added by Customer"
 confirm_parts_placement = false
 ```
+
+`pcb.remark` goes out with every order made from the config, and `jlcpcb.toml` is usually committed with the board: keep personal data out of it.
+
+These are the options, with the order form's label for each. An option that does not apply to the board must be left out; the draft then sends what the form sends, except that below 4 layers `pcb.specify_stackup` sends `"no"` where the form sends null.
+
+| Key | Form label | Values | Required or default | Applies when |
+|-----|------------|--------|---------------------|--------------|
+| `pcb.layers` | Layers | a whole number, which must match the layer count gerber detection finds | required | always |
+| `pcb.base_material` | Base Material | `"FR-4"` | required | always |
+| `pcb.thickness` | PCB Thickness | `0.6`, `0.8`, `1.0`, `1.2`, `1.6`, `2.0` (mm) | required | always |
+| `pcb.quantity` | PCB Qty | one of the form's quantities, from `5` to `70000` | required | always |
+| `pcb.product_type` | Product Type | `"Industrial/Consumer electronics"`, `"Aerospace"`, `"Medical"` | required | always |
+| `pcb.different_design` | Different Design | `1` to `50`; above 1 needs `delivery_format = "Panel by Customer"` with 1 column and 1 row | required | always |
+| `pcb.delivery_format` | Delivery Format | `"Single PCB"`, `"Panel by Customer"` | required | always |
+| `pcb.panel_columns` | Delivery Format, Column | a whole number of at least 1 | required | `delivery_format` is `"Panel by Customer"` |
+| `pcb.panel_rows` | Delivery Format, Row | a whole number of at least 1 | required | `delivery_format` is `"Panel by Customer"` |
+| `pcb.color` | PCB Color | `"Green"`, `"Purple"`, `"Red"`, `"Yellow"`, `"Blue"`, `"White"`, `"Black"` | required | always |
+| `pcb.silkscreen` | Silkscreen | `"White"`, `"Black"`: black on a white mask, white on any other | required | always |
+| `pcb.surface_finish` | Surface Finish | `"HASL(with lead)"`, `"LeadFree HASL"`, `"ENIG"`, `"OSP"` | required | always |
+| `pcb.gold_thickness` | Gold Thickness | `'1 U"'`, `'2 U"'` | required | `surface_finish` is `"ENIG"` |
+| `pcb.outer_copper_weight` | Outer Copper Weight | `1`, `2` (oz) | required | always |
+| `pcb.inner_copper_weight` | Inner Copper Weight | `0.5`, `1`, `2` (oz) | required | `layers` is 4 or more |
+| `pcb.via_covering` | Via Covering | `"Tented"`, `"Untented"`, `"Epoxy Filled & Untented"`, `"Plugged"`, `"Epoxy Filled & Capped"`, `"Copper paste Filled & Capped"`, as the layer count and thickness allow | required | always |
+| `pcb.mark_on_pcb` | Mark on PCB | `"Remove Mark"` | required | always |
+| `pcb.castellated_holes` | Castellated Holes | `true`, `false` | required | always |
+| `pcb.castellated_hole_edges` | Castellated Holes, Edges | `1` to `4` | required | `castellated_holes` is `true` |
+| `pcb.specify_stackup` | Specify Stackup | `false`; `true` is not supported yet | required | `layers` is 4 or more |
+| `pcb.gold_fingers` | Gold Fingers | `true`, `false` | required | always |
+| `pcb.gold_finger_chamfer` | Gold Fingers, chamfer | `"No"`, `"30°"`, `"45°"` | required | `gold_fingers` is `true` |
+| `pcb.electrical_test` | Electrical Test | `"Not Test"` (1 layer), `"Flying Probe Random Test"` (1 or 2 layers), `"Flying Probe Fully Test"`, `"E-Test Fixture"` | `"Flying Probe Fully Test"`, also on 1 layer, where the form starts at Not Test | always |
+| `pcb.remark` | PCB Remark | text of at most 200 characters, an emoji counting 2 | `""` | always |
+| `pcba.type` | PCBA Type | `"Economic"`, `"Standard"` | required | always |
+| `pcba.side` | Assembly Side | `"Top Side"`, `"Bottom Side"`, `"Both Sides"` (Standard only) | required | always |
+| `pcba.quantity` | PCBA Qty | a whole number up to `pcb.quantity` | required | always |
+| `pcba.tooling_holes` | Tooling Holes | `"Added by JLCPCB"`, `"Added by Customer"` | required | `type` is `"Economic"` |
+| `pcba.fiducials` | Edge Rails/Fiducials | `"Added by JLCPCB"`, `"Added by Customer"` | required | `type` is `"Standard"` |
+| `pcba.confirm_parts_placement` | Confirm Parts Placement | `true`, `false` | required | always |
+| `pcba.parts_placement_auto_confirm` | Confirm Parts Placement, "Do not confirm automatically" box | `true` (box clear: confirm automatically), `false` (box ticked) | `true` | `confirm_parts_placement` is `true` |
+| `pcba.stencil_storage` | Stencil Storage | `true` (Standard only), `false` | `false` | always |
+| `pcba.fixture_storage` | Fixture Storage | `true` (Standard only), `false` | `false` | always |
+
+`pcb.specify_stackup` replaces the earlier `pcb.impedance_control`, which is now an unknown key: rename it on a board of 4 or more layers and delete it on any other; `true`, which needs a named layer stackup, is not supported yet.
+
+The form also rules out some combinations, such as HASL from 6 layers or `"Not Test"` on Purple solder mask; the config is checked against them, and the error names the value to set. The values and these rules come from JLCPCB's PCB quote form bundle `efabb27055d0124497bc.js` (served today as `eb056c46b8b576222a28.js`); a rule JLCPCB adds later is not checked.
 
 ### Exit codes
 
@@ -184,10 +230,11 @@ The JSON report on stdout holds:
 
 - `config`, `board`: the config file and the board it names.
 - `files`: the gerbers, BOM and CPL, each with its path, size, modification time and SHA-256.
+- `defaultedOptions`: each option the config left out, with the default sent for it.
 - `warnings`: outputs older than the board or its schematic, unsaved KiCad edits to either, fields JLCPCB stores that the CLI does not know (its order form may have changed), stored fields that could not be checked against what was sent and belong to no option that changes the board, a PCB build time in the draft other than JLCPCB's default for the board, and, when making the draft failed (`step` is `draft`), that the draft at `draftUrl` may not exist.
 - `detected`: the layer count and size gerber detection found. The size is that of the gerbers, so for a KiKit panel it is the panel's.
 - `draftUrl`: the draft's `smt-order` URL.
-- `storedOptions`: for each option in the config, the fields JLCPCB stored, read back after setting them. A stored value that differs from the one sent fails the run. So does a stored field that could not be checked against what was sent, if its option changes the board or what is delivered: every option except `pcba.confirm_parts_placement`.
+- `storedOptions`: for each option the config set or that took its default, the fields JLCPCB stored, read back after setting them. A stored value that differs from the one sent fails the run. So does a stored field that could not be checked against what was sent, if its option changes the board or what is delivered: every required option except `pcba.confirm_parts_placement`.
 - `bom`: JLCPCB's line counts and the `problems`: lines that are unmatched, have no part selected, are matched to a part other than the BOM's LCSC number, are short of stock, or have a status the CLI does not know, and CPL designators the BOM does not list ("not in the BOM"), which JLCPCB will not assemble. There is no override: mark a part to leave unplaced as DNP, or leave it out of both the BOM and the CPL, in KiCad. For a shortage, replace the part or order it into Parts Manager and wait for it to arrive.
 - `price`: the PCB, assembly and total price in USD (`currency`; the browser converts them to your account's currency), the PCB build time the draft took, and the PCB and assembly build-time options JLCPCB offers for the board, with their prices.
 - `step`, `error`: on exit 1, the step that failed and its error.
@@ -199,7 +246,9 @@ The JSON report on stdout holds:
 3. Go on to Quote & Order, which asks for a product description with an HS code, and choose the build time there.
 4. Add the order to the cart, and check out and pay from the cart.
 
-The CLI never adds to the cart, checks out or pays, and never edits placements. The build time, and the options the config does not cover (base materials other than FR-4, Panel by JLCPCB, impedance control, and the form's service options), are set in the browser.
+The PCB quote page does not load a draft: going back from the draft to it shows the form's own values, and a draft made there carries those instead of the config's. Change `jlcpcb.toml` and run `submit` again instead.
+
+The CLI never adds to the cart, checks out or pays, and never edits placements. The build time is chosen at Quote & Order. An order that needs an option the config does not cover (a base material other than FR-4, Panel by JLCPCB, a named layer stackup, or service options other than those the CLI sends) is made in the browser from the start.
 
 ## Order Structure
 

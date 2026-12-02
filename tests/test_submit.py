@@ -50,6 +50,33 @@ def _is_placeholder(value) -> bool:
     return type(value) is int and 900000 <= value < 1000000
 
 
+# Fields naming a JLCPCB account, which a fixture or template may hold only
+# as null, "" or a placeholder.
+_CUSTOMER_IDS = ("customerCode", "customerId", "userId", "updateUserId", "createUserId")
+
+
+def _customer_ids(value) -> list[tuple[str, object]]:
+    """The customer identifier fields at any depth, JSON text included, that
+    hold a value other than null, "" or a placeholder."""
+    if isinstance(value, str) and value.startswith(("{", "[")):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    found: list[tuple[str, object]] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in _CUSTOMER_IDS and item not in (None, "") and not (
+                _is_placeholder(item)
+            ):
+                found.append((key, item))
+            found += _customer_ids(item)
+    elif isinstance(value, list):
+        for item in value:
+            found += _customer_ids(item)
+    return found
+
+
 class TestTemplates:
     @pytest.mark.parametrize("name", _TEMPLATES)
     def test_template_ships_without_placeholders(self, name):
@@ -57,6 +84,32 @@ class TestTemplates:
 
         assert template
         assert [v for v in _leaves(template) if _is_placeholder(v)] == []
+
+    @pytest.mark.parametrize("name", _TEMPLATES)
+    def test_template_holds_no_customer_identifier(self, name):
+        assert _customer_ids(submit._template(name)) == []
+
+
+class TestFixtures:
+    @pytest.mark.parametrize(
+        "path", sorted(_CART_FIXTURES.glob("*.json")), ids=lambda path: path.name
+    )
+    def test_fixture_holds_no_customer_identifier(self, path):
+        assert _customer_ids(json.loads(path.read_text())) == []
+
+    def test_customer_identifier_is_reported(self):
+        read_back = _fixture("pcb_goods_temp_info")
+        read_back["data"]["smtGoodsCache"]["customerCode"] = "1234567A"
+
+        assert _customer_ids(read_back) == [("customerCode", "1234567A")]
+
+    def test_customer_identifier_in_json_text_is_reported(self):
+        detection = _fixture("analysis_gerber_done")
+        result = json.loads(detection["data"]["resultJson"])
+        result["customerId"] = 1234567
+        detection["data"]["resultJson"] = json.dumps(result)
+
+        assert _customer_ids(detection) == [("customerId", 1234567)]
 
 
 # The HALSPA BOM analysis: 107 lines, 3 unmatched, 1 out of stock, and 16
@@ -328,6 +381,8 @@ layers = 4
 base_material = "FR-4"
 thickness = 1.6
 quantity = 5
+product_type = "Industrial/Consumer electronics"
+different_design = 1
 delivery_format = "Single PCB"
 color = "Green"
 silkscreen = "White"
@@ -337,7 +392,7 @@ inner_copper_weight = 0.5
 via_covering = "Plugged"
 mark_on_pcb = "Remove Mark"
 castellated_holes = false
-impedance_control = false
+specify_stackup = false
 gold_fingers = false
 
 [pcba]
@@ -576,6 +631,8 @@ class TestCleanRun:
         stored = submit.submit(client, config).report["storedOptions"]
 
         assert stored["pcb.color"] == {"pcbGoods.adornColor": "Green"}
+        assert stored["pcb.product_type"] == {"pcbGoods.orderProductType": 1}
+        assert stored["pcb.different_design"] == {"pcbGoods.stencilNumber": 1}
         assert stored["pcb.via_covering"] == {
             "pcbGoods.adornBestrow": "\u8fc7\u5b54\u585e\u6cb9"
         }
@@ -584,6 +641,157 @@ class TestCleanRun:
             "smtGoodsCache.allPatchNum": 5,
         }
         assert set(stored) == set(config.options)
+
+    def test_report_gives_the_options_that_took_the_forms_default(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        report = submit.submit(client, config).report
+
+        assert report["defaultedOptions"] == {
+            "pcb.electrical_test": "Flying Probe Fully Test",
+            "pcb.remark": "",
+            "pcba.stencil_storage": False,
+            "pcba.fixture_storage": False,
+        }
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
+        assert (goods["flyingTest"], goods["testProduct"]) == (2, 2)
+        assert report["storedOptions"]["pcb.electrical_test"] == {
+            "pcbGoods.testProduct": "2"
+        }
+        assert (goods["remark"], goods["orderRemark"]) == ("", "")
+        assert report["storedOptions"]["pcb.remark"] == {"pcbGoods.orderRemark": ""}
+        assert report["storedOptions"]["pcba.stencil_storage"] == {
+            "smtGoodsCache.steelBackOrderFlag": False
+        }
+        assert report["storedOptions"]["pcba.fixture_storage"] == {
+            "smtGoodsCache.fixtureBackOrderFlag": False
+        }
+
+    def test_report_does_not_give_an_option_the_config_states(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(
+            _CONFIG.replace(
+                "gold_fingers = false\n",
+                'gold_fingers = false\nelectrical_test = "Flying Probe Fully Test"\n',
+            )
+        )
+
+        report = submit.submit(client, load_project_config(config.path)).report
+
+        assert "pcb.electrical_test" not in report["defaultedOptions"]
+        assert report["storedOptions"]["pcb.electrical_test"] == {
+            "pcbGoods.testProduct": "2"
+        }
+
+    def test_values_other_than_the_templates_reach_draft_and_read_back(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(
+            _CONFIG.replace('"Industrial/Consumer electronics"', '"Medical"')
+            .replace(
+                'different_design = 1\ndelivery_format = "Single PCB"\n',
+                'different_design = 2\ndelivery_format = "Panel by Customer"\n'
+                "panel_columns = 1\npanel_rows = 1\n",
+            )
+            .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
+            .replace(
+                "gold_fingers = false\n",
+                'gold_fingers = false\nelectrical_test = "E-Test Fixture"\n'
+                'remark = "Two designs"\n',
+            )
+            .replace(
+                "confirm_parts_placement = false\n",
+                "confirm_parts_placement = true\n"
+                "parts_placement_auto_confirm = false\n"
+                "stencil_storage = true\nfixture_storage = true\n",
+            )
+        )
+        data = client.responses[_READ_BACK]["data"]
+        data["pcbGoods"].update(
+            orderProductType=3,
+            stencilNumber=2,
+            customerSestencilType=2,
+            adornPut="ENIG-RoHS",
+            goldThickness=2.0,
+            testProduct="6",
+            orderRemark="Two designs",
+        )
+        data["smtGoodsCache"].update(
+            confirmFile=True,
+            autoConfirmDfmFlag=False,
+            steelBackOrderFlag=True,
+            fixtureBackOrderFlag=True,
+        )
+
+        result = submit.submit(client, load_project_config(config.path))
+
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
+        assert {
+            k: goods[k]
+            for k in (
+                "orderProductType",
+                "stencilNumber",
+                "inputStencilNumber",
+                "goldThickness",
+                "impedanceFlag",
+                "flyingTest",
+                "testProduct",
+                "remark",
+                "orderRemark",
+                "autoConfirmDfmFlag",
+                "steelBackOrderFlag",
+                "fixtureBackOrderFlag",
+            )
+        } == {
+            "orderProductType": 3,
+            "stencilNumber": 2,
+            "inputStencilNumber": None,
+            "goldThickness": 2,
+            "impedanceFlag": "no",
+            "flyingTest": 6,
+            "testProduct": 6,
+            "remark": "Two designs",
+            "orderRemark": "Two designs",
+            "autoConfirmDfmFlag": False,
+            "steelBackOrderFlag": True,
+            "fixtureBackOrderFlag": True,
+        }
+        stored = result.report["storedOptions"]
+        assert {
+            key: stored[key]
+            for key in (
+                "pcb.product_type",
+                "pcb.different_design",
+                "pcb.gold_thickness",
+                "pcb.specify_stackup",
+                "pcb.electrical_test",
+                "pcb.remark",
+                "pcba.parts_placement_auto_confirm",
+                "pcba.stencil_storage",
+                "pcba.fixture_storage",
+            )
+        } == {
+            "pcb.product_type": {"pcbGoods.orderProductType": 3},
+            "pcb.different_design": {"pcbGoods.stencilNumber": 2},
+            "pcb.gold_thickness": {"pcbGoods.goldThickness": 2.0},
+            "pcb.specify_stackup": {
+                "pcbGoods.impedanceFlag": "no",
+                "pcbGoods.impedanceTemplateCode": None,
+            },
+            "pcb.electrical_test": {"pcbGoods.testProduct": "6"},
+            "pcb.remark": {"pcbGoods.orderRemark": "Two designs"},
+            "pcba.parts_placement_auto_confirm": {
+                "smtGoodsCache.autoConfirmDfmFlag": False
+            },
+            "pcba.stencil_storage": {"smtGoodsCache.steelBackOrderFlag": True},
+            "pcba.fixture_storage": {"smtGoodsCache.fixtureBackOrderFlag": True},
+        }
+        assert result.report["defaultedOptions"] == {}
+        assert result.report["warnings"] == []
+        assert result.ready
 
     def test_report_describes_the_config_and_its_files(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -809,9 +1017,9 @@ class TestDraftForm:
         # layers; JLCPCB stores the null the form sends.
         client, config = _clean_run(tmp_path)
         config.path.write_text(
-            _CONFIG.replace("layers = 4", "layers = 2").replace(
-                "inner_copper_weight = 0.5\n", ""
-            )
+            _CONFIG.replace("layers = 4", "layers = 2")
+            .replace("inner_copper_weight = 0.5\n", "")
+            .replace("specify_stackup = false\n", "")
         )
         detection = _fixture("analysis_gerber_done")
         detection["data"]["stencilLayer"] = "2"
@@ -824,6 +1032,28 @@ class TestDraftForm:
         (form,) = client.bodies(_ADD)
         assert form["pcbGoods"]["insideCuprumThickness"] is None
         assert result.ready
+
+    def test_sends_the_remark_to_both_fields(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        remark = "Panel of 2 \N{LATIN SMALL LETTER A WITH DIAERESIS}"
+        config.path.write_text(
+            _CONFIG.replace(
+                "gold_fingers = false\n", f'gold_fingers = false\nremark = "{remark}"\n'
+            )
+        )
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["orderRemark"] = remark
+
+        result = submit.submit(client, load_project_config(config.path))
+
+        (form,) = client.bodies(_ADD)
+        assert (form["pcbGoods"]["remark"], form["pcbGoods"]["orderRemark"]) == (
+            remark,
+            remark,
+        )
+        assert result.report["storedOptions"]["pcb.remark"] == {
+            "pcbGoods.orderRemark": remark
+        }
+        assert "pcb.remark" not in result.report["defaultedOptions"]
 
     def test_keeps_the_forms_default_build_time(self, tmp_path):
         goods = self._form(tmp_path)["pcbGoods"]
@@ -902,6 +1132,68 @@ class TestBomRequests:
         fields = config.payload["smtGoodsParam"]
         assert {k: smt[k] for k in fields} == fields
         assert smt["pcbAchieveTime"] == 72
+
+    def test_stencil_storage_is_sent_with_the_assembly_options(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(
+            _CONFIG.replace(
+                "confirm_parts_placement = false\n",
+                "confirm_parts_placement = false\nstencil_storage = true\n",
+            )
+        )
+        stored = client.responses[_READ_BACK]["data"]["smtGoodsCache"]
+        stored["steelBackOrderFlag"] = True
+
+        result = submit.submit(client, load_project_config(config.path))
+
+        (form,) = client.bodies(_ADD)
+        (analysis,) = client.bodies(_RESULT)
+        assert form["pcbGoods"]["steelBackOrderFlag"] is True
+        assert form["smtGoodsParam"]["steelBackOrderFlag"] is True
+        assert analysis["smtGoodsParam"]["steelBackOrderFlag"] is True
+        assert result.ready
+
+    def _confirming_run(self, tmp_path, auto_confirm: str):
+        """A clean run that confirms parts placement before production."""
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(
+            _CONFIG.replace(
+                "confirm_parts_placement = false\n",
+                f"confirm_parts_placement = true\n{auto_confirm}",
+            )
+        )
+        stored = client.responses[_READ_BACK]["data"]["smtGoodsCache"]
+        stored["confirmFile"] = True
+        return client, load_project_config(config.path), stored
+
+    def test_analysis_sends_the_drafts_auto_confirm_box(self, tmp_path):
+        client, config, stored = self._confirming_run(
+            tmp_path, "parts_placement_auto_confirm = false\n"
+        )
+        stored["autoConfirmDfmFlag"] = False
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        (analysis,) = client.bodies(_RESULT)
+        assert form["pcbGoods"]["autoConfirmDfmFlag"] is False
+        assert "autoConfirmDfmFlag" not in form["smtGoodsParam"]
+        assert analysis["smtGoodsParam"]["autoConfirmDfmFlag"] is False
+        assert result.report["storedOptions"]["pcba.parts_placement_auto_confirm"] == {
+            "smtGoodsCache.autoConfirmDfmFlag": False
+        }
+        assert result.ready
+
+    def test_left_out_auto_confirm_box_confirms_automatically(self, tmp_path):
+        client, config, _ = self._confirming_run(tmp_path, "")
+
+        result = submit.submit(client, config)
+
+        (analysis,) = client.bodies(_RESULT)
+        assert analysis["smtGoodsParam"]["autoConfirmDfmFlag"] is True
+        defaulted = result.report["defaultedOptions"]
+        assert defaulted["pcba.parts_placement_auto_confirm"] is True
+        assert result.ready
 
     def test_stock_check_sends_each_selected_part_once(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -1146,6 +1438,30 @@ class TestAfterTheDraft:
         }
         assert _STOCK not in client.paths()
 
+    def test_stored_product_type_other_than_sent_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["orderProductType"] = 3
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "pcb.product_type (pcbGoods.orderProductType): sent 1; JLCPCB "
+            "stored 3" in str(error)
+        )
+
+    def test_product_type_missing_from_the_read_back_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        del client.responses[_READ_BACK]["data"]["pcbGoods"]["orderProductType"]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "pcb.product_type (pcbGoods.orderProductType): could not be checked "
+            "against what was sent" in str(error)
+        )
+
     def test_recoded_option_names_the_sent_value_and_its_code(self, tmp_path):
         client, config = _clean_run(tmp_path)
         client.responses[_READ_BACK]["data"]["pcbGoods"]["adornBestrow"] = "other"
@@ -1162,6 +1478,7 @@ class TestAfterTheDraft:
             2,
             _CONFIG.replace("layers = 4", "layers = 2")
             .replace("inner_copper_weight = 0.5\n", "")
+            .replace("specify_stackup = false\n", "")
             .replace('"Plugged"', '"Tented"'),
             insideCuprumThickness=None,
             adornBestrow="\u8fc7\u5b54\u76d6\u6cb9",
@@ -1178,10 +1495,11 @@ class TestAfterTheDraft:
             tmp_path,
             6,
             _CONFIG.replace("layers = 4", "layers = 6")
-            .replace('"HASL(with lead)"', '"ENIG"')
+            .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
             .replace('"Plugged"', '"Epoxy Filled & Untented"'),
             adornPut="ENIG-RoHS",
             adornBestrow="\u8fc7\u5b54\u5f00\u7a97",
+            goldThickness=2.0,
         )
 
         result = submit.submit(client, config)
@@ -1190,6 +1508,9 @@ class TestAfterTheDraft:
         assert result.report["warnings"] == []
         assert result.report["storedOptions"]["pcb.via_covering"] == {
             "pcbGoods.adornBestrow": "\u8fc7\u5b54\u5f00\u7a97"
+        }
+        assert result.report["storedOptions"]["pcb.gold_thickness"] == {
+            "pcbGoods.goldThickness": 2.0
         }
 
     def test_read_back_without_the_assembly_section_is_an_error(self, tmp_path):
