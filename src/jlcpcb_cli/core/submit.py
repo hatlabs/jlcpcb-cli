@@ -101,10 +101,11 @@ _ANALYSED = 4
 # bomCpl/analyze/result's answer when the BOM lacks designators the CPL places.
 _DESIGNATORS_MISSING = 605
 _TAG = re.compile(r"<[^>]*>")
-# efabb ba() (~27349): an example order takes the thickness list's entries
-# of orderType 1. Stage B judges the thickness before the quote names the
-# order's type, as for an example order.
-_EXAMPLE_ORDER = 1
+# efabb ba() (~27349) takes the thickness list's entries of orderType 1 for
+# an example order, or before a quote names the order type, and of
+# orderType 0 for a batch order. Stage B judges the thickness as for an
+# example order, and stage C again for the last quote's order type.
+_THICKNESS_ORDER_TYPES = {limits.EXAMPLE: 1, limits.BATCH: 0}
 # The draft's services the quote leaves out, as efabb fr() (~28926) does.
 # vl() (~34423) then adds N2B's "不增加" option back to the form's quote;
 # the CLI leaves it out, which JLCPCB's quote accepts, and the form's add
@@ -355,7 +356,7 @@ def submit(
     report["forcedOptions"] = forced
     for key in forced:
         del report["defaultedOptions"][key]
-    _check_order_type(config, options, quote.order_type, rails.ordered)
+    _check_order_type(config, options, answers, quote.order_type, rails.ordered)
     _take_quote(form, quote)
     draft = _Draft(_draft_url(file_id), report)
     report["draftUrl"] = draft.url
@@ -550,6 +551,8 @@ class _Answers:
     copper: limits.CopperSizeLimits
     plates: tuple[limits.PlateSizeLimit, ...]
     economic: tuple[limits.EconomicEntry, ...]
+    # The thickness list's entries.
+    thicknesses: tuple[Json, ...]
     # The quote's entry for each service the draft sends.
     services: tuple[Json, ...]
 
@@ -563,7 +566,7 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     """
     order = _order_limits(client)
     max_boards = _assembly_max(client)
-    offered = _offered_thicknesses(client, config)
+    thicknesses = _thickness_list(client)
     copper = _copper_size_limits(client)
     s = config.options
     # efabb (~29785) asks for both PCBA types' plate size limits; only Panel
@@ -579,7 +582,9 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     template = _template(_DRAFT_TEMPLATE)
     form = _object(template, PCB_GOODS, _DRAFT_TEMPLATE) | config.payload[PCB_GOODS]
     problems = (
-        limits.thickness_problems(offered, order, s)
+        limits.thickness_problems(
+            _offered_thicknesses(thicknesses, config, limits.EXAMPLE), order, s
+        )
         + limits.holiday_problems(order, s)
         + limits.gold_thickness_problems(order, s)
         + limits.assembly_quantity_problems(max_boards, s)
@@ -598,6 +603,7 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
         copper=copper,
         plates=plates,
         economic=economic,
+        thicknesses=thicknesses,
         services=services,
     )
 
@@ -819,19 +825,24 @@ def _assembly_max(client: WebClient) -> int | None:
     return int(_number(data, key, what))
 
 
-def _offered_thicknesses(client: WebClient, config: ProjectConfig) -> list[float]:
-    """The thicknesses efabb Ya() offers the board: the details, with
-    chooseFlag, of the list's first entry for its material, order type and
-    layer count."""
+def _thickness_list(client: WebClient) -> tuple[Json, ...]:
+    return tuple(_items(_limit(client, _THICKNESS_LIST_PATH), "data", "thickness list"))
+
+
+def _offered_thicknesses(
+    entries: Sequence[Json], config: ProjectConfig, order_type: str
+) -> list[float]:
+    """The thicknesses efabb Ya() offers the board on an order of
+    ``order_type``: the details, with chooseFlag, of the list's first entry
+    for its material, order type and layer count."""
     what = "thickness list"
-    entries = _items(_limit(client, _THICKNESS_LIST_PATH), "data", what)
     plate = config.payload[PCB_GOODS]["plateType"]
     entry = next(
         (
             e
             for e in entries
             if _number(e, "plateType", what) == plate
-            and _number(e, "orderType", what) == _EXAMPLE_ORDER
+            and _number(e, "orderType", what) == _THICKNESS_ORDER_TYPES[order_type]
             and _number(e, "stencilLayer", what) == config.layers
         ),
         None,
@@ -1119,6 +1130,7 @@ def _settled_quote(
 def _check_order_type(
     config: ProjectConfig,
     options: Selection,
+    answers: _Answers,
     order_type: str,
     ordered: limits.Size,
 ) -> None:
@@ -1127,7 +1139,12 @@ def _check_order_type(
 
     Raises ConfigError naming every problem.
     """
-    problems = limits.electrical_test_problems(order_type, ordered, options)
+    offered = _offered_thicknesses(answers.thicknesses, config, order_type)
+    problems = (
+        limits.electrical_test_problems(order_type, ordered, options)
+        + limits.thickness_problems(offered, answers.order, options, order_type)
+        + limits.economic_design_problems(order_type, options)
+    )
     if problems:
         raise _refused(config, problems)
 

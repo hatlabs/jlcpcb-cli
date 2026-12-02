@@ -1729,6 +1729,18 @@ def _holiday(client: FakeClient) -> None:
     client.responses[_ORDER_LIMITS]["data"]["addOrderProhibitTechnologyFlag"] = "yes"
 
 
+def _offer_for_batch(client: FakeClient, layers: int, *thicknesses: float) -> None:
+    """Have the thickness list offer only ``thicknesses`` for FR-4 batch
+    orders of ``layers``."""
+    (entry,) = [
+        e
+        for e in client.responses[_THICKNESSES]["data"]
+        if (e["plateType"], e["stencilLayer"], e["orderType"]) == (1, layers, "0")
+    ]
+    for detail in entry["details"]:
+        detail["chooseFlag"] = detail["stencilPly"] in thicknesses
+
+
 class TestLimitsBeforeUpload:
     def test_each_limit_call_is_made_once_between_the_session_and_upload(
         self, tmp_path
@@ -1768,6 +1780,7 @@ class TestLimitsBeforeUpload:
         first = client.responses[_THICKNESSES]["data"][:2]
         assert [(e["plateType"], e["orderType"]) for e in first] == [(2, "1"), (1, "0")]
         assert all(e["stencilLayer"] == 4 for e in first)
+        _offer_for_batch(client, 4, 1.0)
 
         assert submit.submit(client, config).ready
 
@@ -3449,6 +3462,69 @@ class TestQuotingAgain:
             f'"{_FULLY}" and as "batch" with "{_RANDOM}", so its order type '
             "does not settle; set one of them"
         ) in message
+
+
+class TestThicknessByOrderType:
+    def test_thickness_the_batch_list_lacks_fails_on_a_batch_quote(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _offer_for_batch(client, 4, 1.0, 1.2)
+        _quoted(client, "batch")
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            "pcb.thickness: 1.6 mm is not offered for 4-layer batch orders; "
+            "choose one of: 1.0, 1.2"
+        ) in message
+        assert client.paths().count(_THICKNESSES) == 1
+
+    def test_thickness_the_batch_list_lacks_passes_an_example_quote(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _offer_for_batch(client, 4, 1.0)
+
+        assert submit.submit(client, config).ready
+
+
+_ECONOMIC_DESIGNS = _ECONOMIC.replace(
+    'different_design = 1\ndelivery_format = "Single PCB"\n',
+    'different_design = 2\ndelivery_format = "Panel by Customer"\n'
+    "panel_columns = 1\npanel_rows = 1\n",
+)
+
+
+def _economic_designs_run(tmp_path: Path, config_text: str = _ECONOMIC_DESIGNS):
+    client, config = _economic_run(tmp_path)
+    config.path.write_text(config_text)
+    client.responses[_READ_BACK]["data"]["pcbGoods"].update(
+        stencilNumber=2, customerSestencilType=2
+    )
+    return client, load_project_config(config.path)
+
+
+class TestEconomicByOrderType:
+    def test_economic_batch_order_of_two_designs_fails_naming_standard(
+        self, tmp_path
+    ):
+        # efabb (~27989) switches such an order to Standard.
+        client, config = _economic_designs_run(tmp_path)
+        _quoted(client, "batch")
+
+        assert (
+            'pcba.type: "Economic" is not offered for more than one design '
+            '(pcb.different_design 2) when JLCPCB quotes the order as "batch"; '
+            'set "Standard"'
+        ) in _refused_before_draft(client, config)
+
+    def test_economic_example_order_of_two_designs_passes(self, tmp_path):
+        client, config = _economic_designs_run(tmp_path)
+
+        assert submit.submit(client, config).ready
+
+    def test_economic_batch_order_of_one_design_passes(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        _quoted(client, "batch")
+
+        assert submit.submit(client, config).ready
     def test_stored_option_other_than_sent_is_an_error(self, tmp_path):
         client, config = _clean_run(tmp_path)
         client.responses[_READ_BACK]["data"]["pcbGoods"]["adornColor"] = "Black"

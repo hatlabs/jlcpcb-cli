@@ -832,28 +832,47 @@ def _thicknesses(values: Sequence[float]) -> str:
 
 
 def thickness_problems(
-    offered: Sequence[float], limits: OrderLimits, s: Selection
+    offered: Sequence[float],
+    limits: OrderLimits,
+    s: Selection,
+    order_type: str | None = None,
 ) -> list[str]:
-    """The thickness against the list efabb Ya() shows for the layer count.
+    """The thickness against the list efabb Ya() shows for the layer count,
+    and the quote's order type once there is one.
 
     ``offered`` holds the list's thicknesses with chooseFlag; a thickness
     without it is a disabled button (~37628).
     """
     layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    orders = "boards" if order_type is None else f"{order_type} orders"
+    boards = f"{layers}-layer {orders}"
     if not offered:
-        return [f"pcb.thickness: JLCPCB offers no thickness for {layers}-layer boards"]
+        return [f"pcb.thickness: JLCPCB offers no thickness for {boards}"]
     open_now = [
         mm for mm in offered if not (limits.holiday and mm <= _HOLIDAY_MAX_THIN)
     ]
     if thickness not in offered:
         return [
-            f"pcb.thickness: {thickness:.1f} mm is not offered for {layers}-layer "
-            f"boards; choose one of: {_thicknesses(open_now)}"
+            f"pcb.thickness: {thickness:.1f} mm is not offered for {boards}; "
+            f"choose one of: {_thicknesses(open_now)}"
         ]
     if thickness not in open_now:
         return [
             f"pcb.thickness: {thickness:.1f} mm is not offered while JLCPCB's "
             f"holiday restrictions are on; choose one of: {_thicknesses(open_now)}"
+        ]
+    return []
+
+
+def economic_design_problems(order_type: str, s: Selection) -> list[str]:
+    """Economic PCBA against the quoted order type: efabb (~27989) switches
+    a batch order of more than one design to Standard."""
+    designs = int(s["pcb.different_design"])
+    if s["pcba.type"] == "Economic" and order_type == BATCH and designs > 1:
+        return [
+            'pcba.type: "Economic" is not offered for more than one design '
+            f"(pcb.different_design {designs}) when JLCPCB quotes the order as "
+            f'"{BATCH}"; set "Standard"'
         ]
     return []
 
