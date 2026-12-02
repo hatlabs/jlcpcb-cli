@@ -929,20 +929,6 @@ def _electrical_test_purple(s: Selection) -> str | None:
     return None
 
 
-def _electrical_test_castellated(s: Selection) -> str | None:
-    # efabb fa() (~27300) switches Random Test to Fully Test when castellated
-    # holes are on, and the Random Test button is disabled with them.
-    if (
-        s["pcb.electrical_test"] == "Flying Probe Random Test"
-        and s["pcb.castellated_holes"] is True
-    ):
-        return (
-            'pcb.electrical_test: "Flying Probe Random Test" is not offered '
-            f"with pcb.castellated_holes true; set {_show(_FULLY_TESTED)}"
-        )
-    return None
-
-
 # Clauses that depend on server state (holiday mode, build time, account
 # lists), on the board size from gerber detection, or on service options the
 # template fixes are not checked here.
@@ -975,10 +961,6 @@ _RULES = (
     Rule(("pcb.specify_stackup",), _stackup),
     Rule(("pcb.layers", "pcb.electrical_test"), _electrical_test_layers),
     Rule(("pcb.color", "pcb.electrical_test"), _electrical_test_purple),
-    Rule(
-        ("pcb.castellated_holes", "pcb.electrical_test"),
-        _electrical_test_castellated,
-    ),
     Rule(("pcba.type", "pcba.side"), _assembly_side),
     Rule(("pcb.surface_finish", "pcba.type"), _economic_osp),
     Rule(("pcb.quantity", "pcba.type", "pcba.quantity"), _assembly_quantity),

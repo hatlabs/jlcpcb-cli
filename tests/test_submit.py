@@ -3238,8 +3238,8 @@ def _one_layer_run(
     return _sized_run(tmp_path, 1, size, config_text, adornBestrow=_TENTED, **stored)
 
 
-def _stating(test: str) -> str:
-    return _TWO_LAYERS.replace(
+def _stating(test: str, config_text: str = _TWO_LAYERS) -> str:
+    return config_text.replace(
         "gold_fingers = false\n", f'gold_fingers = false\nelectrical_test = "{test}"\n'
     )
 
@@ -3249,6 +3249,11 @@ def _quoted_tests(client: FakeClient) -> list[object]:
 
 
 _RANDOM, _FULLY = "Flying Probe Random Test", "Flying Probe Fully Test"
+_CASTELLATED = _TWO_LAYERS.replace(
+    "castellated_holes = false", "castellated_holes = true\ncastellated_hole_edges = 1"
+)
+# What JLCPCB stores for _CASTELLATED.
+_STORED_CASTELLATED = {"halfHole": "yes", "halfHoleNumber": 1}
 
 
 class TestElectricalTestByOrder:
@@ -3337,14 +3342,7 @@ class TestElectricalTestByOrder:
         # efabb fa() (~27299) turns the Random Test Sr() sets back to Fully
         # Test on a board with castellated holes.
         client, config = _two_layer_run(
-            tmp_path,
-            _HALSPA_SIZE,
-            _TWO_LAYERS.replace(
-                "castellated_holes = false",
-                "castellated_holes = true\ncastellated_hole_edges = 1",
-            ),
-            halfHole="yes",
-            halfHoleNumber=1,
+            tmp_path, _HALSPA_SIZE, _CASTELLATED, **_STORED_CASTELLATED
         )
         _quoted(client, "batch")
 
@@ -3353,6 +3351,51 @@ class TestElectricalTestByOrder:
         assert _quoted_tests(client) == [2]
         assert result.report["defaultedOptions"]["pcb.electrical_test"] == _FULLY
         assert result.ready
+
+    def test_small_castellated_batch_order_is_quoted_again_with_random_test(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(
+            tmp_path, _SMALL, _CASTELLATED, testProduct="1", **_STORED_CASTELLATED
+        )
+        _quoted(client, "batch", "batch")
+
+        result = submit.submit(client, config)
+
+        assert _quoted_tests(client) == [2, 1]
+        assert result.report["forcedOptions"] == {"pcb.electrical_test": _RANDOM}
+        assert result.ready
+
+    def test_random_test_stated_on_a_small_castellated_batch_order_stays(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(
+            tmp_path,
+            _SMALL,
+            _stating(_RANDOM, _CASTELLATED),
+            testProduct="1",
+            **_STORED_CASTELLATED,
+        )
+        _quoted(client, "batch")
+
+        assert submit.submit(client, config).ready
+        assert _quoted_tests(client) == [1]
+
+    def test_random_test_with_castellated_holes_fails_before_the_draft(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(
+            tmp_path,
+            _HALSPA_SIZE,
+            _stating(_RANDOM, _CASTELLATED),
+            **_STORED_CASTELLATED,
+        )
+        _quoted(client, "batch")
+
+        assert (
+            f'pcb.electrical_test: "{_RANDOM}" is not offered with '
+            f'pcb.castellated_holes true; set "{_FULLY}"'
+        ) in _refused_before_draft(client, config)
 
     @pytest.mark.parametrize("order_type", ["example", "batch"])
     def test_halspa_quotes_exactly_once(self, tmp_path, order_type):
