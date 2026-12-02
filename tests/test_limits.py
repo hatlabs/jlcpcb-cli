@@ -240,6 +240,13 @@ class TestTestTheOrderForces:
     def test_castellated_holes_keep_fully_test_from_20_mm_a_side(self):
         assert _forced("batch", Size(20, 20), castellated_holes=True) == {}
 
+    def test_small_castellated_batch_order_takes_random_test(self):
+        # fa() (~27301-27308) takes the disabled Fully Test to Random Test,
+        # which castellated holes keep under 20 mm a side (~27286-27295).
+        assert _forced("batch", _SMALL, castellated_holes=True) == {
+            "pcb.electrical_test": _RANDOM
+        }
+
     def test_small_one_layer_batch_order_takes_not_test(self):
         # Sr() sets Not Test at 1 layer (~29351) after fa() has taken the
         # disabled Fully Test to Random Test.
@@ -310,6 +317,30 @@ class TestTestTheOrderOffers:
             'the board is 50 x 19.9 mm; "Not Test", which the form leaves for '
             'this order, is not offered with pcb.color "Purple"; state one of: '
             f'"{_RANDOM}"'
+        ]
+
+    def test_random_test_on_a_small_castellated_batch_order_is_the_forms(self):
+        assert (
+            _problems("batch", _SMALL, castellated_holes=True, electrical_test=_RANDOM)
+            == []
+        )
+
+    def test_fully_test_on_a_small_castellated_batch_order_names_random_test(
+        self,
+    ):
+        assert _problems("batch", _SMALL, castellated_holes=True) == [
+            f'pcb.electrical_test: "{_FULLY}" is not offered for 2-layer boards '
+            'with a side under 20 mm when JLCPCB quotes the order as "batch"; '
+            f'the board is 50 x 19.9 mm; set "{_RANDOM}"'
+        ]
+
+    def test_random_test_with_castellated_holes_names_fully_test(self):
+        # The Random Test button is disabled with castellated holes (~41688).
+        assert _problems(
+            "batch", Size(20, 20), castellated_holes=True, electrical_test=_RANDOM
+        ) == [
+            f'pcb.electrical_test: "{_RANDOM}" is not offered with '
+            f'pcb.castellated_holes true; set "{_FULLY}"'
         ]
 
     def test_random_test_on_a_two_layer_example_order_names_fully_test(self):
