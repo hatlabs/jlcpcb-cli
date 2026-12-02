@@ -4,11 +4,13 @@ import copy
 import hashlib
 import json
 import os
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from jlcpcb_cli.core import form_options
 from jlcpcb_cli.core.project_config import ConfigError, load_project_config
 
 type Table = dict[str, str | int | float | bool]
@@ -74,6 +76,8 @@ _HALSPA_PCB_GOODS = {
     "impedanceFlag": "no",
     "impedanceTemplateCode": None,
     "goldFingerBevel": 0,
+    "flyingTest": 2,
+    "testProduct": 2,
     "pcbAType": 0,
     "patchLocation": "TB",
     "patchType": "all",
@@ -231,6 +235,12 @@ class TestHalspa:
 
         assert loaded.options["pcb.via_covering"] == "Plugged"
         assert loaded.options["pcba.side"] == "Both Sides"
+
+    def test_left_out_options_take_the_forms_defaults(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        assert loaded.defaulted == ("pcb.electrical_test",)
+        assert loaded.options["pcb.electrical_test"] == "Flying Probe Fully Test"
 
     def test_fresh_outputs_give_no_warning(self, tmp_path):
         assert load_project_config(_project(tmp_path)).warnings == ()
@@ -764,6 +774,106 @@ class TestFormDisables:
 
         assert _problems(tmp_path, config) == [
             "pcb.castellated_holes: not offered for 1-layer boards"
+        ]
+
+
+class TestElectricalTest:
+    def test_stated_test_is_sent_and_not_defaulted(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["electrical_test"] = "E-Test Fixture"
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["flyingTest"], goods["testProduct"]) == (6, 6)
+        assert "pcb.electrical_test" not in loaded.defaulted
+
+    def test_one_layer_board_defaults_to_fully_test(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _board(1, 1.6)))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["flyingTest"], goods["testProduct"]) == (2, 2)
+        assert "pcb.electrical_test" in loaded.defaulted
+
+    @pytest.mark.parametrize(
+        ("layers", "test", "code"),
+        [
+            (1, "Not Test", 0),
+            (1, "Flying Probe Random Test", 1),
+            (2, "Flying Probe Random Test", 1),
+        ],
+    )
+    def test_low_layer_counts_offer_lighter_tests(self, tmp_path, layers, test, code):
+        config = _board(layers, 1.6, electrical_test=test)
+
+        goods = load_project_config(_project(tmp_path, config)).payload["pcbGoods"]
+
+        assert (goods["flyingTest"], goods["testProduct"]) == (code, code)
+
+    @pytest.mark.parametrize(
+        ("layers", "test"),
+        [
+            (2, "Not Test"),
+            (4, "Not Test"),
+            (4, "Flying Probe Random Test"),
+            (6, "Flying Probe Random Test"),
+        ],
+    )
+    def test_test_not_offered_for_the_layer_count_is_rejected(
+        self, tmp_path, layers, test
+    ):
+        config = _board(layers, 1.6, electrical_test=test)
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.electrical_test: "{test}" is not offered for {layers}-layer '
+            'boards; set "Flying Probe Fully Test"'
+        ]
+
+    def test_not_test_on_purple_is_rejected(self, tmp_path):
+        config = _board(1, 1.6, color="Purple", electrical_test="Not Test")
+
+        assert _problems(tmp_path, config) == [
+            'pcb.electrical_test: "Not Test" is not offered on "Purple" solder '
+            'mask; set "Flying Probe Fully Test"'
+        ]
+
+    def test_random_test_with_castellated_holes_is_rejected(self, tmp_path):
+        config = _board(
+            2,
+            1.6,
+            castellated_holes=True,
+            castellated_hole_edges=1,
+            electrical_test="Flying Probe Random Test",
+        )
+
+        assert _problems(tmp_path, config) == [
+            'pcb.electrical_test: "Flying Probe Random Test" is not offered with '
+            'pcb.castellated_holes true; set "Flying Probe Fully Test"'
+        ]
+
+    def test_default_the_board_rules_out_names_the_value_to_set(
+        self, tmp_path, monkeypatch
+    ):
+        options = tuple(
+            replace(option, default="Not Test")
+            if option.key == "pcb.electrical_test"
+            else option
+            for option in form_options.OPTIONS
+        )
+        monkeypatch.setattr(form_options, "OPTIONS", options)
+
+        assert _problems(tmp_path, _halspa()) == [
+            'pcb.electrical_test: "Not Test" is not offered for 4-layer boards; '
+            'set "Flying Probe Fully Test"'
+        ]
+
+    def test_unknown_test_lists_the_tests(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["electrical_test"] = "Fully"
+
+        assert _problems(tmp_path, config) == [
+            'pcb.electrical_test: "Fully" is not one of: "Not Test", '
+            '"Flying Probe Random Test", "Flying Probe Fully Test", "E-Test Fixture"'
         ]
 
 

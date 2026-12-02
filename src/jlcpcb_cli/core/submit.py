@@ -26,6 +26,7 @@ from jlcpcb_cli.core.form_options import (
     READBACK,
     SMT_CACHE,
     SMT_GOODS,
+    ConfigValue,
     JsonValue,
     Mismatch,
     compare_readback,
@@ -177,10 +178,12 @@ class Report(TypedDict):
     config: str
     board: str
     files: dict[str, FileReport]
+    # The default each option the config left out took.
+    defaultedOptions: dict[str, ConfigValue]
     warnings: list[str]
     detected: NotRequired[Detected]
     draftUrl: NotRequired[str]
-    # The read-back's fields for each option the config set.
+    # The read-back's fields for each option sent, defaulted ones included.
     storedOptions: NotRequired[dict[str, Json]]
     bom: NotRequired[BomReport]
     price: NotRequired[Price]
@@ -335,6 +338,7 @@ def _report(config: ProjectConfig) -> Report:
             )
             for name, f in files.items()
         },
+        defaultedOptions={key: config.options[key] for key in config.defaulted},
         warnings=list(config.warnings),
     )
 

@@ -585,6 +585,37 @@ class TestCleanRun:
         }
         assert set(stored) == set(config.options)
 
+    def test_report_gives_the_options_that_took_the_forms_default(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        report = submit.submit(client, config).report
+
+        assert report["defaultedOptions"] == {
+            "pcb.electrical_test": "Flying Probe Fully Test",
+        }
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
+        assert (goods["flyingTest"], goods["testProduct"]) == (2, 2)
+        assert report["storedOptions"]["pcb.electrical_test"] == {
+            "pcbGoods.testProduct": "2"
+        }
+
+    def test_report_does_not_give_an_option_the_config_states(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(
+            _CONFIG.replace(
+                "gold_fingers = false\n",
+                'gold_fingers = false\nelectrical_test = "Flying Probe Fully Test"\n',
+            )
+        )
+
+        report = submit.submit(client, load_project_config(config.path)).report
+
+        assert "pcb.electrical_test" not in report["defaultedOptions"]
+        assert report["storedOptions"]["pcb.electrical_test"] == {
+            "pcbGoods.testProduct": "2"
+        }
+
     def test_report_describes_the_config_and_its_files(self, tmp_path):
         client, config = _clean_run(tmp_path)
         bom = config.bom.path

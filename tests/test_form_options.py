@@ -54,6 +54,13 @@ def test_option_keys_are_unique():
     assert len(keys) == len(set(keys))
 
 
+def test_only_options_that_keep_the_board_have_a_default():
+    for option in OPTIONS:
+        if option.default is not None:
+            assert not option.changes_board, option.key
+            assert option.values.parse(option.default) == option.default, option.key
+
+
 def test_conditions_depend_only_on_earlier_options():
     seen: set[str] = set()
     for option in OPTIONS:

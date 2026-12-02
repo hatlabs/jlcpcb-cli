@@ -164,6 +164,9 @@ class Option:
     # such an option that the read-back cannot check fails the run; one of
     # any other option is a warning.
     changes_board: bool = True
+    # The value taken when the config leaves the option out; without
+    # one the option is required. Only options that keep the board have one.
+    default: ConfigValue | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +206,7 @@ _ECONOMIC_PARTIAL = (5, 2)
 _COLOURS = ("Green", "Purple", "Red", "Yellow", "Blue", "White", "Black")
 
 _NO_STACKUP = _pcb(impedanceFlag="no", impedanceTemplateCode=None)
+_FULLY_TESTED = "Flying Probe Fully Test"
 
 _PANEL_BY_CUSTOMER = Condition(
     ("pcb.delivery_format",),
@@ -414,6 +418,25 @@ OPTIONS: tuple[Option, ...] = (
             lambda s: s["pcb.gold_fingers"] is True,
             "pcb.gold_fingers is true",
         ),
+    ),
+    # efabb electrical test buttons (~41630-41850; i18n_shared_308-310 and
+    # i18n_shared_engineering_text_rack) set flyingTest, which gr() (~28851)
+    # also sends as testProduct.
+    Option(
+        "pcb.electrical_test",
+        Choices(
+            {
+                label: _pcb(flyingTest=code, testProduct=code)
+                for label, code in (
+                    ("Not Test", 0),
+                    ("Flying Probe Random Test", 1),
+                    (_FULLY_TESTED, 2),
+                    ("E-Test Fixture", 6),
+                )
+            }
+        ),
+        changes_board=False,
+        default=_FULLY_TESTED,
     ),
     # efabb changePcbAType(): pcbAType 1 = i18n_shared_400 "Economic",
     # 0 = i18n_shared_394 "Standard".
@@ -644,6 +667,46 @@ def _stackup(s: Selection) -> str | None:
     return None
 
 
+def _electrical_test_layers(s: Selection) -> str | None:
+    # efabb renders Not Test only when stencilLayer is 1 (~41769) and Random
+    # Test only at 1 layer or for 2-layer batch orders (~41636); from 4
+    # layers Sr() (~29361) and gr() (~28812) switch Random Test to Fully
+    # Test. What the order forces on 2-layer boards is not checked here.
+    test, layers = s["pcb.electrical_test"], int(s["pcb.layers"])
+    if (test == "Not Test" and layers != 1) or (
+        test == "Flying Probe Random Test" and layers >= 4
+    ):
+        return (
+            f"pcb.electrical_test: {_show(test)} is not offered for "
+            f"{layers}-layer boards; set {_show(_FULLY_TESTED)}"
+        )
+    return None
+
+
+def _electrical_test_purple(s: Selection) -> str | None:
+    # efabb (~28278) switches Not Test on Purple solder mask to Fully Test.
+    if s["pcb.electrical_test"] == "Not Test" and s["pcb.color"] == "Purple":
+        return (
+            'pcb.electrical_test: "Not Test" is not offered on "Purple" solder '
+            f"mask; set {_show(_FULLY_TESTED)}"
+        )
+    return None
+
+
+def _electrical_test_castellated(s: Selection) -> str | None:
+    # efabb fa() (~27300) switches Random Test to Fully Test when castellated
+    # holes are on, and the Random Test button is disabled with them.
+    if (
+        s["pcb.electrical_test"] == "Flying Probe Random Test"
+        and s["pcb.castellated_holes"] is True
+    ):
+        return (
+            'pcb.electrical_test: "Flying Probe Random Test" is not offered '
+            f"with pcb.castellated_holes true; set {_show(_FULLY_TESTED)}"
+        )
+    return None
+
+
 # Clauses that depend on server state (holiday mode, build time, account
 # lists), on the board size from gerber detection, or on service options the
 # template fixes are not checked here.
@@ -665,6 +728,12 @@ _RULES = (
     Rule(("pcb.thickness", "pcb.color", "pcb.surface_finish"), _purple),
     Rule(("pcb.layers", "pcb.castellated_holes"), _castellated_layers),
     Rule(("pcb.specify_stackup",), _stackup),
+    Rule(("pcb.layers", "pcb.electrical_test"), _electrical_test_layers),
+    Rule(("pcb.color", "pcb.electrical_test"), _electrical_test_purple),
+    Rule(
+        ("pcb.castellated_holes", "pcb.electrical_test"),
+        _electrical_test_castellated,
+    ),
     Rule(("pcba.type", "pcba.side"), _assembly_side),
     Rule(("pcb.quantity", "pcba.type", "pcba.quantity"), _assembly_quantity),
 )
@@ -676,15 +745,21 @@ class EncodedOptions:
 
     options: dict[str, ConfigValue]
     payload: Payload
+    # The options the config left out that took their default, in OPTIONS
+    # order; ``options`` holds their values.
+    defaulted: tuple[str, ...]
 
 
 def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptions:
     """Validate the ``pcb`` and ``pcba`` sections and encode them.
 
-    Raises OptionsError naming every unknown, missing or invalid option.
+    A left-out option that applies takes its default, and the rules judge
+    the options with the defaults filled in. Raises OptionsError naming
+    every unknown, missing or invalid option.
     """
     problems = _unknown_keys(sections)
     selection: dict[str, ConfigValue] = {}
+    defaulted: list[str] = []
     fields: dict[str, JsonValue] = {}
     for option in OPTIONS:
         condition = option.when
@@ -698,6 +773,10 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
                     f"{option.key}: applies only when {condition.description}"
                 )
             fields.update(condition.otherwise)
+            continue
+        if name not in table and option.default is not None:
+            selection[option.key] = option.default
+            defaulted.append(option.key)
             continue
         if name not in table:
             required = (
@@ -725,7 +804,7 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
             value = selection[option.key]
             options[option.key] = value
             fields.update(option.values.encode(value, selection))
-    return EncodedOptions(options, _payload(fields))
+    return EncodedOptions(options, _payload(fields), tuple(defaulted))
 
 
 def _unknown_keys(sections: Mapping[str, Mapping[str, object]]) -> list[str]:
