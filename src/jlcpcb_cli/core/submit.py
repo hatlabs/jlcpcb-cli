@@ -19,6 +19,7 @@ import urllib.parse
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 from importlib import resources
 from typing import NotRequired, TypedDict
 
@@ -71,6 +72,7 @@ _COPPER_SIZE_PATH = f"{_CORE}/order/queryPcbConfigProcessLimit"
 _PLATE_SIZE_PATH = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
 _ORDER_LIMIT_CHECK_PATH = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
 _SERVICE_LIST_PATH = f"{_CORE}/shoppingCart/quereyOrderService"
+_QUOTE_PATH = f"{_CORE}/shoppingCart/calculationGoodsCostsNew"
 _SERVER_CONFIG_PATH = "/overseas-basic-data/v1/config/getConfigValueList"
 # efabb (~29813): the permission code of heavy copper.
 _HEAVY_COPPER_CODE = "cuprum_thickness_limit"
@@ -80,6 +82,10 @@ _COPPER_RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_11970
 _DRAFT_TEMPLATE = "pcb_goods_add_request.json"
 _ANALYSIS_TEMPLATE = "bom_analyze_result_request.json"
 _PRICE_TEMPLATE = "assembly_price_request.json"
+# The shape of the order form's assembly quotes, as recorded on
+# 2026-12-01: the fixed top-level values, and null for each key the run
+# fills from the draft request.
+_QUOTE_TEMPLATE = "goods_costs_request.json"
 
 # The page sends it with the gerbers and with each detection poll.
 _COSTS_TYPE = "1"
@@ -101,6 +107,28 @@ _EXAMPLE_ORDER = 1
 # gives N2B a fee of 0 when the quote lists none (~32773). Unit 4b replaces
 # this with fr()'s choice of services by board.
 _NOT_QUOTED = ("QRCPT", "2DBS", "N2B")
+# The quote's top-level fields efabb gr() (~29115-29126) takes from the
+# form state, and the draft's pcbGoods keys that hold it.
+_QUOTE_FROM_FORM = {
+    "batchNum": "batchNum",
+    "achieveDate": "achieveDate",
+    "originOrderAchieveDateNum": "orderAchieveDateNum",
+    "holidayFlag": "holidayFlag",
+}
+# efabb mr() (~28866-28867) quotes no stackup below 4 layers.
+_STACKUP_FIELDS = ("impedanceFlag", "impedanceTemplateCode")
+_STACKUP_FROM_LAYERS = 4
+# efabb gr() (~29066-29067) quotes these null for an order not in the cart,
+# where the draft sends spellBoardType 0.
+_NOT_IN_CART = ("shoppingCartAccessId", "spellBoardType")
+# What efabb wr() (~29476-29482) adds to the boards' price for an assembly
+# order.
+_ASSEMBLY_AMOUNTS = (
+    "smtProjectMoney",
+    "stencilMoney",
+    "smtSteelMoney",
+    "smtBigBoardMoney",
+)
 
 # Where the draft's form state takes the run's values: U is the gerber
 # upload's data, D the detection's. Found by comparing the HALSPA form state
@@ -306,6 +334,8 @@ def submit(
         lengthMm=rails.ordered.length_mm, widthMm=rails.ordered.width_mm
     )
     form = _draft_form(config, upload, detection, rails, sequence)
+    progress("Quoting the order")
+    _quote(client, _quote_request(form, answers.services))
     draft = _Draft(_draft_url(file_id), report)
     report["draftUrl"] = draft.url
     with draft.step("draft"):
@@ -924,6 +954,92 @@ def _draft_form(
         goods[name] = _field(detection, key, "gerber detection")
     goods.update(_board_size(rails))
     return form
+
+
+@dataclass(frozen=True, slots=True)
+class _Quote:
+    """What the draft takes from the order form's quote."""
+
+    order_type: str
+    # The total efabb wr() computes.
+    total: float
+    # Each quoted service's fee, by its code in capitals.
+    fees: Mapping[str, float]
+
+
+def _quote_request(form: Json, services: Sequence[Json]) -> Json:
+    """The quote efabb gr() (~29018-29127) asks for the form state the draft
+    request holds.
+
+    pcbGoodsRequest is mr()'s customerOrderDetail (~28842-28870), which the
+    form's add also sends as pcbGoods, cut to the keys the template lists.
+    smtGoodRequest takes the form's assembly fields (~29058-29065) from
+    smtGoodsParam, whose pasteNumber is already the PCB quantity when every
+    board is assembled, as gr() quotes it.
+    """
+    body = _template(_QUOTE_TEMPLATE)
+    goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
+    for name, key in _QUOTE_FROM_FORM.items():
+        body[name] = _field(goods, key, _DRAFT_TEMPLATE)
+    pcb = _merged(_object(body, "pcbGoodsRequest", _QUOTE_TEMPLATE), goods)
+    # gr() (~29025) takes it from the detection the form state holds.
+    message = _object(goods, "pcbMsg", _DRAFT_TEMPLATE)
+    pcb["technologyDiscernRecordId"] = message.get("technologyDiscernRecordId")
+    if limits.js_number(goods.get("stencilLayer")) < _STACKUP_FROM_LAYERS:
+        pcb.update(dict.fromkeys(_STACKUP_FIELDS))
+    body["pcbGoodsRequest"] = pcb
+    smt = _object(form, SMT_GOODS, _DRAFT_TEMPLATE)
+    body["smtGoodRequest"] = _merged(
+        _object(body, "smtGoodRequest", _QUOTE_TEMPLATE),
+        {key: value for key, value in smt.items() if key not in _NOT_IN_CART},
+    )
+    body["orderServiceConfigVos"] = [*services]
+    return body
+
+
+def _quote(client: WebClient, body: Json) -> _Quote:
+    """The order form's quote before the draft: its order type, the total
+    efabb wr() (~29471-29486) computes from it and each service's fee."""
+    what = "quote"
+    response = client.api_post(_QUOTE_PATH, body, host=CART_HOST)
+    data = _object(response, "data", what)
+    # The form keeps this answer as countPrice (~29135) and disables the
+    # button that makes the draft while its errorMessage is one JavaScript
+    # takes as true (efabb disabledSaveBtn ~2964-2978, savetocart ~4571).
+    message = data.get("errorMessage")
+    if message or isinstance(message, (list, dict)):
+        raise JlcpcbAPIError(f"JLCPCB's quote failed: {message}")
+    boards = _number(_object(data, "orderCountTolls", what), "dummyMoney", what)
+    # For the assembly orders the CLI makes (typeNum 4, isShowSmtBox false),
+    # wr() adds the assembly amounts, each as Number(x) || 0, to the boards'
+    # price when the answer has them, and takes the boards' price alone
+    # when it has none. It adds with a helper this bundle does not hold;
+    # the CLI adds as decimals.
+    match _field(data, "smtPriceInfo", what):
+        case None:
+            total = boards
+        case dict() as assembly:
+            total = float(
+                sum(
+                    (
+                        Decimal(str(limits.js_number(assembly.get(key))))
+                        for key in _ASSEMBLY_AMOUNTS
+                    ),
+                    Decimal(str(boards)),
+                )
+            )
+        case other:
+            raise JlcpcbAPIError(f"{what} carries no smtPriceInfo object: {other!r}")
+    return _Quote(
+        order_type=_text(data, "orderType", what),
+        total=total,
+        fees={
+            _text(fee, "serviceConfigCode", what).upper(): _number(
+                fee, "serviceFee", what
+            )
+            for fee in _items(data, "serviceFeeVoList", what)
+        },
+    )
 
 
 def _growth(rails: limits.Rails) -> Json:

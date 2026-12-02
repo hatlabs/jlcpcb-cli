@@ -29,6 +29,7 @@ _TEMPLATES = (
     "pcb_goods_add_request.json",
     "bom_analyze_result_request.json",
     "assembly_price_request.json",
+    "goods_costs_request.json",
 )
 # The spike's placeholders: names with a number, and the 9000xx ids.
 _PLACEHOLDER = re.compile(r"^[A-Za-z]+-\d+$")
@@ -344,6 +345,7 @@ _COPPER_SIZE = f"{_CORE}/order/queryPcbConfigProcessLimit"
 _PLATE_SIZE = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
 _ORDER_LIMIT_CHECK = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
 _SERVICES = f"{_CORE}/shoppingCart/quereyOrderService"
+_QUOTE = f"{_CORE}/shoppingCart/calculationGoodsCostsNew"
 _RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 
 # A HALSPA run's calls up to the gerber upload: the session check, then the
@@ -361,13 +363,15 @@ _BEFORE_UPLOAD = [
     _SERVICES,
 ]
 # A HALSPA run's calls: those of the recorded browser submission, up to the
-# draft and its price, with the limit calls before the upload.
+# draft and its price, with the limit calls before the upload and the
+# order form's quote before the draft.
 _RECORDED_FLOW = [
     *_BEFORE_UPLOAD,
     _UPLOAD_GERBER,
     _DETECT,
     _DETECT,
     _ORDER_LIMIT_CHECK,
+    _QUOTE,
     _ADD,
     _UPLOAD_BOM_CPL,
     _UPLOAD_BOM_CPL,
@@ -541,6 +545,7 @@ def _responses(analysis: dict) -> dict:
         ],
         _ORDER_LIMIT_CHECK: _fixture("smt_order_limit_check"),
         _SERVICES: _fixture("order_services"),
+        _QUOTE: _fixture("goods_costs"),
     }
 
 
@@ -1015,15 +1020,16 @@ class TestCleanRun:
             ("Uploading gerbers", before),
             ("Waiting for gerber detection", before + 1),
             ("Checking the board against JLCPCB's limits", before + 3),
-            (f"Making the assembly draft at {_DRAFT_URL}", before + 4),
-            ("Draft made", before + 5),
-            ("Uploading the BOM", before + 5),
-            ("Uploading the CPL", before + 6),
-            ("Waiting for BOM matching", before + 7),
-            ("Reading back the stored options", before + 12),
-            ("Checking the BOM", before + 13),
-            ("Checking stock", before + 13),
-            ("Getting the price", before + 14),
+            ("Quoting the order", before + 4),
+            (f"Making the assembly draft at {_DRAFT_URL}", before + 5),
+            ("Draft made", before + 6),
+            ("Uploading the BOM", before + 6),
+            ("Uploading the CPL", before + 7),
+            ("Waiting for BOM matching", before + 8),
+            ("Reading back the stored options", before + 13),
+            ("Checking the BOM", before + 14),
+            ("Checking stock", before + 14),
+            ("Getting the price", before + 15),
         ]
 
 
@@ -2756,6 +2762,299 @@ class TestHeavyCopperRestriction:
             submit.submit(client, config)
 
         assert _UPLOAD_GERBER not in client.paths()
+
+
+# The keys of the PCBA quotes the order form sent in a browser session
+# recorded on 2026-12-01.
+_QUOTE_KEYS = {
+    "batchNum",
+    "achieveDate",
+    "originOrderAchieveDateNum",
+    "calculationCostsType",
+    "steelmeshGoodsRequest",
+    "pcbGoodsRequest",
+    "edaLink",
+    "orderServiceConfigVos",
+    "smtGoodRequest",
+    "holidayFlag",
+    "editCartFlag",
+}
+_QUOTE_PCB_KEYS = {
+    "adornBestrow",
+    "adornColor",
+    "adornPut",
+    "backToSingle",
+    "charFontColor",
+    "cuprumThickness",
+    "customerSestencilType",
+    "customerSestencilX",
+    "customerSestencilY",
+    "edaOrderUrl",
+    "edgeGrindingFlag",
+    "fileAccessId",
+    "goldFingerBevel",
+    "goldThickness",
+    "goodsType",
+    "halfHole",
+    "hdiGradeLevel",
+    "hdiStackupType",
+    "halfHoleNumber",
+    "impedanceFlag",
+    "impedanceTemplateCode",
+    "insideCuprumThickness",
+    "isAddCustomerCode",
+    "laminationLevels",
+    "needTechnics",
+    "orderProductType",
+    "orderRemark",
+    "pcbGoodsAccessId",
+    "plateType",
+    "promptLanguageType",
+    "sestencilCountX",
+    "sestencilCountY",
+    "shoppingCartAccessId",
+    "stencilCompany",
+    "stencilCounts",
+    "stencilLayer",
+    "stencilLength",
+    "stencilLengthInch",
+    "stencilNumber",
+    "stencilPly",
+    "stencilWidth",
+    "stencilWidthInch",
+    "stiffener",
+    "technicsSize",
+    "rowSpacing",
+    "columnSpacing",
+    "rowSpacingInch",
+    "columnSpacingInch",
+    "technicsSizeInch",
+    "technologyDiscernRecordId",
+    "testProduct",
+    "useNewCalculation",
+    "orderPlateBrandName",
+    "showTagValue",
+    "edaSoftware",
+    "pcbBlindViaHoleInfoDTOList",
+    "shopCartPcbProcessEditorInfo",
+    "pcbCountersinkHoleInfo",
+    "backDrillingVO",
+    "markOnPcb",
+}
+_QUOTE_SMT_KEYS = {
+    "patchLocation",
+    "patchType",
+    "locaitonHole",
+    "pcbAType",
+    "fiducials",
+    "confirmFile",
+    "pasteNumber",
+    "smtPersonalConfigs",
+    "shoppingCartAccessId",
+    "spellBoardType",
+}
+# efabb gr() (~29076-29077) sends these null for an order not in the cart.
+_NOT_IN_CART = {"shoppingCartAccessId", "spellBoardType"}
+
+
+def _quote_request(client: FakeClient) -> dict:
+    (body,) = client.bodies(_QUOTE)
+    return body
+
+
+class TestQuote:
+    def test_request_carries_the_keys_of_the_forms_assembly_quotes(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        body = _quote_request(client)
+        assert set(body) == _QUOTE_KEYS
+        assert set(body["pcbGoodsRequest"]) == _QUOTE_PCB_KEYS
+        assert set(body["smtGoodRequest"]) == _QUOTE_SMT_KEYS
+
+    def test_request_takes_the_draft_requests_values(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        detection = _fixture("analysis_gerber_done")["data"]
+
+        submit.submit(client, config)
+
+        body = _quote_request(client)
+        (form,) = client.bodies(_ADD)
+        goods, smt = form["pcbGoods"], form["smtGoodsParam"]
+        pcb = body["pcbGoodsRequest"]
+        assert pcb.pop("technologyDiscernRecordId") == (
+            detection["technologyDiscernRecordId"]
+        )
+        assert pcb == {key: goods[key] for key in pcb}
+        assert body["smtGoodRequest"] == {
+            key: None if key in _NOT_IN_CART else smt[key] for key in _QUOTE_SMT_KEYS
+        }
+        assert {
+            key: body[key]
+            for key in ("batchNum", "achieveDate", "originOrderAchieveDateNum")
+        } == {
+            "batchNum": goods["batchNum"],
+            "achieveDate": goods["achieveDate"],
+            "originOrderAchieveDateNum": goods["orderAchieveDateNum"],
+        }
+        assert body["holidayFlag"] == goods["holidayFlag"]
+        # efabb gr() (~29110-29127) for an assembly order made in the form.
+        assert {
+            key: body[key]
+            for key in (
+                "calculationCostsType",
+                "steelmeshGoodsRequest",
+                "edaLink",
+                "editCartFlag",
+            )
+        } == {
+            "calculationCostsType": 0,
+            "steelmeshGoodsRequest": None,
+            "edaLink": None,
+            "editCartFlag": False,
+        }
+
+    def test_halspa_quote_sends_the_drafts_layer_sequence(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        quoted = _quote_request(client)["pcbGoodsRequest"]["laminationLevels"]
+        assert quoted == form["pcbGoods"]["laminationLevels"] == _HALSPA_SEQUENCE
+
+    def test_two_layer_quote_sends_no_layer_sequence_and_no_stackup(self, tmp_path):
+        # efabb mr() (~28866) sends no stackup below 4 layers, where the
+        # draft sends "no".
+        client, config = _board_run(
+            tmp_path, 2, _TWO_LAYERS, insideCuprumThickness=None
+        )
+
+        submit.submit(client, config)
+
+        pcb = _quote_request(client)["pcbGoodsRequest"]
+        (form,) = client.bodies(_ADD)
+        assert pcb["laminationLevels"] == []
+        assert (pcb["impedanceFlag"], pcb["impedanceTemplateCode"]) == (None, None)
+        assert form["pcbGoods"]["impedanceFlag"] == "no"
+
+    def test_services_carry_the_lists_ids_for_the_drafts_services(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        sent = [e["serviceConfigCode"] for e in form["orderServiceAddCartVos"]]
+        listed = {
+            s["serviceConfigCode"].upper(): s
+            for s in client.responses[_SERVICES]["data"]
+        }
+        assert _quote_request(client)["orderServiceConfigVos"] == [
+            {
+                "serviceConfigAccessId": listed[code]["serviceConfigAccessId"],
+                "serviceConfigShow": listed[code]["serviceConfigShow"],
+                "configOptionAccessId": option["configOptionAccessId"],
+                "configOptionShow": option["configOptionShow"],
+            }
+            for code in sent
+            if code != "N2B"
+            for option in listed[code]["configOptionListVos"]
+        ]
+        assert "N2B" in sent
+
+    def test_more_than_four_designs_quote_their_count_as_the_form_does(
+        self, tmp_path
+    ):
+        # efabb gr() (~28856) quotes a typed count as stencilNumber; none of
+        # the form's recorded quotes carries inputStencilNumber.
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(
+            _CONFIG.replace(
+                'different_design = 1\ndelivery_format = "Single PCB"\n',
+                'different_design = 6\ndelivery_format = "Panel by Customer"\n'
+                "panel_columns = 1\npanel_rows = 1\n",
+            )
+        )
+        client.responses[_READ_BACK]["data"]["pcbGoods"].update(
+            stencilNumber=6, customerSestencilType=2
+        )
+
+        submit.submit(client, load_project_config(config.path))
+
+        (form,) = client.bodies(_ADD)
+        assert (form["pcbGoods"]["stencilNumber"], form["pcbGoods"]["inputStencilNumber"]) == (6, 6)
+        pcb = _quote_request(client)["pcbGoodsRequest"]
+        assert pcb["stencilNumber"] == 6
+        assert "inputStencilNumber" not in pcb
+
+    def test_quote_jlcpcb_refuses_stops_before_the_draft(self, tmp_path):
+        # WebClient raises this for an answer of success false.
+        client, config = _clean_run(tmp_path)
+        client.responses[_QUOTE] = JlcpcbAPIError(
+            "API error (code=500): Internal error", 500
+        )
+
+        with pytest.raises(JlcpcbAPIError, match="Internal error"):
+            submit.submit(client, config)
+
+        assert client.paths()[-1] == _QUOTE
+        assert _ADD not in client.paths()
+
+    @pytest.mark.parametrize(
+        "edit",
+        [lambda data: None, lambda data: data.update(orderCountTolls=None)],
+        ids=["every-field-present", "orderCountTolls-null"],
+    )
+    def test_answer_with_an_error_message_stops_before_the_draft(
+        self, tmp_path, edit
+    ):
+        # efabb disabledSaveBtn (~2964-2978) disables the button that makes
+        # the draft while the quote carries an errorMessage.
+        message = "Made-up reason the order cannot be quoted"
+        client, config = _clean_run(tmp_path)
+        data = client.responses[_QUOTE]["data"]
+        data["errorMessage"] = message
+        edit(data)
+
+        with pytest.raises(JlcpcbAPIError) as raised:
+            submit.submit(client, config)
+
+        assert "quote" in str(raised.value)
+        assert message in str(raised.value)
+        assert client.paths()[-1] == _QUOTE
+        assert _ADD not in client.paths()
+
+    @pytest.mark.parametrize(
+        ("edit", "named"),
+        [
+            (lambda answer: answer.update(data=None), "quote carries no data"),
+            (lambda answer: answer["data"].pop("orderType"), "orderType"),
+            (lambda answer: answer["data"].update(orderType=""), "orderType"),
+            (lambda answer: answer["data"].pop("orderCountTolls"), "orderCountTolls"),
+            (
+                lambda answer: answer["data"]["orderCountTolls"].pop("dummyMoney"),
+                "dummyMoney",
+            ),
+            (lambda answer: answer["data"].pop("smtPriceInfo"), "smtPriceInfo"),
+            (lambda answer: answer["data"].update(smtPriceInfo=[]), "smtPriceInfo"),
+            (lambda answer: answer["data"].pop("serviceFeeVoList"), "serviceFeeVoList"),
+            (
+                lambda answer: answer["data"]["serviceFeeVoList"][0].pop("serviceFee"),
+                "serviceFee",
+            ),
+        ],
+    )
+    def test_answer_without_a_field_the_draft_takes_stops_before_the_draft(
+        self, tmp_path, edit, named
+    ):
+        client, config = _clean_run(tmp_path)
+        edit(client.responses[_QUOTE])
+
+        with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _ADD not in client.paths()
 
 
 class TestAfterTheDraft:
