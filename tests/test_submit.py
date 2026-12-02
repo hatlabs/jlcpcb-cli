@@ -3039,6 +3039,7 @@ class TestQuote:
             (lambda answer: answer.update(data=None), "quote carries no data"),
             (lambda answer: answer["data"].pop("orderType"), "orderType"),
             (lambda answer: answer["data"].update(orderType=""), "orderType"),
+            (lambda answer: answer["data"].update(orderType="sample"), "orderType"),
             (lambda answer: answer["data"].pop("orderCountTolls"), "orderCountTolls"),
             (
                 lambda answer: answer["data"]["orderCountTolls"].pop("dummyMoney"),
@@ -3161,7 +3162,293 @@ class TestDraftFromTheQuote:
         assert "pcbGoods.orderType" in str(error)
 
 
-class TestAfterTheDraft:
+def _quoted(client: FakeClient, *order_types: str) -> list[dict]:
+    """The answers to successive quotes: the fixture's, each with its order
+    type."""
+    answers = []
+    for order_type in order_types:
+        answer = _fixture("goods_costs")
+        answer["data"]["orderType"] = order_type
+        answers.append(answer)
+    client.responses[_QUOTE] = answers
+    return answers
+
+
+# A board with a side under the 20 mm from which efabb offers Fully Test on
+# a batch order (~41750).
+_SMALL = (50.0, 18.0)
+_HALSPA_SIZE = (255.3, 194.34)
+
+
+def _sized_run(
+    tmp_path: Path, layers: int, size: tuple[float, float], config_text: str, **stored
+):
+    """A clean run of a board of ``layers`` detected at ``size``, which
+    JLCPCB stores as sent, and the other ``stored`` fields."""
+    length, width = size
+    client, config = _board_run(
+        tmp_path,
+        layers,
+        config_text,
+        insideCuprumThickness=None,
+        stencilLength=length,
+        stencilLengthInch=length,
+        stencilWidth=width,
+        stencilWidthInch=width,
+        **stored,
+    )
+    client.responses[_DETECT][0]["data"].update(
+        pcsLength=str(length), pcsWidth=str(width)
+    )
+    return client, config
+
+
+def _two_layer_run(
+    tmp_path: Path, size: tuple[float, float], config_text: str = _TWO_LAYERS, **stored
+):
+    return _sized_run(tmp_path, 2, size, config_text, **stored)
+
+
+# 1 layer offers no plugged vias; JLCPCB stores tented ones so.
+_TENTED = "\u8fc7\u5b54\u76d6\u6cb9"
+_ONE_LAYER = _TWO_LAYERS.replace("layers = 2", "layers = 1").replace(
+    '"Plugged"', '"Tented"'
+)
+
+
+def _one_layer_run(
+    tmp_path: Path, size: tuple[float, float], config_text: str = _ONE_LAYER, **stored
+):
+    return _sized_run(tmp_path, 1, size, config_text, adornBestrow=_TENTED, **stored)
+
+
+def _stating(test: str) -> str:
+    return _TWO_LAYERS.replace(
+        "gold_fingers = false\n", f'gold_fingers = false\nelectrical_test = "{test}"\n'
+    )
+
+
+def _quoted_tests(client: FakeClient) -> list[object]:
+    return [body["pcbGoodsRequest"]["testProduct"] for body in client.bodies(_QUOTE)]
+
+
+_RANDOM, _FULLY = "Flying Probe Random Test", "Flying Probe Fully Test"
+
+
+class TestElectricalTestByOrder:
+    def test_small_two_layer_batch_order_is_quoted_again_with_random_test(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(tmp_path, _SMALL, testProduct="1")
+        _quoted(client, "batch", "batch")
+
+        result = submit.submit(client, config)
+
+        assert _quoted_tests(client) == [2, 1]
+        (form,) = client.bodies(_ADD)
+        assert (form["pcbGoods"]["flyingTest"], form["pcbGoods"]["testProduct"]) == (1, 1)
+        report = result.report
+        assert report["forcedOptions"] == {"pcb.electrical_test": _RANDOM}
+        assert "pcb.electrical_test" not in report["defaultedOptions"]
+        assert report["storedOptions"]["pcb.electrical_test"] == {
+            "pcbGoods.testProduct": "1"
+        }
+        assert result.ready
+
+    def test_two_layer_batch_order_takes_random_test_whatever_the_size(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(tmp_path, _HALSPA_SIZE, testProduct="1")
+        _quoted(client, "batch", "batch")
+
+        report = submit.submit(client, config).report
+
+        assert _quoted_tests(client) == [2, 1]
+        assert report["forcedOptions"] == {"pcb.electrical_test": _RANDOM}
+
+    def test_fully_test_stated_on_a_small_two_layer_batch_order_fails(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(tmp_path, _SMALL, _stating(_FULLY))
+        _quoted(client, "batch")
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            f'pcb.electrical_test: "{_FULLY}" is not offered for 2-layer boards '
+            'with a side under 20 mm when JLCPCB quotes the order as "batch"; '
+            f'the board is 50 x 18 mm; set "{_RANDOM}"'
+        ) in message
+        assert client.paths().count(_QUOTE) == 1
+
+    @pytest.mark.parametrize("size", [(20.0, 20.0), _HALSPA_SIZE])
+    def test_fully_test_stated_on_a_two_layer_batch_order_of_20_mm_stays(
+        self, tmp_path, size
+    ):
+        client, config = _two_layer_run(tmp_path, size, _stating(_FULLY))
+        _quoted(client, "batch")
+
+        result = submit.submit(client, config)
+
+        assert _quoted_tests(client) == [2]
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["flyingTest"] == 2
+        assert result.report["forcedOptions"] == {}
+        assert result.ready
+
+    def test_two_layer_example_order_quotes_once_keeping_fully_test(self, tmp_path):
+        client, config = _two_layer_run(tmp_path, _SMALL)
+
+        report = submit.submit(client, config).report
+
+        assert _quoted_tests(client) == [2]
+        assert report["defaultedOptions"]["pcb.electrical_test"] == _FULLY
+        assert report["forcedOptions"] == {}
+
+    def test_random_test_stated_on_a_two_layer_example_order_fails(self, tmp_path):
+        client, config = _two_layer_run(tmp_path, _SMALL, _stating(_RANDOM))
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            f'pcb.electrical_test: "{_RANDOM}" is not offered for 2-layer boards '
+            f'when JLCPCB quotes the order as "example"; set "{_FULLY}"'
+        ) in message
+
+    def test_castellated_holes_keep_fully_test_on_a_two_layer_batch_order(
+        self, tmp_path
+    ):
+        # efabb fa() (~27299) turns the Random Test Sr() sets back to Fully
+        # Test on a board with castellated holes.
+        client, config = _two_layer_run(
+            tmp_path,
+            _HALSPA_SIZE,
+            _TWO_LAYERS.replace(
+                "castellated_holes = false",
+                "castellated_holes = true\ncastellated_hole_edges = 1",
+            ),
+            halfHole="yes",
+            halfHoleNumber=1,
+        )
+        _quoted(client, "batch")
+
+        result = submit.submit(client, config)
+
+        assert _quoted_tests(client) == [2]
+        assert result.report["defaultedOptions"]["pcb.electrical_test"] == _FULLY
+        assert result.ready
+
+    @pytest.mark.parametrize("order_type", ["example", "batch"])
+    def test_halspa_quotes_exactly_once(self, tmp_path, order_type):
+        client, config = _clean_run(tmp_path)
+        _quoted(client, order_type)
+
+        result = submit.submit(client, config)
+
+        assert client.paths().count(_QUOTE) == 1
+        assert result.report["forcedOptions"] == {}
+        assert result.ready
+
+    def test_small_one_layer_batch_order_is_quoted_again_with_not_test(
+        self, tmp_path
+    ):
+        # Sr() sets Not Test at 1 layer (~29351) once the order is batch.
+        client, config = _one_layer_run(tmp_path, _SMALL, testProduct="0")
+        _quoted(client, "batch", "batch")
+
+        result = submit.submit(client, config)
+
+        assert _quoted_tests(client) == [2, 0]
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
+        assert (goods["flyingTest"], goods["testProduct"]) == (0, 0)
+        assert result.report["forcedOptions"] == {"pcb.electrical_test": "Not Test"}
+        assert result.ready
+
+    def test_one_layer_batch_order_of_20_mm_keeps_fully_test(self, tmp_path):
+        client, config = _one_layer_run(tmp_path, (20.0, 20.0))
+        _quoted(client, "batch")
+
+        result = submit.submit(client, config)
+
+        assert _quoted_tests(client) == [2]
+        assert result.report["defaultedOptions"]["pcb.electrical_test"] == _FULLY
+        assert result.ready
+
+    def test_small_one_layer_batch_order_on_purple_asks_for_a_test(self, tmp_path):
+        # The form leaves Not Test, which Purple rules out.
+        client, config = _one_layer_run(
+            tmp_path, _SMALL, _ONE_LAYER.replace('"Green"', '"Purple"')
+        )
+        _quoted(client, "batch")
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            '"Not Test", which the form leaves for this order, is not offered '
+            f'with pcb.color "Purple"; state one of: "{_RANDOM}"'
+        ) in message
+        assert client.paths().count(_QUOTE) == 1
+
+    def test_forced_random_test_stored_as_fully_test_fails_the_read_back(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(tmp_path, _SMALL)
+        _quoted(client, "batch", "batch")
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert 'pcb.electrical_test (pcbGoods.testProduct): sent 1; JLCPCB stored "2"' in (
+            str(error)
+        )
+
+
+class TestQuotingAgain:
+    def test_second_quote_that_leaves_the_request_unchanged_ends_the_quoting(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(tmp_path, _SMALL, testProduct="1")
+        first, second = _quoted(client, "batch", "batch")
+        second["data"]["orderCountTolls"]["dummyMoney"] = 60.5
+        second["data"]["smtPriceInfo"] = None
+
+        assert submit.submit(client, config).ready
+
+        assert client.paths().count(_QUOTE) == 2
+        (form,) = client.bodies(_ADD)
+        assert (form["pcbGoods"]["orderType"], form["pcbGoods"]["totalPrice"]) == (
+            "batch",
+            60.5,
+        )
+
+    def test_draft_takes_the_last_quotes_order_type(self, tmp_path):
+        # The example quote takes Random Test back to the default, which
+        # changes the request again.
+        client, config = _two_layer_run(tmp_path, _SMALL)
+        _quoted(client, "batch", "example", "example")
+
+        assert submit.submit(client, config).ready
+
+        assert _quoted_tests(client) == [2, 1, 2]
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["orderType"] == "example"
+        assert form["pcbGoods"]["testProduct"] == 2
+
+    def test_order_type_that_does_not_settle_fails_after_three_quotes(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(tmp_path, _SMALL)
+        _quoted(client, "batch", "example", "batch")
+
+        message = _refused_before_draft(client, config)
+
+        assert _quoted_tests(client) == [2, 1, 2]
+        assert (
+            'pcb.electrical_test: JLCPCB quotes the order as "example" with '
+            f'"{_FULLY}" and as "batch" with "{_RANDOM}", so its order type '
+            "does not settle; set one of them"
+        ) in message
     def test_stored_option_other_than_sent_is_an_error(self, tmp_path):
         client, config = _clean_run(tmp_path)
         client.responses[_READ_BACK]["data"]["pcbGoods"]["adornColor"] = "Black"

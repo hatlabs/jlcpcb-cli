@@ -10,6 +10,7 @@ JLCPCB accepted on 2026-12-01, shipped as package data under ``templates/``
 with the recording's identifiers removed; the run writes its own in.
 """
 
+import functools
 import hashlib
 import html
 import json
@@ -33,7 +34,9 @@ from jlcpcb_cli.core.form_options import (
     ConfigValue,
     JsonValue,
     Mismatch,
+    Selection,
     compare_readback,
+    encode_values,
     flatten_readback,
 )
 from jlcpcb_cli.core.project_config import ConfigError, OutputFile, ProjectConfig
@@ -130,6 +133,8 @@ _ASSEMBLY_AMOUNTS = (
     "smtSteelMoney",
     "smtBigBoardMoney",
 )
+# The plan's limit on quoting again: the first quote and at most two more.
+_QUOTES = 3
 
 # Where the draft's form state takes the run's values: U is the gerber
 # upload's data, D the detection's. Found by comparing the HALSPA form state
@@ -256,8 +261,12 @@ class Report(TypedDict):
     config: str
     board: str
     files: dict[str, FileReport]
-    # The default each option the config left out took.
+    # The default each option the config left out took, unless the order
+    # forced another value.
     defaultedOptions: dict[str, ConfigValue]
+    # The value the order forced on each option the config left out, where
+    # it differs from the default.
+    forcedOptions: dict[str, ConfigValue]
     warnings: list[str]
     detected: NotRequired[Detected]
     # The layer sequence the draft sends, from 4 layers.
@@ -334,9 +343,20 @@ def submit(
     report["orderedSize"] = OrderedSize(
         lengthMm=rails.ordered.length_mm, widthMm=rails.ordered.width_mm
     )
-    form = _draft_form(config, upload, detection, rails, sequence)
     progress("Quoting the order")
-    _take_quote(form, _quote(client, _quote_request(form, answers.services)))
+    form, quote, forced = _settled_quote(
+        client,
+        config,
+        functools.partial(_draft_form, config, upload, detection, rails, sequence),
+        answers.services,
+        rails.ordered,
+    )
+    options = config.options | forced
+    report["forcedOptions"] = forced
+    for key in forced:
+        del report["defaultedOptions"][key]
+    _check_order_type(config, options, quote.order_type, rails.ordered)
+    _take_quote(form, quote)
     draft = _Draft(_draft_url(file_id), report)
     report["draftUrl"] = draft.url
     with draft.step("draft"):
@@ -377,7 +397,7 @@ def submit(
         # The analysis request writes the assembly options after the draft.
         smt = _object(form, SMT_GOODS, _DRAFT_TEMPLATE) | analysis.sent
         stored = _read_back(
-            client, config, file_id, {PCB_GOODS: goods, SMT_GOODS: smt}, report
+            client, options, file_id, {PCB_GOODS: goods, SMT_GOODS: smt}, report
         )
     with draft.step("BOM check"):
         progress("Checking the BOM")
@@ -434,6 +454,7 @@ def _report(config: ProjectConfig) -> Report:
             for name, f in files.items()
         },
         defaultedOptions={key: config.options[key] for key in config.defaulted},
+        forcedOptions={},
         warnings=list(config.warnings),
     )
 
@@ -936,14 +957,17 @@ def _draft_form(
     detection: Json,
     rails: limits.Rails,
     sequence: list[str],
+    forced: Mapping[str, ConfigValue],
 ) -> Json:
-    """The form state ``temp/pcbGoods/add`` takes, as the mapping above says."""
+    """The form state ``temp/pcbGoods/add`` takes, as the mapping above says,
+    with the values the order forced in place of the defaults they replace."""
+    payload = encode_values(forced, {**config.options, **forced})
     form = _template(_DRAFT_TEMPLATE)
     goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
-    goods.update(config.payload[PCB_GOODS])
+    goods.update(config.payload[PCB_GOODS] | payload[PCB_GOODS])
     goods[_LAYER_SEQUENCE] = [*sequence]
     _object(form, SMT_GOODS, _DRAFT_TEMPLATE).update(
-        config.payload[SMT_GOODS] | _growth(rails)
+        config.payload[SMT_GOODS] | payload[SMT_GOODS] | _growth(rails)
     )
     goods["fileMsg"] = _merged(_object(goods, "fileMsg", _DRAFT_TEMPLATE), upload)
     message = _merged(_object(goods, "pcbMsg", _DRAFT_TEMPLATE), detection)
@@ -1031,8 +1055,13 @@ def _quote(client: WebClient, body: Json) -> _Quote:
             )
         case other:
             raise JlcpcbAPIError(f"{what} carries no smtPriceInfo object: {other!r}")
+    order_type = _text(data, "orderType", what)
+    if order_type not in limits.ORDER_TYPES:
+        raise JlcpcbAPIError(
+            f"{what} carries an orderType the CLI does not know: {order_type!r}"
+        )
     return _Quote(
-        order_type=_text(data, "orderType", what),
+        order_type=order_type,
         total=total,
         fees={
             _text(fee, "serviceConfigCode", what).upper(): _number(
@@ -1041,6 +1070,66 @@ def _quote(client: WebClient, body: Json) -> _Quote:
             for fee in _items(data, "serviceFeeVoList", what)
         },
     )
+
+
+def _settled_quote(
+    client: WebClient,
+    config: ProjectConfig,
+    draft_form: Callable[[Mapping[str, ConfigValue]], Json],
+    services: Sequence[Json],
+    ordered: limits.Size,
+) -> tuple[Json, _Quote, dict[str, ConfigValue]]:
+    """Quote the draft request until the values the quote's order type
+    forces leave it unchanged, as the form runs efabb Sr() after each quote
+    whose order type changed (~29319) and quotes the order it leaves.
+
+    ``draft_form`` gives the draft request with the forced values. Returns
+    the draft request, the last quote and the values its order type forces.
+    Raises ConfigError when the last quote would still change the request.
+    """
+    forced: dict[str, ConfigValue] = {}
+    form = draft_form(forced)
+    request = _quote_request(form, services)
+    quoted: list[tuple[str, dict[str, ConfigValue]]] = []
+    for _ in range(_QUOTES):
+        quote = _quote(client, request)
+        forced = limits.order_forced(
+            quote.order_type, ordered, config.options, config.defaulted
+        )
+        quoted.append((quote.order_type, forced))
+        form = draft_form(forced)
+        again = _quote_request(form, services)
+        if again == request:
+            return form, quote, forced
+        request = again
+    (before, forced_before), (last, forced_last) = quoted[-2:]
+    problems = []
+    for key in config.defaulted:
+        first = forced_before.get(key, config.options[key])
+        second = forced_last.get(key, config.options[key])
+        if first != second:
+            problems.append(
+                f"{key}: JLCPCB quotes the order as {_show(before)} with "
+                f"{_show(first)} and as {_show(last)} with {_show(second)}, so "
+                "its order type does not settle; set one of them"
+            )
+    raise _refused(config, problems)
+
+
+def _check_order_type(
+    config: ProjectConfig,
+    options: Selection,
+    order_type: str,
+    ordered: limits.Size,
+) -> None:
+    """Stage C on the last quote: the options, the forced ones included,
+    against what the form offers the quote's order type.
+
+    Raises ConfigError naming every problem.
+    """
+    problems = limits.electrical_test_problems(order_type, ordered, options)
+    if problems:
+        raise _refused(config, problems)
 
 
 def _take_quote(form: Json, quote: _Quote) -> None:
@@ -1209,7 +1298,7 @@ def _bom_report(analysis: Json, problems: list[BomProblem]) -> BomReport:
 
 def _read_back(
     client: WebClient,
-    config: ProjectConfig,
+    options: Selection,
     file_id: str,
     sent: Mapping[str, Json],
     report: Report,
@@ -1225,7 +1314,7 @@ def _read_back(
     )
     stored = _object(response, "data", "read-back")
     check = compare_readback(sent, stored)
-    reads = _option_reads(config)
+    reads = _option_reads(options)
     fields = flatten_readback(stored)
     report["storedOptions"] = {
         key: {path: fields[path] for path in paths if path in fields}
@@ -1273,13 +1362,13 @@ def _read_back(
     return stored
 
 
-def _option_reads(config: ProjectConfig) -> dict[str, list[str]]:
-    """The read-back fields that reflect each option the config set."""
+def _option_reads(options: Selection) -> dict[str, list[str]]:
+    """The read-back fields that reflect each option the run set."""
     reads: dict[str, list[str]] = {}
     for option in OPTIONS:
-        if option.key not in config.options:
+        if option.key not in options:
             continue
-        sent = option.values.encode(config.options[option.key], config.options)
+        sent = option.values.encode(options[option.key], options)
         reads[option.key] = [
             path
             for path, readback in READBACK.items()
