@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from importlib import resources
 from typing import NotRequired, TypedDict
 
+from jlcpcb_cli.core import limits
 from jlcpcb_cli.core.form_options import (
     OPTIONS,
     PCB_GOODS,
@@ -50,6 +51,9 @@ _ANALYSIS_RESULT_PATH = f"{_CORE}/bomCpl/analyze/result"
 _READ_BACK_PATH = f"{_CORE}/newShoppingCart/pcbGoods/temp/info"
 _STOCK_PATH = f"{_CORE}/bomCpl/valid/component/stock"
 _PRICE_PATH = f"{_CORE}/newShoppingCart/calculation"
+_ORDER_LIMITS_PATH = f"{_CORE}/order/getOrderMaxDimensions"
+_ASSEMBLY_LIMIT_PATH = f"{_CORE}/order/getOrderSmtMaxQty"
+_THICKNESS_LIST_PATH = f"{_CORE}/shoppingCart/queryStencilLayerPly"
 
 _DRAFT_TEMPLATE = "pcb_goods_add_request.json"
 _ANALYSIS_TEMPLATE = "bom_analyze_result_request.json"
@@ -65,6 +69,9 @@ _DETECTING, _DETECTED = "timeout", "ok"
 _ANALYSED = 4
 # bomCpl/analyze/result's answer when the BOM lacks designators the CPL places.
 _DESIGNATORS_MISSING = 605
+# efabb ba() (~27349): an example order, as the template's orderType
+# "example" is, takes the thickness list's entries of orderType 1.
+_EXAMPLE_ORDER = 1
 
 # Where the draft's form state takes the run's values: U is the gerber
 # upload's data, D the detection's. Found by comparing the HALSPA form state
@@ -236,6 +243,8 @@ def submit(
     report = _report(config)
     progress("Checking the session")
     client.api_get(_SESSION_PATH, _stamped({}), host=CART_HOST)
+    progress("Checking the order against JLCPCB's limits")
+    _check_before_upload(client, config)
     progress("Uploading gerbers")
     upload = _upload_gerbers(client, config.gerbers)
     file_id = _text(upload, "fileId", "gerber upload")
@@ -406,6 +415,83 @@ def _items(data: Json, key: str, what: str) -> list[Json]:
     if len(items) != len(value):
         raise JlcpcbAPIError(f"{what} carries a {key} entry that is not an object")
     return items
+
+
+def _flag(data: Json, key: str, what: str) -> bool:
+    value = data.get(key)
+    if not isinstance(value, bool):
+        raise JlcpcbAPIError(f"{what} carries no true or false in {key}: {value!r}")
+    return value
+
+
+def _limit(client: WebClient, path: str) -> Json:
+    return client.api_get(path, _stamped({}), host=CART_HOST)
+
+
+def _refused(config: ProjectConfig, problems: Sequence[str]) -> ConfigError:
+    return ConfigError(f"{config.path}:\n" + "\n".join(f"  {p}" for p in problems))
+
+
+def _check_before_upload(client: WebClient, config: ProjectConfig) -> None:
+    """Stage B: the config against JLCPCB's limits that need no board size.
+
+    Raises ConfigError naming every problem.
+    """
+    order = _order_limits(client)
+    max_boards = _assembly_max(client)
+    offered = _offered_thicknesses(client, config)
+    s = config.options
+    problems = (
+        limits.thickness_problems(offered, order, s)
+        + limits.holiday_problems(order, s)
+        + limits.gold_thickness_problems(order, s)
+        + limits.assembly_quantity_problems(max_boards, s)
+    )
+    if problems:
+        raise _refused(config, problems)
+
+
+def _order_limits(client: WebClient) -> limits.OrderLimits:
+    what = "order limits"
+    data = _object(_limit(client, _ORDER_LIMITS_PATH), "data", what)
+    return limits.OrderLimits(
+        gold_thickness_switch=_flag(data, "goldThicknessSwitch", what),
+        holiday=_text(data, "addOrderProhibitTechnologyFlag", what) == "yes",
+    )
+
+
+def _assembly_max(client: WebClient) -> int | None:
+    what, key = "assembly limits", "smtPcbMaxStencilCounts"
+    data = _object(_limit(client, _ASSEMBLY_LIMIT_PATH), "data", what)
+    if _field(data, key, what) is None:
+        return None
+    return int(_number(data, key, what))
+
+
+def _offered_thicknesses(client: WebClient, config: ProjectConfig) -> list[float]:
+    """The thicknesses efabb Ya() offers the board: the details, with
+    chooseFlag, of the list's first entry for its material, order type and
+    layer count."""
+    what = "thickness list"
+    entries = _items(_limit(client, _THICKNESS_LIST_PATH), "data", what)
+    plate = config.payload[PCB_GOODS]["plateType"]
+    entry = next(
+        (
+            e
+            for e in entries
+            if _number(e, "plateType", what) == plate
+            and _number(e, "orderType", what) == _EXAMPLE_ORDER
+            and _number(e, "stencilLayer", what) == config.layers
+        ),
+        None,
+    )
+    if entry is None:
+        return []
+    return [
+        _number(detail, "stencilPly", what)
+        for detail in _items(entry, "details", what)
+        if _flag(detail, "chooseFlag", what)
+    ]
 
 
 def _upload_gerbers(client: WebClient, gerbers: OutputFile) -> Json:

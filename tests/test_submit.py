@@ -328,10 +328,17 @@ _RESULT = f"{_CORE}/bomCpl/analyze/result"
 _READ_BACK = f"{_CORE}/newShoppingCart/pcbGoods/temp/info"
 _STOCK = f"{_CORE}/bomCpl/valid/component/stock"
 _PRICE = f"{_CORE}/newShoppingCart/calculation"
+_ORDER_LIMITS = f"{_CORE}/order/getOrderMaxDimensions"
+_ASSEMBLY_MAX = f"{_CORE}/order/getOrderSmtMaxQty"
+_THICKNESSES = f"{_CORE}/shoppingCart/queryStencilLayerPly"
 
-# The calls of the recorded browser submission, up to the draft and its price.
+# A HALSPA run's calls up to the gerber upload: the session check, then the
+# limit calls the order form makes for HALSPA's options.
+_BEFORE_UPLOAD = [_SESSION, _ORDER_LIMITS, _ASSEMBLY_MAX, _THICKNESSES]
+# A HALSPA run's calls: those of the recorded browser submission, up to the
+# draft and its price, with the limit calls before the upload.
 _RECORDED_FLOW = [
-    _SESSION,
+    *_BEFORE_UPLOAD,
     _UPLOAD_GERBER,
     _DETECT,
     _DETECT,
@@ -466,6 +473,9 @@ def _responses(analysis: dict) -> dict:
         _READ_BACK: read_back,
         _STOCK: _fixture("component_stock"),
         _PRICE: _fixture("assembly_price"),
+        _ORDER_LIMITS: _fixture("order_max_dimensions"),
+        _ASSEMBLY_MAX: _fixture("order_smt_max_qty"),
+        _THICKNESSES: _fixture("stencil_layer_ply"),
     }
 
 
@@ -927,19 +937,21 @@ class TestCleanRun:
             client, config, progress=lambda step: steps.append((step, len(client.calls)))
         )
 
+        before = len(_BEFORE_UPLOAD)
         assert steps == [
             ("Checking the session", 0),
-            ("Uploading gerbers", 1),
-            ("Waiting for gerber detection", 2),
-            (f"Making the assembly draft at {_DRAFT_URL}", 4),
-            ("Draft made", 5),
-            ("Uploading the BOM", 5),
-            ("Uploading the CPL", 6),
-            ("Waiting for BOM matching", 7),
-            ("Reading back the stored options", 12),
-            ("Checking the BOM", 13),
-            ("Checking stock", 13),
-            ("Getting the price", 14),
+            ("Checking the order against JLCPCB's limits", 1),
+            ("Uploading gerbers", before),
+            ("Waiting for gerber detection", before + 1),
+            (f"Making the assembly draft at {_DRAFT_URL}", before + 3),
+            ("Draft made", before + 4),
+            ("Uploading the BOM", before + 4),
+            ("Uploading the CPL", before + 5),
+            ("Waiting for BOM matching", before + 6),
+            ("Reading back the stored options", before + 11),
+            ("Checking the BOM", before + 12),
+            ("Checking stock", before + 12),
+            ("Getting the price", before + 13),
         ]
 
 
@@ -1369,7 +1381,7 @@ class TestBeforeTheDraft:
         with pytest.raises(ConfigError, match="changed since the config was loaded"):
             submit.submit(client, config)
 
-        assert client.paths() == [_SESSION]
+        assert client.paths() == _BEFORE_UPLOAD
 
     def test_upload_jlcpcb_wants_sent_to_s3_is_refused(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -1378,7 +1390,7 @@ class TestBeforeTheDraft:
         with pytest.raises(JlcpcbAPIError, match="S3"):
             submit.submit(client, config)
 
-        assert client.paths() == [_SESSION, _UPLOAD_GERBER]
+        assert client.paths() == [*_BEFORE_UPLOAD, _UPLOAD_GERBER]
 
     def test_detection_failure_names_jlcpcbs_message(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -1411,7 +1423,7 @@ class TestBeforeTheDraft:
         with pytest.raises(ConfigError, match="pcb.layers.*4.*2"):
             submit.submit(client, config)
 
-        assert client.paths() == [_SESSION, _UPLOAD_GERBER, _DETECT]
+        assert client.paths() == [*_BEFORE_UPLOAD, _UPLOAD_GERBER, _DETECT]
 
     def test_refusal_before_the_draft_is_raised_unchanged(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -1420,6 +1432,198 @@ class TestBeforeTheDraft:
 
         with pytest.raises(JlcpcbRefusedError):
             submit.submit(client, config)
+
+
+_SIX_LAYERS = (
+    _CONFIG.replace("layers = 4", "layers = 6")
+    .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
+    .replace('"Plugged"', '"Epoxy Filled & Untented"')
+)
+
+
+def _limited_run(tmp_path: Path, config_text: str = _CONFIG):
+    """A clean run of a config whose answers a test changes."""
+    client, config = _clean_run(tmp_path)
+    config.path.write_text(config_text)
+    return client, load_project_config(config.path)
+
+
+def _refused_before_upload(client: FakeClient, config) -> str:
+    with pytest.raises(ConfigError) as raised:
+        submit.submit(client, config)
+    assert _UPLOAD_GERBER not in client.paths()
+    return str(raised.value)
+
+
+def _holiday(client: FakeClient) -> None:
+    client.responses[_ORDER_LIMITS]["data"]["addOrderProhibitTechnologyFlag"] = "yes"
+
+
+class TestLimitsBeforeUpload:
+    def test_each_limit_call_is_made_once_between_the_session_and_upload(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        paths = client.paths()
+        assert paths[: paths.index(_UPLOAD_GERBER)] == _BEFORE_UPLOAD
+        assert all(paths.count(path) == 1 for path in _BEFORE_UPLOAD)
+        assert all(client.bodies(path)[0].keys() == {"_t"} for path in _BEFORE_UPLOAD)
+
+    def test_thickness_the_list_does_not_offer_names_the_offered_ones(
+        self, tmp_path
+    ):
+        client, config = _limited_run(
+            tmp_path, _SIX_LAYERS.replace("thickness = 1.6", "thickness = 0.6")
+        )
+        entries = client.responses[_THICKNESSES]["data"]
+        (six,) = [e for e in entries if e["stencilLayer"] == 6]
+        six["details"][0]["chooseFlag"] = False
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            "pcb.thickness: 0.6 mm is not offered for 6-layer boards; choose one "
+            "of: 0.8, 1.0, 1.2, 1.6, 2.0" in message
+        )
+
+    def test_entries_for_other_materials_and_batch_orders_are_passed_over(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        first = client.responses[_THICKNESSES]["data"][:2]
+        assert [(e["plateType"], e["orderType"]) for e in first] == [(2, "1"), (1, "0")]
+        assert all(e["stencilLayer"] == 4 for e in first)
+
+        assert submit.submit(client, config).ready
+
+    def test_layer_count_the_list_does_not_have_offers_no_thickness(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        entries = client.responses[_THICKNESSES]["data"]
+        client.responses[_THICKNESSES]["data"] = [
+            e for e in entries if e["stencilLayer"] != 4
+        ]
+
+        message = _refused_before_upload(client, config)
+
+        assert "pcb.thickness: JLCPCB offers no thickness for 4-layer boards" in message
+
+    def test_holiday_restrictions_rule_out_0_6_mm(self, tmp_path):
+        # efabb stencilPlyDisabled() (~35601) disables only thicknesses up
+        # to 0.6 mm while they are on.
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace("thickness = 1.6", "thickness = 0.6").replace(
+                '"HASL(with lead)"', '"ENIG"\ngold_thickness = \'1 U"\''
+            ),
+        )
+        _holiday(client)
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            "pcb.thickness: 0.6 mm is not offered while JLCPCB's holiday "
+            "restrictions are on; choose one of: 0.8, 1.0, 1.2, 1.6, 2.0" in message
+        )
+
+    @pytest.mark.parametrize("thickness", [1.2, 1.6])
+    def test_holiday_restrictions_leave_thicker_boards(self, tmp_path, thickness):
+        client, config = _board_run(
+            tmp_path,
+            4,
+            _CONFIG.replace("thickness = 1.6", f"thickness = {thickness}"),
+            stencilPly=thickness,
+        )
+        _holiday(client)
+
+        assert submit.submit(client, config).ready
+
+    def test_holiday_restrictions_rule_out_yellow(self, tmp_path):
+        client, config = _limited_run(tmp_path, _CONFIG.replace('"Green"', '"Yellow"'))
+        _holiday(client)
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            'pcb.color: "Yellow" is not offered while JLCPCB\'s holiday '
+            "restrictions are on; choose another color" in message
+        )
+
+    def test_gold_thickness_switch_off_rules_out_2_u(self, tmp_path):
+        client, config = _limited_run(tmp_path, _SIX_LAYERS)
+        client.responses[_ORDER_LIMITS]["data"]["goldThicknessSwitch"] = False
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            'pcb.gold_thickness: "2 U\\"" needs JLCPCB\'s gold thickness switch, '
+            'which is off; set "1 U\\""' in message
+        )
+
+    def test_gold_thickness_switch_off_takes_1_u(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            6,
+            _SIX_LAYERS.replace("'2 U\"'", "'1 U\"'"),
+            adornPut="ENIG-RoHS",
+            adornBestrow="过孔开窗",
+            goldThickness=1.0,
+        )
+        client.responses[_ORDER_LIMITS]["data"]["goldThicknessSwitch"] = False
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["goldThickness"] == 1
+        assert result.ready
+
+    def test_pcb_quantity_above_jlcpcbs_assembly_maximum_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ASSEMBLY_MAX]["data"]["smtPcbMaxStencilCounts"] = 4
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            "pcb.quantity: JLCPCB assembles orders of at most 4 boards; set 4 or "
+            "fewer" in message
+        )
+
+    @pytest.mark.parametrize("maximum", [None, 0])
+    def test_assembly_maximum_left_unset_sets_no_limit(self, tmp_path, maximum):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ASSEMBLY_MAX]["data"]["smtPcbMaxStencilCounts"] = maximum
+
+        assert submit.submit(client, config).ready
+
+    def test_every_problem_is_named_at_once(self, tmp_path):
+        client, config = _limited_run(tmp_path, _CONFIG.replace('"Green"', '"Yellow"'))
+        _holiday(client)
+        client.responses[_ASSEMBLY_MAX]["data"]["smtPcbMaxStencilCounts"] = 4
+
+        message = _refused_before_upload(client, config)
+
+        assert message.startswith(f"{config.path}:\n")
+        assert "\n  pcb.color: " in message
+        assert "\n  pcb.quantity: " in message
+
+    @pytest.mark.parametrize(
+        ("path", "data", "named"),
+        [
+            (_THICKNESSES, {"stencilLayer": 4}, "thickness list carries no data"),
+            (_ORDER_LIMITS, {"goldThicknessSwitch": "yes"}, "goldThicknessSwitch"),
+            (_ASSEMBLY_MAX, {"smtPcbMaxStencilCounts": "many"}, "smtPcbMaxStencilCounts"),
+        ],
+    )
+    def test_answer_of_another_shape_is_an_error(self, tmp_path, path, data, named):
+        client, config = _clean_run(tmp_path)
+        client.responses[path]["data"] = data
+
+        with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
 
 
 class TestAfterTheDraft:

@@ -1,0 +1,194 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": [
+    {
+      "plateType": 2,
+      "stencilLayer": 4,
+      "orderType": "1",
+      "details": [
+        {
+          "stencilPly": 0.6,
+          "chooseFlag": false
+        },
+        {
+          "stencilPly": 0.8,
+          "chooseFlag": false
+        },
+        {
+          "stencilPly": 1.0,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.2,
+          "chooseFlag": false
+        },
+        {
+          "stencilPly": 1.6,
+          "chooseFlag": false
+        },
+        {
+          "stencilPly": 2.0,
+          "chooseFlag": false
+        }
+      ]
+    },
+    {
+      "plateType": 1,
+      "stencilLayer": 4,
+      "orderType": "0",
+      "details": [
+        {
+          "stencilPly": 0.6,
+          "chooseFlag": false
+        },
+        {
+          "stencilPly": 0.8,
+          "chooseFlag": false
+        },
+        {
+          "stencilPly": 1.0,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.2,
+          "chooseFlag": false
+        },
+        {
+          "stencilPly": 1.6,
+          "chooseFlag": false
+        },
+        {
+          "stencilPly": 2.0,
+          "chooseFlag": false
+        }
+      ]
+    },
+    {
+      "plateType": 1,
+      "stencilLayer": 1,
+      "orderType": "1",
+      "details": [
+        {
+          "stencilPly": 0.6,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 0.8,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.0,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.2,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.6,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 2.0,
+          "chooseFlag": true
+        }
+      ]
+    },
+    {
+      "plateType": 1,
+      "stencilLayer": 2,
+      "orderType": "1",
+      "details": [
+        {
+          "stencilPly": 0.6,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 0.8,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.0,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.2,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.6,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 2.0,
+          "chooseFlag": true
+        }
+      ]
+    },
+    {
+      "plateType": 1,
+      "stencilLayer": 4,
+      "orderType": "1",
+      "details": [
+        {
+          "stencilPly": 0.6,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 0.8,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.0,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.2,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.6,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 2.0,
+          "chooseFlag": true
+        }
+      ]
+    },
+    {
+      "plateType": 1,
+      "stencilLayer": 6,
+      "orderType": "1",
+      "details": [
+        {
+          "stencilPly": 0.6,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 0.8,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.0,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.2,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.6,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 2.0,
+          "chooseFlag": true
+        }
+      ]
+    }
+  ]
+}
