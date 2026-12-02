@@ -339,6 +339,8 @@ _STORAGE_GATE = f"{_CORE}/bomMatchRecordController/checkWhiteList/smt_fixture_st
 _PERMISSIONS = f"{_CORE}/clientAuth/checkWhiteByCodeList"
 _SERVER_CONFIG = "/overseas-basic-data/v1/config/getConfigValueList"
 _ECONOMIC_LIST = f"{_CORE}/order/getSmtOrderConfig"
+_COPPER_SIZE = f"{_CORE}/order/queryPcbConfigProcessLimit"
+_PLATE_SIZE = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
 _RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 
 # A HALSPA run's calls up to the gerber upload: the session check, then the
@@ -349,6 +351,7 @@ _BEFORE_UPLOAD = [
     _ORDER_LIMITS,
     _ASSEMBLY_MAX,
     _THICKNESSES,
+    _COPPER_SIZE,
     _VIA_GATE,
     _STANDARD_GATE,
     _BOTH_SIDES_GATE,
@@ -502,6 +505,11 @@ def _responses(analysis: dict) -> dict:
         _PERMISSIONS: _fixture("gate_heavy_copper"),
         _SERVER_CONFIG: _fixture("copper_restriction"),
         _ECONOMIC_LIST: _fixture("smt_order_config"),
+        _COPPER_SIZE: _fixture("copper_size_limits"),
+        _PLATE_SIZE: [
+            _fixture("plate_size_limit_standard"),
+            _fixture("plate_size_limit_economic"),
+        ],
     }
 
 
@@ -1934,6 +1942,189 @@ class TestEconomicList:
         client.responses[_ECONOMIC_LIST]["data"] = {"stencilLayer": 4}
 
         with pytest.raises(JlcpcbAPIError, match="Economic PCBA list"):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
+def _detected_as(client: FakeClient, length: float, width: float) -> None:
+    detection = _fixture("analysis_gerber_done")
+    detection["data"].update(pcsLength=str(length), pcsWidth=str(width))
+    client.responses[_DETECT] = [detection]
+
+
+def _order_limit(client: FakeClient, **limits) -> None:
+    client.responses[_ORDER_LIMITS]["data"].update(limits)
+
+
+class TestSizeLimits:
+    def test_halspa_passes_every_size_limit(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        assert submit.submit(client, config).ready
+        assert _PLATE_SIZE not in client.paths()
+
+    def test_castellated_holes_on_a_board_with_an_8_mm_side_fail(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "castellated_holes = false",
+                "castellated_holes = true\ncastellated_hole_edges = 1",
+            ),
+        )
+        _detected_as(client, 50, 8)
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            "pcb.castellated_holes: true needs both board sides of 10 mm or more; "
+            "the board is 50 x 8 mm; set false" in message
+        )
+        assert (
+            "files.gerbers: JLCPCB assembles boards of at least 10 mm a side; "
+            "the board is 50 x 8 mm" in message
+        )
+
+    @pytest.mark.parametrize(("length", "width"), [(60, 45), (45, 60), (49.9, 80)])
+    def test_chamfer_below_the_minimum_size_fails(self, tmp_path, length, width):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "gold_fingers = false", 'gold_fingers = true\ngold_finger_chamfer = "45°"'
+            ),
+        )
+        _detected_as(client, length, width)
+
+        assert (
+            'pcb.gold_finger_chamfer: "45°" needs a board of at least 50 x 50 mm; '
+            f'the board is {length:g} x {width:g} mm; set "No"'
+        ) in _refused_before_draft(client, config)
+
+    def test_chamfer_on_a_board_of_the_minimum_size_is_allowed(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "gold_fingers = false", 'gold_fingers = true\ngold_finger_chamfer = "45°"'
+            ),
+        )
+        _detected_as(client, 50, 50)
+        client.responses[_ADD] = JlcpcbAPIError("stop after the checks")
+
+        with pytest.raises(submit.SubmitError):
+            submit.submit(client, config)
+
+        assert _ADD in client.paths()
+
+    @pytest.mark.parametrize(
+        ("key", "limit"),
+        [
+            ("pcb.outer_copper_weight", "outerCopperAndSizeLimit"),
+            ("pcb.inner_copper_weight", "innerCopperAndSizeLimit"),
+        ],
+    )
+    def test_2_oz_copper_above_the_copper_size_limit_fails(self, tmp_path, key, limit):
+        name = key.removeprefix("pcb.")
+        client, config = _limited_run(
+            tmp_path,
+            re.sub(rf"^{name} = .*$", f"{name} = 2", _CONFIG, flags=re.MULTILINE),
+        )
+        client.responses[_COPPER_SIZE]["data"][limit]["stencilSize"] = 255.3
+
+        assert (
+            f"{key}: 2 oz needs both board sides under 255.3 mm; the board is "
+            "255.3 x 194.34 mm; choose a weight under 2 oz"
+        ) in _refused_before_draft(client, config)
+
+    def test_standard_pcba_above_the_standard_maximum_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit(client, smtStandardOrderMaxLength=250)
+
+        assert (
+            'pcba.type: "Standard" takes boards of at most 250 x 460 mm; '
+            "the board is 255.3 x 194.34 mm"
+        ) in _refused_before_draft(client, config)
+
+    def test_board_above_the_economic_maximum_is_not_assembled(self, tmp_path):
+        # efabb ie (~11709) holds Standard to the Economic maximum as well.
+        client, config = _clean_run(tmp_path)
+        _order_limit(client, smtEconomyOrderMaxWidth=190)
+
+        assert (
+            "files.gerbers: JLCPCB assembles boards of at most 570 x 190 mm; "
+            "the board is 255.3 x 194.34 mm"
+        ) in _refused_before_draft(client, config)
+
+    def test_maximum_left_unset_sets_no_limit(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit(
+            client, smtStandardOrderMaxLength=None, smtEconomyOrderMaxWidth=None
+        )
+
+        assert submit.submit(client, config).ready
+
+    def test_board_below_the_minimum_size_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit(client, minLength=260)
+
+        assert (
+            "files.gerbers: JLCPCB makes boards of at least 260 x 3 mm; "
+            "the board is 255.3 x 194.34 mm"
+        ) in _refused_before_draft(client, config)
+
+    def test_panel_by_customer_outside_both_plate_limits_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                'delivery_format = "Single PCB"',
+                'delivery_format = "Panel by Customer"\npanel_columns = 1\n'
+                "panel_rows = 1",
+            ),
+        )
+        # efabb ee (~11697) takes the larger of the two maximum lengths.
+        standard, economic = client.responses[_PLATE_SIZE]
+        standard["data"]["pcbMaxLength"] = 250
+        economic["data"]["pcbMaxLength"] = 240
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            'pcb.delivery_format: JLCPCB assembles "Panel by Customer" panels from '
+            "10 x 10 mm to 250 x 460 mm; the panel is 255.3 x 194.34 mm"
+        ) in message
+        assert [body["pcbAType"] for body in client.bodies(_PLATE_SIZE)] == ["0", "1"]
+
+    def test_panel_by_customer_within_either_plate_limit_passes_them(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                'delivery_format = "Single PCB"',
+                'delivery_format = "Panel by Customer"\npanel_columns = 1\n'
+                "panel_rows = 1",
+            ),
+        )
+        client.responses[_PLATE_SIZE][0]["data"]["pcbMaxLength"] = 250
+        client.responses[_ADD] = JlcpcbAPIError("stop after the checks")
+
+        with pytest.raises(submit.SubmitError):
+            submit.submit(client, config)
+
+        assert _ADD in client.paths()
+
+    def test_every_size_problem_is_named_at_once(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit(client, smtStandardOrderMaxLength=250, minLength=260)
+
+        message = _refused_before_draft(client, config)
+
+        assert message.startswith(f"{config.path}:\n")
+        assert "\n  files.gerbers: JLCPCB makes boards" in message
+        assert '\n  pcba.type: "Standard" takes boards' in message
+
+    def test_answer_of_another_shape_is_an_error_before_upload(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        del client.responses[_COPPER_SIZE]["data"]["outerCopperAndSizeLimit"]
+
+        with pytest.raises(JlcpcbAPIError, match="copper size limits carries no"):
             submit.submit(client, config)
 
         assert _UPLOAD_GERBER not in client.paths()

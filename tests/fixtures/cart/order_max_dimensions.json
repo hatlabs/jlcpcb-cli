@@ -4,6 +4,14 @@
   "message": null,
   "errorCode": null,
   "data": {
+    "minLength": 3,
+    "minWidth": 3,
+    "orderMinHypotenuseSizeX": 50,
+    "orderMinHypotenuseSizeY": 50,
+    "smtEconomyOrderMaxLength": 570,
+    "smtEconomyOrderMaxWidth": 470,
+    "smtStandardOrderMaxLength": 500,
+    "smtStandardOrderMaxWidth": 460,
     "goldThicknessSwitch": true,
     "addOrderProhibitTechnologyFlag": "no"
   }

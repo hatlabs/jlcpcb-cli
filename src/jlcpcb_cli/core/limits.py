@@ -24,6 +24,10 @@ from jlcpcb_cli.core.form_options import JsonValue, Selection, outer_copper_weig
 _HOLIDAY_MAX_THIN = 0.6
 # efabb (~32886): with the gold thickness switch off the form sends 1 U".
 _THIN_GOLD = '1 U"'
+# efabb validateStencilSize (Q, ~11672) and the castellated holes button
+# (~42255-42263): the shortest side, in mm, they take.
+_MIN_ASSEMBLED_SIDE = 10
+_MIN_CASTELLATED_SIDE = 10
 # efabb Ki (~26040) offers 2.5 oz and heavier only to accounts with the heavy
 # copper permission.
 _HEAVY_COPPER = 2.5
@@ -125,6 +129,44 @@ class Size:
     def __str__(self) -> str:
         return f"{self.length_mm:g} x {self.width_mm:g} mm"
 
+    @property
+    def longer(self) -> float:
+        return max(self.length_mm, self.width_mm)
+
+    @property
+    def shorter(self) -> float:
+        return min(self.length_mm, self.width_mm)
+
+    def fits(self, most: "Size") -> bool:
+        """Whether it fits within ``most``, turned as needed; ``most`` gives
+        the longer side as its length."""
+        return self.shorter <= most.width_mm and self.longer <= most.length_mm
+
+
+@dataclass(frozen=True, slots=True)
+class CopperSizeLimit:
+    """Copper of ``copper_oz`` or more needs both sides under ``side_mm``."""
+
+    side_mm: float
+    copper_oz: float
+
+
+@dataclass(frozen=True, slots=True)
+class CopperSizeLimits:
+    """What ``order/queryPcbConfigProcessLimit`` gives the form."""
+
+    outer: CopperSizeLimit
+    inner: CopperSizeLimit
+
+
+@dataclass(frozen=True, slots=True)
+class PlateSizeLimit:
+    """What ``newShoppingCart/getPcbPlateSizeLimit`` gives for a PCBA type:
+    the smallest and largest board, each with the longer side as length."""
+
+    smallest: Size
+    largest: Size
+
 
 @dataclass(frozen=True, slots=True)
 class EconomicEntry:
@@ -142,6 +184,16 @@ class OrderLimits:
     gold_thickness_switch: bool
     # addOrderProhibitTechnologyFlag "yes", kept as form.holiday (~30910).
     holiday: bool
+    # minLength and minWidth: the smallest board efabb checkMinSize (yi,
+    # ~25948) takes.
+    smallest: Size
+    # orderMinHypotenuseSizeY and X: the smallest board a gold finger
+    # chamfer takes.
+    smallest_chamfered: Size
+    # smtEconomyOrderMax* and smtStandardOrderMax*: the largest board each
+    # PCBA type takes, or None for no limit.
+    economic_largest: Size | None
+    standard_largest: Size | None
 
 
 def _quoted(text: str) -> str:
@@ -367,6 +419,111 @@ def economic_problems(
         ]
     board = "this board" if size is None else f"a {size} board"
     return [f'{economic} is not offered for {board}; set "Standard"']
+
+
+def _board(ordered: Size, detected: Size) -> str:
+    board = f"the board is {ordered}"
+    return board if ordered == detected else f"{board} with JLCPCB's edge rails"
+
+
+def assembly_size_problems(
+    order: OrderLimits,
+    plates: Sequence[PlateSizeLimit],
+    detected: Size,
+    s: Selection,
+) -> list[str]:
+    """The board's size against efabb smtSwitch (~12450-12477), which
+    refuses assembly when PCBA is switched on: before edge rails, so on the
+    gerbers' size. ``plates`` holds the plate size limits of both PCBA
+    types, which Panel by Customer needs."""
+    problems = []
+    # efabb Q (~11672-11681).
+    if detected.shorter < _MIN_ASSEMBLED_SIDE:
+        problems.append(
+            f"files.gerbers: JLCPCB assembles boards of at least "
+            f"{_MIN_ASSEMBLED_SIDE} mm a side; the board is {detected}"
+        )
+    # efabb ie (~11709-11722) holds every PCBA type to the Economic limit.
+    economic = order.economic_largest
+    if economic is not None and not detected.fits(economic):
+        problems.append(
+            f"files.gerbers: JLCPCB assembles boards of at most {economic}; "
+            f"the board is {detected}"
+        )
+    # efabb Z and ee (~11692-11702): the smaller of the two smallest boards
+    # and the larger of the two largest.
+    if plates and s["pcb.delivery_format"] == "Panel by Customer":
+        smallest = min(plates, key=lambda p: p.smallest.length_mm).smallest
+        largest = max(plates, key=lambda p: p.largest.length_mm).largest
+        if (
+            detected.shorter < smallest.width_mm
+            or detected.longer < smallest.length_mm
+            or not detected.fits(largest)
+        ):
+            problems.append(
+                'pcb.delivery_format: JLCPCB assembles "Panel by Customer" '
+                f"panels from {smallest} to {largest}; the panel is {detected}"
+            )
+    return problems
+
+
+def board_size_problems(
+    order: OrderLimits,
+    copper: CopperSizeLimits,
+    ordered: Size,
+    detected: Size,
+    s: Selection,
+) -> list[str]:
+    """The size the draft orders, edge rails included, against the form's
+    size limits."""
+    problems = []
+    board = _board(ordered, detected)
+    # efabb checkMinSize (yi, ~25948-25962), checked on submitting (~32372).
+    smallest = order.smallest
+    if ordered.longer < smallest.longer or ordered.shorter < smallest.shorter:
+        problems.append(
+            f"files.gerbers: JLCPCB makes boards of at least {smallest}; {board}"
+        )
+    # efabb (~32250-32276), on submitting. Its Economic check repeats
+    # assembly_size_problems': edge rails are for Standard only.
+    standard = order.standard_largest
+    if s["pcba.type"] == "Standard" and standard is not None and not ordered.fits(standard):
+        problems.append(
+            f'pcba.type: "Standard" takes boards of at most {standard}; {board}'
+        )
+    # efabb castellated holes button (~42255-42263).
+    if s["pcb.castellated_holes"] is True and ordered.shorter < _MIN_CASTELLATED_SIDE:
+        problems.append(
+            "pcb.castellated_holes: true needs both board sides of "
+            f"{_MIN_CASTELLATED_SIDE} mm or more; {board}; set false"
+        )
+    # efabb (~28828-28836) sets a chamfer back to "No" on a smaller board.
+    chamfer = s.get("pcb.gold_finger_chamfer")
+    chamfered = order.smallest_chamfered
+    if chamfer not in (None, "No") and (
+        ordered.shorter < chamfered.width_mm or ordered.longer < chamfered.length_mm
+    ):
+        problems.append(
+            f"pcb.gold_finger_chamfer: {_quoted(str(chamfer))} needs a board of "
+            f'at least {chamfered}; {board}; set "No"'
+        )
+    # efabb fl and gl (~34512-34533) disable copper weights on a large board.
+    for key, limit in (
+        ("pcb.outer_copper_weight", copper.outer),
+        ("pcb.inner_copper_weight", copper.inner),
+    ):
+        weight = s.get(key)
+        if (
+            weight is not None
+            and float(weight) >= limit.copper_oz
+            and ordered.longer >= limit.side_mm
+        ):
+            problems.append(
+                f"{key}: {float(weight):g} oz needs both board sides under "
+                f"{limit.side_mm:g} mm; {board}; choose a weight under "
+                f"{limit.copper_oz:g} oz"
+            )
+    return problems
 
 
 def _thicknesses(values: Sequence[float]) -> str:

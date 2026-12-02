@@ -65,6 +65,8 @@ _GATE_PATHS = {
     ),
 }
 _ECONOMIC_LIST_PATH = f"{_CORE}/order/getSmtOrderConfig"
+_COPPER_SIZE_PATH = f"{_CORE}/order/queryPcbConfigProcessLimit"
+_PLATE_SIZE_PATH = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
 _SERVER_CONFIG_PATH = "/overseas-basic-data/v1/config/getConfigValueList"
 # efabb (~29813): the permission code of heavy copper.
 _HEAVY_COPPER_CODE = "cuprum_thickness_limit"
@@ -456,6 +458,9 @@ class _Answers:
     # The form state the limits judge: the draft template's with the
     # config's options.
     form: Json
+    order: limits.OrderLimits
+    copper: limits.CopperSizeLimits
+    plates: tuple[limits.PlateSizeLimit, ...]
     economic: tuple[limits.EconomicEntry, ...]
 
 
@@ -467,7 +472,15 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     order = _order_limits(client)
     max_boards = _assembly_max(client)
     offered = _offered_thicknesses(client, config)
+    copper = _copper_size_limits(client)
     s = config.options
+    # efabb (~29785) asks for both PCBA types' plate size limits; only Panel
+    # by Customer is judged against them.
+    plates = (
+        tuple(_plate_size_limit(client, pcba_type) for pcba_type in ("0", "1"))
+        if s["pcb.delivery_format"] == "Panel by Customer"
+        else ()
+    )
     open_gates = {gate: _gate_open(client, gate) for gate in limits.gates_needed(s)}
     restricted = limits.copper_restriction_applies(s) and _copper_restricted(client)
     economic = _economic_list(client) if s["pcba.type"] == "Economic" else ()
@@ -486,7 +499,9 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     )
     if problems:
         raise _refused(config, problems)
-    return _Answers(form=form, economic=economic)
+    return _Answers(
+        form=form, order=order, copper=copper, plates=plates, economic=economic
+    )
 
 
 def _check_after_detection(
@@ -496,9 +511,12 @@ def _check_after_detection(
 
     Raises ConfigError naming every problem.
     """
+    s = config.options
     size = limits.Size(detected["lengthMm"], detected["widthMm"])
-    problems = limits.economic_problems(
-        answers.economic, answers.form, config.options, size
+    problems = (
+        limits.assembly_size_problems(answers.order, answers.plates, size, s)
+        + limits.board_size_problems(answers.order, answers.copper, size, size, s)
+        + limits.economic_problems(answers.economic, answers.form, s, size)
     )
     if problems:
         raise _refused(config, problems)
@@ -553,9 +571,56 @@ def _copper_restricted(client: WebClient) -> bool:
 def _order_limits(client: WebClient) -> limits.OrderLimits:
     what = "order limits"
     data = _object(_limit(client, _ORDER_LIMITS_PATH), "data", what)
+
+    def size(length: str, width: str) -> limits.Size:
+        return limits.Size(_number(data, length, what), _number(data, width, what))
+
+    def largest(prefix: str) -> limits.Size | None:
+        # efabb ie and ae (~11709-11735) set no limit when either is null.
+        length, width = f"{prefix}Length", f"{prefix}Width"
+        if _field(data, length, what) is None or _field(data, width, what) is None:
+            return None
+        return size(length, width)
+
     return limits.OrderLimits(
         gold_thickness_switch=_flag(data, "goldThicknessSwitch", what),
         holiday=_text(data, "addOrderProhibitTechnologyFlag", what) == "yes",
+        smallest=size("minLength", "minWidth"),
+        smallest_chamfered=size("orderMinHypotenuseSizeY", "orderMinHypotenuseSizeX"),
+        economic_largest=largest("smtEconomyOrderMax"),
+        standard_largest=largest("smtStandardOrderMax"),
+    )
+
+
+def _copper_size_limits(client: WebClient) -> limits.CopperSizeLimits:
+    what = "copper size limits"
+    data = _object(_limit(client, _COPPER_SIZE_PATH), "data", what)
+
+    def limit(key: str) -> limits.CopperSizeLimit:
+        entry = _object(data, key, what)
+        return limits.CopperSizeLimit(
+            side_mm=_number(entry, "stencilSize", what),
+            copper_oz=_number(entry, "copper", what),
+        )
+
+    return limits.CopperSizeLimits(
+        outer=limit("outerCopperAndSizeLimit"), inner=limit("innerCopperAndSizeLimit")
+    )
+
+
+def _plate_size_limit(client: WebClient, pcba_type: str) -> limits.PlateSizeLimit:
+    what = "plate size limits"
+    response = client.api_get(
+        _PLATE_SIZE_PATH, _stamped({"pcbAType": pcba_type}), host=CART_HOST
+    )
+    data = _object(response, "data", what)
+    return limits.PlateSizeLimit(
+        smallest=limits.Size(
+            _number(data, "pcbMinLength", what), _number(data, "pcbMinWidth", what)
+        ),
+        largest=limits.Size(
+            _number(data, "pcbMaxLength", what), _number(data, "pcbMaxWidth", what)
+        ),
     )
 
 
