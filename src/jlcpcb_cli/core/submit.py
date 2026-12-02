@@ -110,6 +110,9 @@ _EXAMPLE_ORDER = 1
 #   pcbGoods.<_BOARD_WIDTH key>      D.pcsWidth likewise
 #   increaseLength, increaseWidth    what the rails add, in pcbGoods and
 #                                    smtGoodsParam
+#   pcbGoods.laminationLevels        D.gerberFileNameList's names of the job
+#                                    file's copper files, L1 first; [] below
+#                                    4 layers, as efabb ~32904-32907 sends
 # The BOM analysis request takes the growth and the price request's
 # smtGoodRequest the size and growth, as the smt-order page sends the
 # stored draft's.
@@ -130,6 +133,7 @@ _FROM_DETECTION = {
 _BOARD_LENGTH = ("stencilLength", "stencilLengthInch")
 _BOARD_WIDTH = ("stencilWidth", "stencilWidthInch")
 _CUSTOMER_FIELDS = ("customerId", "customerCode")
+_LAYER_SEQUENCE = "laminationLevels"
 
 # The status values the spike observed in BOM analysis lines; any other is a
 # problem.
@@ -220,6 +224,8 @@ class Report(TypedDict):
     defaultedOptions: dict[str, ConfigValue]
     warnings: list[str]
     detected: NotRequired[Detected]
+    # The layer sequence the draft sends, from 4 layers.
+    layerSequence: NotRequired[list[str]]
     orderedSize: NotRequired[OrderedSize]
     draftUrl: NotRequired[str]
     # The read-back's fields for each option sent, defaulted ones included.
@@ -284,12 +290,15 @@ def submit(
     detection = _detect(client, file_id)
     detected = _detected(detection, config)
     report["detected"] = detected
+    sequence = _layer_sequence(detection, config)
+    if sequence:
+        report["layerSequence"] = sequence
     progress("Checking the board against JLCPCB's limits")
     rails = _check_after_detection(client, config, answers, detected, report)
     report["orderedSize"] = OrderedSize(
         lengthMm=rails.ordered.length_mm, widthMm=rails.ordered.width_mm
     )
-    form = _draft_form(config, upload, detection, rails)
+    form = _draft_form(config, upload, detection, rails, sequence)
     draft = _Draft(_draft_url(file_id), report)
     report["draftUrl"] = draft.url
     with draft.step("draft"):
@@ -781,13 +790,56 @@ def _detected(detection: Json, config: ProjectConfig) -> Detected:
     )
 
 
+def _layer_sequence(detection: Json, config: ProjectConfig) -> list[str]:
+    """Detection's name of each copper file the job file lists, L1 first;
+    none below 4 layers.
+
+    Raises ConfigError naming each copper file detection does not list
+    exactly once.
+    """
+    if not config.copper_files:
+        return []
+    what, key = "gerber detection", "gerberFileNameList"
+    listed = detection.get(key)
+    if not isinstance(listed, list) or any(not isinstance(n, str) for n in listed):
+        raise JlcpcbAPIError(f"{what} carries no {key} list of text: {listed!r}")
+    names = [name for name in listed if isinstance(name, str)]
+    sequence: list[str] = []
+    problems: list[str] = []
+    zip_path = config.gerbers.path
+    for layer, copper in enumerate(config.copper_files, 1):
+        # Detection names a file by its folder in the zip, a backslash and
+        # its name.
+        matches = [name for name in names if name.rsplit("\\", 1)[-1] == copper]
+        if len(matches) == 1:
+            sequence += matches
+        elif not matches:
+            problems.append(
+                f"files.gerbers: JLCPCB's gerber detection lists no {copper} in "
+                f"{zip_path}, which the job file names for copper layer {layer}"
+            )
+        else:
+            problems.append(
+                "files.gerbers: JLCPCB's gerber detection lists more than one "
+                f"{copper} in {zip_path}: {', '.join(matches)}"
+            )
+    if problems:
+        raise _refused(config, problems)
+    return sequence
+
+
 def _draft_form(
-    config: ProjectConfig, upload: Json, detection: Json, rails: limits.Rails
+    config: ProjectConfig,
+    upload: Json,
+    detection: Json,
+    rails: limits.Rails,
+    sequence: list[str],
 ) -> Json:
     """The form state ``temp/pcbGoods/add`` takes, as the mapping above says."""
     form = _template(_DRAFT_TEMPLATE)
     goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
     goods.update(config.payload[PCB_GOODS])
+    goods[_LAYER_SEQUENCE] = [*sequence]
     _object(form, SMT_GOODS, _DRAFT_TEMPLATE).update(
         config.payload[SMT_GOODS] | _growth(rails)
     )

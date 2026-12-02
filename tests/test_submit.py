@@ -635,6 +635,11 @@ def _board_run(tmp_path: Path, layers: int, config_text: str, **stored):
     _write_gerbers(config.gerbers.path, layers)
     detection = _fixture("analysis_gerber_done")
     detection["data"]["stencilLayer"] = str(layers)
+    # The fixture lists HALSPA's gerbers, 4 copper layers among them.
+    listed = detection["data"]["gerberFileNameList"]
+    listed += [
+        name for name in (f"gerber\\{c}" for c in _copper(layers)) if name not in listed
+    ]
     client.responses[_DETECT] = [detection]
     client.responses[_READ_BACK]["data"]["pcbGoods"].update(
         stencilLayer=layers, **stored
@@ -1150,6 +1155,121 @@ class TestDraftForm:
         assert [
             v for v in _leaves(form) if _is_placeholder(v) and v not in run_values
         ] == []
+
+
+# Gerber detection's names of HALSPA's copper files, L1 first.
+_HALSPA_SEQUENCE = [
+    "gerber\\HALSPA-panel-CuTop.gtl",
+    "gerber\\HALSPA-panel-inner1.g1",
+    "gerber\\HALSPA-panel-inner2.g2",
+    "gerber\\HALSPA-panel-CuBottom.gbl",
+]
+
+
+def _detection_listing(client: FakeClient, names: object) -> None:
+    detection = _fixture("analysis_gerber_done")
+    detection["data"]["gerberFileNameList"] = names
+    client.responses[_DETECT] = [detection]
+
+
+class TestLayerSequence:
+    def test_halspa_sends_detections_copper_names_in_layer_order(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["laminationLevels"] == _HALSPA_SEQUENCE
+        assert result.report["layerSequence"] == _HALSPA_SEQUENCE
+
+    def test_six_layers_send_six_names_in_layer_order(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            6,
+            _SIX_LAYERS,
+            adornPut="ENIG-RoHS",
+            adornBestrow="过孔开窗",
+            goldThickness=2.0,
+        )
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["laminationLevels"] == [
+            "gerber\\HALSPA-panel-CuTop.gtl",
+            "gerber\\HALSPA-panel-inner1.g1",
+            "gerber\\HALSPA-panel-inner2.g2",
+            "gerber\\HALSPA-panel-inner3.g3",
+            "gerber\\HALSPA-panel-inner4.g4",
+            "gerber\\HALSPA-panel-CuBottom.gbl",
+        ]
+        assert result.ready
+
+    def test_two_layers_send_no_layer_sequence(self, tmp_path):
+        client, config = _board_run(
+            tmp_path, 2, _TWO_LAYERS, insideCuprumThickness=None
+        )
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["laminationLevels"] == []
+        assert "layerSequence" not in result.report
+        assert result.ready
+
+    def test_copper_file_detection_does_not_list_stops_before_the_draft(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        _detection_listing(client, [n for n in _HALSPA_SEQUENCE if "inner2" not in n])
+
+        with pytest.raises(ConfigError) as raised:
+            submit.submit(client, config)
+
+        assert (
+            "files.gerbers: JLCPCB's gerber detection lists no "
+            f"HALSPA-panel-inner2.g2 in {config.gerbers.path}, which the job "
+            "file names for copper layer 3"
+        ) in str(raised.value)
+        assert client.paths() == [*_BEFORE_UPLOAD, _UPLOAD_GERBER, _DETECT]
+
+    def test_copper_file_detection_lists_twice_stops_before_the_draft(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        twice = "panel\\HALSPA-panel-CuTop.gtl"
+        _detection_listing(client, [*_HALSPA_SEQUENCE, twice])
+
+        with pytest.raises(ConfigError) as raised:
+            submit.submit(client, config)
+
+        assert (
+            "files.gerbers: JLCPCB's gerber detection lists more than one "
+            f"HALSPA-panel-CuTop.gtl in {config.gerbers.path}: "
+            f"gerber\\HALSPA-panel-CuTop.gtl, {twice}"
+        ) in str(raised.value)
+        assert client.paths() == [*_BEFORE_UPLOAD, _UPLOAD_GERBER, _DETECT]
+
+    @pytest.mark.parametrize("names", [None, "gerber\\HALSPA-panel-CuTop.gtl", [1]])
+    def test_detection_without_a_list_of_names_stops_before_the_draft(
+        self, tmp_path, names
+    ):
+        client, config = _clean_run(tmp_path)
+        _detection_listing(client, names)
+
+        with pytest.raises(JlcpcbAPIError, match="gerberFileNameList"):
+            submit.submit(client, config)
+
+        assert _ADD not in client.paths()
+
+    def test_failing_draft_still_reports_the_sequence(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ADD] = JlcpcbAPIError("JLCPCB refused the draft")
+
+        error = _submit_error(client, config)
+
+        assert error.step == "draft"
+        assert error.report["layerSequence"] == _HALSPA_SEQUENCE
 
 
 class TestBuildTime:
