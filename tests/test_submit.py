@@ -684,6 +684,115 @@ class TestCleanRun:
             "pcbGoods.testProduct": "2"
         }
 
+    def test_values_other_than_the_templates_reach_draft_and_read_back(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(
+            _CONFIG.replace('"Industrial/Consumer electronics"', '"Medical"')
+            .replace(
+                'different_design = 1\ndelivery_format = "Single PCB"\n',
+                'different_design = 2\ndelivery_format = "Panel by Customer"\n'
+                "panel_columns = 1\npanel_rows = 1\n",
+            )
+            .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
+            .replace(
+                "gold_fingers = false\n",
+                'gold_fingers = false\nelectrical_test = "E-Test Fixture"\n'
+                'remark = "Two designs"\n',
+            )
+            .replace(
+                "confirm_parts_placement = false\n",
+                "confirm_parts_placement = true\n"
+                "parts_placement_auto_confirm = false\n"
+                "stencil_storage = true\nfixture_storage = true\n",
+            )
+        )
+        data = client.responses[_READ_BACK]["data"]
+        data["pcbGoods"].update(
+            orderProductType=3,
+            stencilNumber=2,
+            customerSestencilType=2,
+            adornPut="ENIG-RoHS",
+            goldThickness=2.0,
+            testProduct="6",
+            orderRemark="Two designs",
+        )
+        data["smtGoodsCache"].update(
+            confirmFile=True,
+            autoConfirmDfmFlag=False,
+            steelBackOrderFlag=True,
+            fixtureBackOrderFlag=True,
+        )
+
+        result = submit.submit(client, load_project_config(config.path))
+
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
+        assert {
+            k: goods[k]
+            for k in (
+                "orderProductType",
+                "stencilNumber",
+                "inputStencilNumber",
+                "goldThickness",
+                "impedanceFlag",
+                "flyingTest",
+                "testProduct",
+                "remark",
+                "orderRemark",
+                "autoConfirmDfmFlag",
+                "steelBackOrderFlag",
+                "fixtureBackOrderFlag",
+            )
+        } == {
+            "orderProductType": 3,
+            "stencilNumber": 2,
+            "inputStencilNumber": None,
+            "goldThickness": 2,
+            "impedanceFlag": "no",
+            "flyingTest": 6,
+            "testProduct": 6,
+            "remark": "Two designs",
+            "orderRemark": "Two designs",
+            "autoConfirmDfmFlag": False,
+            "steelBackOrderFlag": True,
+            "fixtureBackOrderFlag": True,
+        }
+        stored = result.report["storedOptions"]
+        assert {
+            key: stored[key]
+            for key in (
+                "pcb.product_type",
+                "pcb.different_design",
+                "pcb.gold_thickness",
+                "pcb.specify_stackup",
+                "pcb.electrical_test",
+                "pcb.remark",
+                "pcba.parts_placement_auto_confirm",
+                "pcba.stencil_storage",
+                "pcba.fixture_storage",
+            )
+        } == {
+            "pcb.product_type": {"pcbGoods.orderProductType": 3},
+            "pcb.different_design": {"pcbGoods.stencilNumber": 2},
+            "pcb.gold_thickness": {"pcbGoods.goldThickness": 2.0},
+            "pcb.specify_stackup": {
+                "pcbGoods.impedanceFlag": "no",
+                "pcbGoods.impedanceTemplateCode": None,
+            },
+            "pcb.electrical_test": {"pcbGoods.testProduct": "6"},
+            "pcb.remark": {"pcbGoods.orderRemark": "Two designs"},
+            "pcba.parts_placement_auto_confirm": {
+                "smtGoodsCache.autoConfirmDfmFlag": False
+            },
+            "pcba.stencil_storage": {"smtGoodsCache.steelBackOrderFlag": True},
+            "pcba.fixture_storage": {"smtGoodsCache.fixtureBackOrderFlag": True},
+        }
+        assert result.report["defaultedOptions"] == {}
+        assert result.report["warnings"] == []
+        assert result.ready
+
     def test_report_describes_the_config_and_its_files(self, tmp_path):
         client, config = _clean_run(tmp_path)
         bom = config.bom.path
