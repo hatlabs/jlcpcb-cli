@@ -991,6 +991,48 @@ class TestBomRequests:
         assert analysis["smtGoodsParam"]["steelBackOrderFlag"] is True
         assert result.ready
 
+    def _confirming_run(self, tmp_path, auto_confirm: str):
+        """A clean run that confirms parts placement before production."""
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(
+            _CONFIG.replace(
+                "confirm_parts_placement = false\n",
+                f"confirm_parts_placement = true\n{auto_confirm}",
+            )
+        )
+        stored = client.responses[_READ_BACK]["data"]["smtGoodsCache"]
+        stored["confirmFile"] = True
+        return client, load_project_config(config.path), stored
+
+    def test_analysis_sends_the_drafts_auto_confirm_box(self, tmp_path):
+        client, config, stored = self._confirming_run(
+            tmp_path, "parts_placement_auto_confirm = false\n"
+        )
+        stored["autoConfirmDfmFlag"] = False
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        (analysis,) = client.bodies(_RESULT)
+        assert form["pcbGoods"]["autoConfirmDfmFlag"] is False
+        assert "autoConfirmDfmFlag" not in form["smtGoodsParam"]
+        assert analysis["smtGoodsParam"]["autoConfirmDfmFlag"] is False
+        assert result.report["storedOptions"]["pcba.parts_placement_auto_confirm"] == {
+            "smtGoodsCache.autoConfirmDfmFlag": False
+        }
+        assert result.ready
+
+    def test_left_out_auto_confirm_box_confirms_automatically(self, tmp_path):
+        client, config, _ = self._confirming_run(tmp_path, "")
+
+        result = submit.submit(client, config)
+
+        (analysis,) = client.bodies(_RESULT)
+        assert analysis["smtGoodsParam"]["autoConfirmDfmFlag"] is True
+        defaulted = result.report["defaultedOptions"]
+        assert defaulted["pcba.parts_placement_auto_confirm"] is True
+        assert result.ready
+
     def test_stock_check_sends_each_selected_part_once(self, tmp_path):
         client, config = _clean_run(tmp_path)
 

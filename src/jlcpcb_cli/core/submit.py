@@ -275,6 +275,7 @@ def submit(
             bom_no=bom_no,
             cpl_no=cpl_no,
             build_time=goods["achieveDate"],
+            auto_confirm=goods["autoConfirmDfmFlag"],
         )
         lines = _bom_lines(analysis.result)
     with draft.step("read-back"):
@@ -550,6 +551,7 @@ def _analyse(
     bom_no: str,
     cpl_no: str,
     build_time: JsonValue,
+    auto_confirm: JsonValue,
 ) -> _Analysis:
     """Run JLCPCB's BOM matching on the uploaded BOM and CPL.
 
@@ -576,10 +578,17 @@ def _analyse(
     body = _template(_ANALYSIS_TEMPLATE)
     body["fileAccessId"] = file_id
     sent = _object(body, SMT_GOODS, _ANALYSIS_TEMPLATE)
+    # The smt-order page's bundle cdcad91d846a50f33bee.js (~4083) sends the
+    # draft's autoConfirmDfmFlag, which the draft request carries only in
+    # pcbGoods.
     sent.update(
         config.payload[SMT_GOODS]
         | files
-        | {"bomParsingTaskId": task_id, "pcbAchieveTime": build_time}
+        | {
+            "bomParsingTaskId": task_id,
+            "pcbAchieveTime": build_time,
+            "autoConfirmDfmFlag": auto_confirm,
+        }
     )
     problems: list[BomProblem] = []
     try:

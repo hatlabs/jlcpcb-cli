@@ -590,6 +590,22 @@ OPTIONS: tuple[Option, ...] = (
         Choices({False: _pcba(confirmFile=False), True: _pcba(confirmFile=True)}),
         changes_board=False,
     ),
+    # efabb: Confirm Parts Placement's Yes opens a dialog whose "Do not
+    # confirm automatically" box sets autoConfirmDfmFlag to its negation
+    # (~10919-10928). The draft request sends the flag only in pcbGoods
+    # (~33066-33094); without the dialog it is the template's true.
+    Option(
+        "pcba.parts_placement_auto_confirm",
+        Choices({flag: _pcb(autoConfirmDfmFlag=flag) for flag in (False, True)}),
+        when=Condition(
+            ("pcba.confirm_parts_placement",),
+            lambda s: s["pcba.confirm_parts_placement"] is True,
+            "pcba.confirm_parts_placement is true",
+            _pcb(autoConfirmDfmFlag=True),
+        ),
+        changes_board=False,
+        default=True,
+    ),
     # efabb Stencil Storage and Fixture Storage buttons (~13712, ~13772). The
     # template sends both flags in pcbGoods and smtGoodsParam.
     Option(

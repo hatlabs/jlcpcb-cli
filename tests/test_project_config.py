@@ -93,6 +93,7 @@ _HALSPA_PCB_GOODS = {
     "locaitonHole": "yes",
     "fiducials": "yes",
     "confirmFile": False,
+    "autoConfirmDfmFlag": True,
     "steelBackOrderFlag": False,
     "fixtureBackOrderFlag": False,
 }
@@ -1073,6 +1074,37 @@ class TestRemark:
         config["pcb"]["remark"] = 5
 
         assert _problems(tmp_path, config) == ["pcb.remark: 5 is not a string"]
+
+
+class TestPartsPlacement:
+    def test_left_out_box_confirms_automatically(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["confirm_parts_placement"] = True
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["autoConfirmDfmFlag"] is True
+        assert "pcba.parts_placement_auto_confirm" in loaded.defaulted
+
+    def test_ticked_box_is_sent_only_in_pcb_goods(self, tmp_path):
+        config = _halspa()
+        config["pcba"].update(
+            confirm_parts_placement=True, parts_placement_auto_confirm=False
+        )
+
+        payload = load_project_config(_project(tmp_path, config)).payload
+
+        assert payload["pcbGoods"]["autoConfirmDfmFlag"] is False
+        assert "autoConfirmDfmFlag" not in payload["smtGoodsParam"]
+
+    def test_box_is_rejected_without_confirming_placements(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["parts_placement_auto_confirm"] = False
+
+        assert _problems(tmp_path, config) == [
+            "pcba.parts_placement_auto_confirm: applies only when "
+            "pcba.confirm_parts_placement is true"
+        ]
 
 
 _STORAGE = pytest.mark.parametrize(
