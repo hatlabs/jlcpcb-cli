@@ -11,7 +11,9 @@ with the recording's identifiers removed; the run writes its own in.
 """
 
 import hashlib
+import html
 import json
+import re
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -67,6 +69,7 @@ _GATE_PATHS = {
 _ECONOMIC_LIST_PATH = f"{_CORE}/order/getSmtOrderConfig"
 _COPPER_SIZE_PATH = f"{_CORE}/order/queryPcbConfigProcessLimit"
 _PLATE_SIZE_PATH = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
+_ORDER_LIMIT_CHECK_PATH = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
 _SERVER_CONFIG_PATH = "/overseas-basic-data/v1/config/getConfigValueList"
 # efabb (~29813): the permission code of heavy copper.
 _HEAVY_COPPER_CODE = "cuprum_thickness_limit"
@@ -87,6 +90,7 @@ _DETECTING, _DETECTED = "timeout", "ok"
 _ANALYSED = 4
 # bomCpl/analyze/result's answer when the BOM lacks designators the CPL places.
 _DESIGNATORS_MISSING = 605
+_TAG = re.compile(r"<[^>]*>")
 # efabb ba() (~27349): an example order, as the template's orderType
 # "example" is, takes the thickness list's entries of orderType 1.
 _EXAMPLE_ORDER = 1
@@ -270,7 +274,8 @@ def submit(
     detection = _detect(client, file_id)
     detected = _detected(detection, config)
     report["detected"] = detected
-    _check_after_detection(config, answers, detected)
+    progress("Checking the board against JLCPCB's limits")
+    _check_after_detection(client, config, answers, detected, report)
     form = _draft_form(config, upload, detection, detected)
     draft = _Draft(_draft_url(file_id), report)
     report["draftUrl"] = draft.url
@@ -505,21 +510,54 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
 
 
 def _check_after_detection(
-    config: ProjectConfig, answers: _Answers, detected: Detected
+    client: WebClient,
+    config: ProjectConfig,
+    answers: _Answers,
+    detected: Detected,
+    report: Report,
 ) -> None:
-    """Stage C: the board's size against JLCPCB's limits.
+    """Stage C: the board's size against JLCPCB's limits, and JLCPCB's
+    check of the order, whose tips the form shows as warnings.
 
     Raises ConfigError naming every problem.
     """
     s = config.options
     size = limits.Size(detected["lengthMm"], detected["widthMm"])
+    check = _order_limit_check(
+        client, limits.order_limit_check_request(answers.form, size)
+    )
+    report["warnings"] += limits.order_limit_warnings(check, s)
     problems = (
         limits.assembly_size_problems(answers.order, answers.plates, size, s)
         + limits.board_size_problems(answers.order, answers.copper, size, size, s)
         + limits.economic_problems(answers.economic, answers.form, s, size)
+        + limits.order_limit_problems(check, s)
     )
     if problems:
         raise _refused(config, problems)
+
+
+def _order_limit_check(client: WebClient, body: Json) -> limits.OrderLimitCheck:
+    what = "order limit check"
+    response = client.api_post(_ORDER_LIMIT_CHECK_PATH, body, host=CART_HOST)
+    data = _object(response, "data", what)
+    tips = data.get("tips")
+    if tips is not None and not isinstance(tips, str):
+        raise JlcpcbAPIError(f"{what} carries tips that are not text: {tips!r}")
+    listed = data.get("limitSmtProductType") or []
+    if not isinstance(listed, list) or any(not isinstance(t, str) for t in listed):
+        raise JlcpcbAPIError(
+            f"{what} carries a limitSmtProductType that is not a list of text: "
+            f"{listed!r}"
+        )
+    ruled_out = tuple(t for t in listed if isinstance(t, str))
+    # The form renders the tips as HTML (~27900).
+    text = " ".join(html.unescape(_TAG.sub(" ", tips)).split()) if tips else ""
+    return limits.OrderLimitCheck(
+        status=_text(data, "checkStatus", what),
+        tips=text or None,
+        ruled_out=ruled_out,
+    )
 
 
 def _economic_list(client: WebClient) -> tuple[limits.EconomicEntry, ...]:

@@ -1,0 +1,11 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": {
+    "checkStatus": "0",
+    "tips": null,
+    "limitSmtProductType": null
+  }
+}

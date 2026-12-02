@@ -341,6 +341,7 @@ _SERVER_CONFIG = "/overseas-basic-data/v1/config/getConfigValueList"
 _ECONOMIC_LIST = f"{_CORE}/order/getSmtOrderConfig"
 _COPPER_SIZE = f"{_CORE}/order/queryPcbConfigProcessLimit"
 _PLATE_SIZE = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
+_ORDER_LIMIT_CHECK = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
 _RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 
 # A HALSPA run's calls up to the gerber upload: the session check, then the
@@ -363,6 +364,7 @@ _RECORDED_FLOW = [
     _UPLOAD_GERBER,
     _DETECT,
     _DETECT,
+    _ORDER_LIMIT_CHECK,
     _ADD,
     _UPLOAD_BOM_CPL,
     _UPLOAD_BOM_CPL,
@@ -510,6 +512,7 @@ def _responses(analysis: dict) -> dict:
             _fixture("plate_size_limit_standard"),
             _fixture("plate_size_limit_economic"),
         ],
+        _ORDER_LIMIT_CHECK: _fixture("smt_order_limit_check"),
     }
 
 
@@ -977,15 +980,16 @@ class TestCleanRun:
             ("Checking the order against JLCPCB's limits", 1),
             ("Uploading gerbers", before),
             ("Waiting for gerber detection", before + 1),
-            (f"Making the assembly draft at {_DRAFT_URL}", before + 3),
-            ("Draft made", before + 4),
-            ("Uploading the BOM", before + 4),
-            ("Uploading the CPL", before + 5),
-            ("Waiting for BOM matching", before + 6),
-            ("Reading back the stored options", before + 11),
-            ("Checking the BOM", before + 12),
-            ("Checking stock", before + 12),
-            ("Getting the price", before + 13),
+            ("Checking the board against JLCPCB's limits", before + 3),
+            (f"Making the assembly draft at {_DRAFT_URL}", before + 4),
+            ("Draft made", before + 5),
+            ("Uploading the BOM", before + 5),
+            ("Uploading the CPL", before + 6),
+            ("Waiting for BOM matching", before + 7),
+            ("Reading back the stored options", before + 12),
+            ("Checking the BOM", before + 13),
+            ("Checking stock", before + 13),
+            ("Getting the price", before + 14),
         ]
 
 
@@ -2128,6 +2132,137 @@ class TestSizeLimits:
             submit.submit(client, config)
 
         assert _UPLOAD_GERBER not in client.paths()
+
+
+def _order_limit_check(client: FakeClient, status: str, tips, ruled_out) -> None:
+    client.responses[_ORDER_LIMIT_CHECK]["data"] = {
+        "checkStatus": status,
+        "tips": tips,
+        "limitSmtProductType": ruled_out,
+    }
+
+
+_TIPS = "<p>Assembly of <b>this order</b> is paused &amp; resumes on 1 March.</p>"
+_TIPS_TEXT = "Assembly of this order is paused & resumes on 1 March."
+
+
+class TestOrderLimitCheck:
+    def test_request_is_built_as_the_form_builds_it(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert client.bodies(_ORDER_LIMIT_CHECK) == [
+            {
+                "achieveTime": 72,
+                "maxStencilCounts": 5,
+                "pcbAdornColor": "Green",
+                "pcbAdornPut": "HASL(with lead)",
+                "pcbPlateType": "1",
+                "pcbStencilLayer": "4",
+                "pcbThicknessType": "1.6",
+                "cuprumThickness": "1",
+                "adornBestrow": 3,
+                "insideCuprumThickness": 0.5,
+                "panelLength": 255.3,
+                "panelWidth": 194.34,
+            }
+        ]
+
+    def test_two_layer_request_sends_the_forms_inner_copper(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+
+        submit.submit(client, config)
+
+        (body,) = client.bodies(_ORDER_LIMIT_CHECK)
+        assert body["insideCuprumThickness"] == 0.5
+        assert body["cuprumThickness"] == "2.5"
+        assert body["pcbStencilLayer"] == "2"
+
+    def test_whole_thickness_is_sent_as_javascript_writes_it(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            4,
+            _CONFIG.replace("thickness = 1.6", "thickness = 2.0"),
+            stencilPly=2.0,
+        )
+
+        submit.submit(client, config)
+
+        (body,) = client.bodies(_ORDER_LIMIT_CHECK)
+        assert body["pcbThicknessType"] == "2"
+
+    def test_no_assembly_fails_after_detection_with_the_tip_as_text(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit_check(client, "2", _TIPS, None)
+
+        assert (
+            f"pcba.type: JLCPCB does not assemble this order now: {_TIPS_TEXT}"
+        ) in _refused_before_draft(client, config)
+
+    def test_economic_ruled_out_fails_naming_standard(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        _order_limit_check(client, "3", _TIPS, ["1"])
+
+        assert (
+            f'pcba.type: JLCPCB rules out "Economic" for this order: {_TIPS_TEXT}; '
+            'set "Standard"'
+        ) in _refused_before_draft(client, config)
+
+    def test_economic_ruled_out_is_a_warning_for_standard(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _order_limit_check(client, "3", _TIPS, ["1"])
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["warnings"] == [
+            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}"
+        ]
+
+    def test_standard_ruled_out_is_only_a_warning(self, tmp_path):
+        # efabb (~27929) sets isCanStandard, which leaves the Standard button
+        # enabled.
+        client, config = _clean_run(tmp_path)
+        _order_limit_check(client, "3", _TIPS, ["0"])
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["warnings"] == [
+            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}"
+        ]
+
+    @pytest.mark.parametrize(("ruled_out", "warned"), [(["0"], True), (["1"], False)])
+    def test_tips_for_a_type_are_warnings_for_that_type(
+        self, tmp_path, ruled_out, warned
+    ):
+        client, config = _clean_run(tmp_path)
+        _order_limit_check(client, "1", _TIPS, ruled_out)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert bool(result.report["warnings"]) is warned
+
+    @pytest.mark.parametrize(
+        ("data", "named"),
+        [
+            ({"checkStatus": 0}, "checkStatus"),
+            ({"checkStatus": "0", "tips": 5}, "tips"),
+            ({"checkStatus": "3", "limitSmtProductType": "1"}, "limitSmtProductType"),
+        ],
+    )
+    def test_answer_of_another_shape_is_an_error_before_the_draft(
+        self, tmp_path, data, named
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ORDER_LIMIT_CHECK]["data"] = data
+
+        with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _ADD not in client.paths()
 
 
 class TestHeavyCopperRestriction:

@@ -177,6 +177,17 @@ class EconomicEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class OrderLimitCheck:
+    """What ``shoppingCart/smtOrderLimitCheck`` answers for an order."""
+
+    status: str
+    # JLCPCB's tips, as text.
+    tips: str | None
+    # The pcbAType values it rules out, as text.
+    ruled_out: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class OrderLimits:
     """What ``order/getOrderMaxDimensions`` gives the form."""
 
@@ -524,6 +535,82 @@ def board_size_problems(
                 f"{limit.copper_oz:g} oz"
             )
     return problems
+
+
+# efabb La() (~27587-27618) reads the form state's inner copper, which
+# below 4 layers keeps the 0.5 oz it starts with; the browser sent 0.5 for
+# 2- and 6-layer boards alike.
+_FORM_INNER_COPPER = 0.5
+# efabb (~27894-27935): checkStatus "1" shows tips for the PCBA types it
+# lists, "2" refuses assembly and "3" shows tips and rules out the types
+# limitSmtProductType lists.
+_TIPS_FOR_TYPES = "1"
+_NO_ASSEMBLY = "2"
+_TYPE_RULED_OUT = "3"
+_PCBA_TYPES = {"Economic": "1", "Standard": "0"}
+
+
+def _js_number(value: JsonValue) -> int | float:
+    """JavaScript's Number(value), integral values as int; NaN as 0."""
+    number = float(_number_or_zero(js_string(value)))
+    return int(number) if number.is_integer() else number
+
+
+def order_limit_check_request(
+    form: Mapping[str, JsonValue], ordered: Size
+) -> dict[str, JsonValue]:
+    """The body efabb La() (~27587-27618) builds from the form state, with
+    the panel as ordered."""
+    inner = form.get("insideCuprumThickness")
+    return {
+        "achieveTime": form.get("achieveDate"),
+        "maxStencilCounts": _parse_int(js_string(form.get("stencilCounts"))),
+        "pcbAdornColor": js_string(form.get("adornColor")),
+        "pcbAdornPut": js_string(form.get("adornPut")),
+        "pcbPlateType": js_string(_js_number(form.get("plateType"))),
+        "pcbStencilLayer": js_string(_js_number(form.get("stencilLayer"))),
+        "pcbThicknessType": js_string(_js_number(form.get("stencilPly"))),
+        "cuprumThickness": js_string(form.get("cuprumThickness")),
+        "adornBestrow": _js_number(form.get("adornBestrow")),
+        "insideCuprumThickness": _js_number(
+            _FORM_INNER_COPPER if inner is None else inner
+        ),
+        "panelLength": _js_number(ordered.length_mm),
+        "panelWidth": _js_number(ordered.width_mm),
+    }
+
+
+def _economic_ruled_out(check: OrderLimitCheck, s: Selection) -> bool:
+    # efabb (~27931): only a list of Economic alone sets isCanSmt false.
+    return (
+        check.status == _TYPE_RULED_OUT
+        and ",".join(check.ruled_out) == _PCBA_TYPES["Economic"]
+        and s["pcba.type"] == "Economic"
+    )
+
+
+def order_limit_problems(check: OrderLimitCheck, s: Selection) -> list[str]:
+    tips = f": {check.tips}" if check.tips else ""
+    if check.status == _NO_ASSEMBLY:
+        # efabb smtSwitch (~12457) then switches PCBA off.
+        return [f"pcba.type: JLCPCB does not assemble this order now{tips}"]
+    if _economic_ruled_out(check, s):
+        return [
+            f'pcba.type: JLCPCB rules out "Economic" for this order{tips}; '
+            'set "Standard"'
+        ]
+    return []
+
+
+def order_limit_warnings(check: OrderLimitCheck, s: Selection) -> list[str]:
+    """The tips the form shows without refusing the order."""
+    shown = check.status == _TYPE_RULED_OUT or (
+        check.status == _TIPS_FOR_TYPES
+        and _PCBA_TYPES[str(s["pcba.type"])] in check.ruled_out
+    )
+    if not check.tips or not shown or order_limit_problems(check, s):
+        return []
+    return [f"pcba.type: JLCPCB notes for this order: {check.tips}"]
 
 
 def _thicknesses(values: Sequence[float]) -> str:
