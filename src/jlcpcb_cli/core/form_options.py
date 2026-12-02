@@ -822,8 +822,18 @@ READBACK: dict[str, Readback] = {
     f"{PCB_GOODS}.isAddCustomerCode": Readback(
         Stored.RECODED, f"{PCB_GOODS}.isAddCustomerCode", {"no": "nocode"}
     ),
+    # Codes from drafts replayed on 2026-12-02. Value 2 has the same code at
+    # 6 layers, where the form labels it Epoxy Filled & Untented.
     f"{PCB_GOODS}.adornBestrow": Readback(
-        Stored.RECODED, f"{PCB_GOODS}.adornBestrow", {3: "过孔塞油"}
+        Stored.RECODED,
+        f"{PCB_GOODS}.adornBestrow",
+        {
+            1: "过孔盖油",
+            2: "过孔开窗",
+            3: "过孔塞油",
+            4: "过孔塞树脂",
+            5: "过孔塞铜浆",
+        },
     ),
     f"{PCB_GOODS}.goodsType": Readback(
         Stored.RECODED, f"{PCB_GOODS}.goodsType", {4: 1}

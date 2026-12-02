@@ -500,6 +500,19 @@ def _submit_error(client: FakeClient, config) -> submit.SubmitError:
     return raised.value
 
 
+def _board_run(tmp_path: Path, layers: int, config_text: str, **stored):
+    """A clean run of another board: its config, layer count and stored fields."""
+    client, config = _clean_run(tmp_path)
+    config.path.write_text(config_text)
+    detection = _fixture("analysis_gerber_done")
+    detection["data"]["stencilLayer"] = str(layers)
+    client.responses[_DETECT] = [detection]
+    client.responses[_READ_BACK]["data"]["pcbGoods"].update(
+        stencilLayer=layers, **stored
+    )
+    return client, load_project_config(config.path)
+
+
 class TestCleanRun:
     def test_ends_at_a_ready_draft_with_the_report(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -1141,6 +1154,42 @@ class TestAfterTheDraft:
         assert "pcb.via_covering" in message
         assert 'sent 3, stored as "\u8fc7\u5b54\u585e\u6cb9"' in message
         assert 'JLCPCB stored "other"' in message
+
+    def test_tented_vias_on_two_layers_are_checked(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            2,
+            _CONFIG.replace("layers = 4", "layers = 2")
+            .replace("inner_copper_weight = 0.5\n", "")
+            .replace('"Plugged"', '"Tented"'),
+            insideCuprumThickness=None,
+            adornBestrow="\u8fc7\u5b54\u76d6\u6cb9",
+        )
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["warnings"] == []
+
+    def test_epoxy_filled_untented_vias_on_six_layers_are_checked(self, tmp_path):
+        # Both HASL finishes are refused from 6 layers.
+        client, config = _board_run(
+            tmp_path,
+            6,
+            _CONFIG.replace("layers = 4", "layers = 6")
+            .replace('"HASL(with lead)"', '"ENIG"')
+            .replace('"Plugged"', '"Epoxy Filled & Untented"'),
+            adornPut="ENIG-RoHS",
+            adornBestrow="\u8fc7\u5b54\u5f00\u7a97",
+        )
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["warnings"] == []
+        assert result.report["storedOptions"]["pcb.via_covering"] == {
+            "pcbGoods.adornBestrow": "\u8fc7\u5b54\u5f00\u7a97"
+        }
 
     def test_read_back_without_the_assembly_section_is_an_error(self, tmp_path):
         client, config = _clean_run(tmp_path)
