@@ -160,6 +160,10 @@ class Option:
     key: str
     values: Choices | Count | AssemblyQuantity
     when: Condition | None = None
+    # Whether it changes the board or what is delivered: a stored field of
+    # such an option that the read-back cannot check fails the run; one of
+    # any other option is a warning.
+    changes_board: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -448,10 +452,12 @@ OPTIONS: tuple[Option, ...] = (
             _pcba(fiducials="no"),
         ),
     ),
-    # efabb ConfirmPartsPlacement buttons (i18n_shared_411): confirmFile.
+    # efabb ConfirmPartsPlacement buttons (i18n_shared_411): confirmFile. It
+    # chooses the order's workflow, not the board.
     Option(
         "pcba.confirm_parts_placement",
         Choices({False: _pcba(confirmFile=False), True: _pcba(confirmFile=True)}),
+        changes_board=False,
     ),
 )
 
