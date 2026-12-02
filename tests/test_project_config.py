@@ -447,14 +447,14 @@ class TestConditionalOptions:
 
         assert "pcb.inner_copper_weight" in _load_error(tmp_path, config)
 
-    def test_two_layer_board_sends_the_form_default_inner_copper(self, tmp_path):
+    def test_two_layer_board_sends_no_inner_copper(self, tmp_path):
         config = _halspa()
         config["pcb"]["layers"] = 2
         del config["pcb"]["inner_copper_weight"]
 
         loaded = load_project_config(_project(tmp_path, config))
 
-        assert loaded.payload["pcbGoods"]["insideCuprumThickness"] == 0.5
+        assert loaded.payload["pcbGoods"]["insideCuprumThickness"] is None
 
     def test_dependent_of_an_invalid_option_is_not_judged(self, tmp_path):
         config = _halspa()

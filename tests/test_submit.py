@@ -790,6 +790,27 @@ class TestDraftForm:
         for section, fields in config.payload.items():
             assert {k: form[section][k] for k in fields} == fields
 
+    def test_board_below_four_layers_sends_no_inner_copper(self, tmp_path):
+        # The template holds 0.5, which temp/pcbGoods/add refuses below 4
+        # layers; JLCPCB stores the null the form sends.
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(
+            _CONFIG.replace("layers = 4", "layers = 2").replace(
+                "inner_copper_weight = 0.5\n", ""
+            )
+        )
+        detection = _fixture("analysis_gerber_done")
+        detection["data"]["stencilLayer"] = "2"
+        client.responses[_DETECT] = [detection]
+        stored = client.responses[_READ_BACK]["data"]["pcbGoods"]
+        stored.update(stencilLayer=2, insideCuprumThickness=None)
+
+        result = submit.submit(client, load_project_config(config.path))
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["insideCuprumThickness"] is None
+        assert result.ready
+
     def test_keeps_the_forms_default_build_time(self, tmp_path):
         goods = self._form(tmp_path)["pcbGoods"]
 
