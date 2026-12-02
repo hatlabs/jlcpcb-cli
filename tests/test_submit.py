@@ -337,7 +337,7 @@ inner_copper_weight = 0.5
 via_covering = "Plugged"
 mark_on_pcb = "Remove Mark"
 castellated_holes = false
-impedance_control = false
+specify_stackup = false
 gold_fingers = false
 
 [pcba]
@@ -809,9 +809,9 @@ class TestDraftForm:
         # layers; JLCPCB stores the null the form sends.
         client, config = _clean_run(tmp_path)
         config.path.write_text(
-            _CONFIG.replace("layers = 4", "layers = 2").replace(
-                "inner_copper_weight = 0.5\n", ""
-            )
+            _CONFIG.replace("layers = 4", "layers = 2")
+            .replace("inner_copper_weight = 0.5\n", "")
+            .replace("specify_stackup = false\n", "")
         )
         detection = _fixture("analysis_gerber_done")
         detection["data"]["stencilLayer"] = "2"
@@ -1162,6 +1162,7 @@ class TestAfterTheDraft:
             2,
             _CONFIG.replace("layers = 4", "layers = 2")
             .replace("inner_copper_weight = 0.5\n", "")
+            .replace("specify_stackup = false\n", "")
             .replace('"Plugged"', '"Tented"'),
             insideCuprumThickness=None,
             adornBestrow="\u8fc7\u5b54\u76d6\u6cb9",

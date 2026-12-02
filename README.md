@@ -156,7 +156,7 @@ inner_copper_weight = 0.5
 via_covering = "Plugged"
 mark_on_pcb = "Remove Mark"
 castellated_holes = false
-impedance_control = false
+specify_stackup = false
 gold_fingers = false
 
 [pcba]

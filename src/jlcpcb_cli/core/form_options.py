@@ -202,6 +202,8 @@ _ECONOMIC_PARTIAL = (5, 2)
 
 _COLOURS = ("Green", "Purple", "Red", "Yellow", "Blue", "White", "Black")
 
+_NO_STACKUP = _pcb(impedanceFlag="no", impedanceTemplateCode=None)
+
 _PANEL_BY_CUSTOMER = Condition(
     ("pcb.delivery_format",),
     lambda s: s["pcb.delivery_format"] == "Panel by Customer",
@@ -371,11 +373,25 @@ OPTIONS: tuple[Option, ...] = (
             "pcb.castellated_holes is true",
         ),
     ),
-    # efabb impedanceFlag (i18n_cart_138). "yes" needs a stackup's
-    # impedanceTemplateCode from the server and is left out.
+    # efabb impedanceFlag row (~39551, i18n_cart_138), shown from 4 layers.
+    # "yes" needs a stackup's impedanceTemplateCode from the server, which
+    # _stackup refuses until the config can name one. Below 4 layers efabb
+    # gr() (~28866) sends null, but this sends "no": JLCPCB stored it on a
+    # 2-layer draft replayed on 2026-12-02, and null was not tried.
     Option(
-        "pcb.impedance_control",
-        Choices({False: _pcb(impedanceFlag="no", impedanceTemplateCode=None)}),
+        "pcb.specify_stackup",
+        Choices(
+            {
+                False: _NO_STACKUP,
+                True: _pcb(impedanceFlag="yes"),
+            }
+        ),
+        when=Condition(
+            ("pcb.layers",),
+            lambda s: int(s["pcb.layers"]) >= 4,
+            "pcb.layers is 4 or more",
+            _NO_STACKUP,
+        ),
     ),
     # efabb GoldFingers buttons (i18n_cart_140): goldFingerBevel 0 is "No",
     # any other value "Yes"; the chamfer then sets the value.
@@ -617,6 +633,17 @@ def _castellated_layers(s: Selection) -> str | None:
     return None
 
 
+def _stackup(s: Selection) -> str | None:
+    # efabb impedanceFlag "yes" sends the impedanceTemplateCode of a stackup
+    # chosen from the server's list, which the config cannot name yet.
+    if s["pcb.specify_stackup"] is True:
+        return (
+            "pcb.specify_stackup: a named layer stackup is not supported yet; "
+            "set false"
+        )
+    return None
+
+
 # Clauses that depend on server state (holiday mode, build time, account
 # lists), on the board size from gerber detection, or on service options the
 # template fixes are not checked here.
@@ -637,6 +664,7 @@ _RULES = (
     ),
     Rule(("pcb.thickness", "pcb.color", "pcb.surface_finish"), _purple),
     Rule(("pcb.layers", "pcb.castellated_holes"), _castellated_layers),
+    Rule(("pcb.specify_stackup",), _stackup),
     Rule(("pcba.type", "pcba.side"), _assembly_side),
     Rule(("pcb.quantity", "pcba.type", "pcba.quantity"), _assembly_quantity),
 )

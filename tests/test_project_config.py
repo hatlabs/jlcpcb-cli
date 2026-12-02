@@ -34,7 +34,7 @@ _HALSPA: dict[str, Table] = {
         "via_covering": "Plugged",
         "mark_on_pcb": "Remove Mark",
         "castellated_holes": False,
-        "impedance_control": False,
+        "specify_stackup": False,
         "gold_fingers": False,
     },
     "pcba": {
@@ -187,6 +187,7 @@ def _board(
     config["pcb"].update(layers=layers, thickness=thickness)
     if layers < 4:
         del config["pcb"]["inner_copper_weight"]
+        del config["pcb"]["specify_stackup"]
     if layers == 1:
         config["pcb"]["via_covering"] = "Untented"
     if layers >= 6:
@@ -341,6 +342,13 @@ class TestOptionKeys:
 
         assert _problems(tmp_path, config) == ["pcb.x_ray_inspection: unknown option"]
 
+    def test_impedance_control_is_not_a_key(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["impedance_control"] = False
+
+        (problem,) = _problems(tmp_path, config)
+        assert problem.startswith("pcb.impedance_control: unknown option")
+
     def test_unknown_files_key_is_rejected(self, tmp_path):
         config = _halspa()
         config["files"]["stencil"] = "stencil.zip"
@@ -448,13 +456,33 @@ class TestConditionalOptions:
         assert "pcb.inner_copper_weight" in _load_error(tmp_path, config)
 
     def test_two_layer_board_sends_no_inner_copper(self, tmp_path):
-        config = _halspa()
-        config["pcb"]["layers"] = 2
-        del config["pcb"]["inner_copper_weight"]
+        config = _board(2, 1.6)
 
         loaded = load_project_config(_project(tmp_path, config))
 
         assert loaded.payload["pcbGoods"]["insideCuprumThickness"] is None
+
+    def test_specify_stackup_is_required_from_four_layers(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["specify_stackup"]
+
+        assert _problems(tmp_path, config) == [
+            "pcb.specify_stackup: missing (required when pcb.layers is 4 or more); "
+            "set one of: false, true"
+        ]
+
+    def test_specify_stackup_is_rejected_below_four_layers(self, tmp_path):
+        config = _board(2, 1.6, specify_stackup=False)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.specify_stackup: applies only when pcb.layers is 4 or more"
+        ]
+
+    def test_two_layer_board_sends_no_stackup(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _board(2, 1.6)))
+
+        assert loaded.payload["pcbGoods"]["impedanceFlag"] == "no"
+        assert loaded.payload["pcbGoods"]["impedanceTemplateCode"] is None
 
     def test_dependent_of_an_invalid_option_is_not_judged(self, tmp_path):
         config = _halspa()
@@ -563,6 +591,15 @@ class TestCrossOptionRules:
         config["pcb"].update(layers=6, via_covering="Untented")
 
         assert "Epoxy Filled & Untented" in _load_error(tmp_path, config)
+
+    def test_named_stackup_is_not_supported_yet(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["specify_stackup"] = True
+
+        assert _problems(tmp_path, config) == [
+            "pcb.specify_stackup: a named layer stackup is not supported yet; "
+            "set false"
+        ]
 
     def test_both_sides_needs_standard_assembly(self, tmp_path):
         config = _halspa()
