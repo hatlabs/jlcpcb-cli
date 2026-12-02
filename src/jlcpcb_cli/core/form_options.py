@@ -18,6 +18,7 @@ A citation ``~N`` is a line of the prettified bundle.
 
 import copy
 import difflib
+import functools
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -589,6 +590,20 @@ OPTIONS: tuple[Option, ...] = (
         Choices({False: _pcba(confirmFile=False), True: _pcba(confirmFile=True)}),
         changes_board=False,
     ),
+    # efabb Stencil Storage and Fixture Storage buttons (~13712, ~13772). The
+    # template sends both flags in pcbGoods and smtGoodsParam.
+    Option(
+        "pcba.stencil_storage",
+        Choices({flag: _pcba(steelBackOrderFlag=flag) for flag in (False, True)}),
+        changes_board=False,
+        default=False,
+    ),
+    Option(
+        "pcba.fixture_storage",
+        Choices({flag: _pcba(fixtureBackOrderFlag=flag) for flag in (False, True)}),
+        changes_board=False,
+        default=False,
+    ),
 )
 
 
@@ -651,6 +666,15 @@ def _different_design(s: Selection) -> str | None:
 def _assembly_side(s: Selection) -> str | None:
     if s["pcba.side"] == "Both Sides" and s["pcba.type"] != "Standard":
         return 'pcba.side: "Both Sides" needs pcba.type "Standard"'
+    return None
+
+
+def _storage(key: str, s: Selection) -> str | None:
+    # efabb disables storage's Yes for Economic (~13712, ~13772) and clears
+    # both flags on choosing it (~12113): "Stencil Storage is only available
+    # for Standard PCBA service."
+    if s[key] is True and s["pcba.type"] == "Economic":
+        return f'{key}: true needs pcba.type "Standard"'
     return None
 
 
@@ -846,6 +870,14 @@ _RULES = (
     ),
     Rule(("pcba.type", "pcba.side"), _assembly_side),
     Rule(("pcb.quantity", "pcba.type", "pcba.quantity"), _assembly_quantity),
+    Rule(
+        ("pcba.type", "pcba.stencil_storage"),
+        functools.partial(_storage, "pcba.stencil_storage"),
+    ),
+    Rule(
+        ("pcba.type", "pcba.fixture_storage"),
+        functools.partial(_storage, "pcba.fixture_storage"),
+    ),
 )
 
 

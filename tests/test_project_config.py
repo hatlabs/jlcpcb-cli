@@ -93,6 +93,8 @@ _HALSPA_PCB_GOODS = {
     "locaitonHole": "yes",
     "fiducials": "yes",
     "confirmFile": False,
+    "steelBackOrderFlag": False,
+    "fixtureBackOrderFlag": False,
 }
 _HALSPA_SMT_GOODS = {
     "pcbAType": 0,
@@ -102,6 +104,8 @@ _HALSPA_SMT_GOODS = {
     "locaitonHole": "yes",
     "fiducials": "yes",
     "confirmFile": False,
+    "steelBackOrderFlag": False,
+    "fixtureBackOrderFlag": False,
 }
 
 _BOM = 'Comment,Designator,Footprint,LCSC\r\n3.3k,"R1,R2",R_0603,C22978\r\n'
@@ -249,7 +253,12 @@ class TestHalspa:
     def test_left_out_options_take_the_forms_defaults(self, tmp_path):
         loaded = load_project_config(_project(tmp_path))
 
-        assert loaded.defaulted == ("pcb.electrical_test", "pcb.remark")
+        assert loaded.defaulted == (
+            "pcb.electrical_test",
+            "pcb.remark",
+            "pcba.stencil_storage",
+            "pcba.fixture_storage",
+        )
         assert loaded.options["pcb.electrical_test"] == "Flying Probe Fully Test"
 
     def test_fresh_outputs_give_no_warning(self, tmp_path):
@@ -1064,6 +1073,40 @@ class TestRemark:
         config["pcb"]["remark"] = 5
 
         assert _problems(tmp_path, config) == ["pcb.remark: 5 is not a string"]
+
+
+_STORAGE = pytest.mark.parametrize(
+    ("key", "flag"),
+    [
+        ("stencil_storage", "steelBackOrderFlag"),
+        ("fixture_storage", "fixtureBackOrderFlag"),
+    ],
+)
+
+
+class TestStorage:
+    @_STORAGE
+    def test_storage_for_standard_assembly_is_sent(self, tmp_path, key, flag):
+        config = _halspa()
+        config["pcba"][key] = True
+
+        payload = load_project_config(_project(tmp_path, config)).payload
+
+        assert payload["pcbGoods"][flag] is True
+        assert payload["smtGoodsParam"][flag] is True
+
+    @_STORAGE
+    def test_storage_for_economic_assembly_is_rejected(self, tmp_path, key, flag):
+        config = _halspa()
+        del config["pcba"]["fiducials"]
+        config["pcba"].update(
+            type="Economic", side="Top Side", tooling_holes="Added by JLCPCB"
+        )
+        config["pcba"][key] = True
+
+        assert _problems(tmp_path, config) == [
+            f'pcba.{key}: true needs pcba.type "Standard"'
+        ]
 
 
 class TestMessages:

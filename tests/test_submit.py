@@ -597,6 +597,8 @@ class TestCleanRun:
         assert report["defaultedOptions"] == {
             "pcb.electrical_test": "Flying Probe Fully Test",
             "pcb.remark": "",
+            "pcba.stencil_storage": False,
+            "pcba.fixture_storage": False,
         }
         (form,) = client.bodies(_ADD)
         goods = form["pcbGoods"]
@@ -606,6 +608,12 @@ class TestCleanRun:
         }
         assert (goods["remark"], goods["orderRemark"]) == ("", "")
         assert report["storedOptions"]["pcb.remark"] == {"pcbGoods.orderRemark": ""}
+        assert report["storedOptions"]["pcba.stencil_storage"] == {
+            "smtGoodsCache.steelBackOrderFlag": False
+        }
+        assert report["storedOptions"]["pcba.fixture_storage"] == {
+            "smtGoodsCache.fixtureBackOrderFlag": False
+        }
 
     def test_report_does_not_give_an_option_the_config_states(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -962,6 +970,26 @@ class TestBomRequests:
         fields = config.payload["smtGoodsParam"]
         assert {k: smt[k] for k in fields} == fields
         assert smt["pcbAchieveTime"] == 72
+
+    def test_stencil_storage_is_sent_with_the_assembly_options(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(
+            _CONFIG.replace(
+                "confirm_parts_placement = false\n",
+                "confirm_parts_placement = false\nstencil_storage = true\n",
+            )
+        )
+        stored = client.responses[_READ_BACK]["data"]["smtGoodsCache"]
+        stored["steelBackOrderFlag"] = True
+
+        result = submit.submit(client, load_project_config(config.path))
+
+        (form,) = client.bodies(_ADD)
+        (analysis,) = client.bodies(_RESULT)
+        assert form["pcbGoods"]["steelBackOrderFlag"] is True
+        assert form["smtGoodsParam"]["steelBackOrderFlag"] is True
+        assert analysis["smtGoodsParam"]["steelBackOrderFlag"] is True
+        assert result.ready
 
     def test_stock_check_sends_each_selected_part_once(self, tmp_path):
         client, config = _clean_run(tmp_path)
