@@ -289,7 +289,9 @@ OPTIONS: tuple[Option, ...] = (
         Choices({1.0: _pcb(cuprumThickness=1), 2.0: _pcb(cuprumThickness=2)}),
     ),
     # efabb Ji: inner copper 0.5, 1, 2 oz (i18n_shared_304), shown when
-    # stencilLayer >= 4; below that the form keeps its default 0.5.
+    # stencilLayer >= 4. Below that efabb gr() and bo() send null in
+    # customerOrderDetail, the draft's pcbGoods; temp/pcbGoods/add answers
+    # HTTP 500 to 0.5.
     Option(
         "pcb.inner_copper_weight",
         Choices(
@@ -303,7 +305,7 @@ OPTIONS: tuple[Option, ...] = (
             ("pcb.layers",),
             lambda s: int(s["pcb.layers"]) >= 4,
             "pcb.layers is 4 or more",
-            _pcb(insideCuprumThickness=0.5),
+            _pcb(insideCuprumThickness=None),
         ),
     ),
     # efabb un: adornBestrow 1-5, labels i18n_shared_225-229; from 6 layers
