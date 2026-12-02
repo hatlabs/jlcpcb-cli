@@ -58,7 +58,7 @@
         },
         {
           "stencilPly": 1.6,
-          "chooseFlag": false
+          "chooseFlag": true
         },
         {
           "stencilPly": 2.0,
@@ -132,6 +132,37 @@
       "plateType": 1,
       "stencilLayer": 2,
       "orderType": "1",
+      "details": [
+        {
+          "stencilPly": 0.6,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 0.8,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.0,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.2,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 1.6,
+          "chooseFlag": true
+        },
+        {
+          "stencilPly": 2.0,
+          "chooseFlag": true
+        }
+      ]
+    },
+    {
+      "plateType": 1,
+      "stencilLayer": 2,
+      "orderType": "0",
       "details": [
         {
           "stencilPly": 0.6,
