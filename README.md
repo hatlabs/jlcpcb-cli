@@ -177,41 +177,69 @@ These are the options, with the order form's label for each. An option that does
 |-----|------------|--------|---------------------|--------------|
 | `pcb.layers` | Layers | a whole number, which must match the layer count gerber detection finds | required | always |
 | `pcb.base_material` | Base Material | `"FR-4"` | required | always |
-| `pcb.thickness` | PCB Thickness | `0.6`, `0.8`, `1.0`, `1.2`, `1.6`, `2.0` (mm) | required | always |
-| `pcb.quantity` | PCB Qty | one of the form's quantities, from `5` to `70000`; `40`, `60`, `70`, `80`, `90`, `110`, `120`, `140`, `160`, `175`, `180`, `220`, `240`, `270`, `280`, `320`, `360`, `550` and `650` only from 6 layers | required | always |
+| `pcb.thickness` | PCB Thickness | `0.6`, `0.8`, `1.0`, `1.2`, `1.6`, `2.0` (mm), those JLCPCB's thickness list offers for the layer count; not `0.6` while JLCPCB's holiday restrictions are on | required | always |
+| `pcb.quantity` | PCB Qty | one of the form's quantities, from `5` to `70000`; `40`, `60`, `70`, `80`, `90`, `110`, `120`, `140`, `160`, `175`, `180`, `220`, `240`, `270`, `280`, `320`, `360`, `550` and `650` only from 6 layers; at most JLCPCB's assembly maximum | required | always |
 | `pcb.product_type` | Product Type | `"Industrial/Consumer electronics"`, `"Aerospace"`, `"Medical"` | required | always |
 | `pcb.different_design` | Different Design | `1` to `50`; above 1 needs `delivery_format = "Panel by Customer"` with 1 column and 1 row | required | always |
-| `pcb.delivery_format` | Delivery Format | `"Single PCB"`, `"Panel by Customer"` | required | always |
+| `pcb.delivery_format` | Delivery Format | `"Single PCB"`, `"Panel by Customer"`, whose panel must be within JLCPCB's assembly panel limits | required | always |
 | `pcb.panel_columns` | Delivery Format, Column | a whole number of at least 1 | required | `delivery_format` is `"Panel by Customer"` |
 | `pcb.panel_rows` | Delivery Format, Row | a whole number of at least 1 | required | `delivery_format` is `"Panel by Customer"` |
-| `pcb.color` | PCB Color | `"Green"`, `"Purple"`, `"Red"`, `"Yellow"`, `"Blue"`, `"White"`, `"Black"` | required | always |
+| `pcb.color` | PCB Color | `"Green"`, `"Purple"`, `"Red"`, `"Yellow"`, `"Blue"`, `"White"`, `"Black"`; not `"Yellow"` while JLCPCB's holiday restrictions are on | required | always |
 | `pcb.silkscreen` | Silkscreen | `"White"`, `"Black"`: black on a white mask, white on any other | required | always |
 | `pcb.surface_finish` | Surface Finish | `"HASL(with lead)"`, `"LeadFree HASL"`, `"ENIG"`, `"OSP"` | required | always |
-| `pcb.gold_thickness` | Gold Thickness | `'1 U"'`, `'2 U"'` | required | `surface_finish` is `"ENIG"` |
-| `pcb.outer_copper_weight` | Outer Copper Weight | `1`, `2` (oz); on 2-layer boards also `2.5` at 1.6 mm, and `3.5` and `4.5` at 0.6 to 2.0 mm | required | always |
-| `pcb.inner_copper_weight` | Inner Copper Weight | `0.5`, `1`, `2` (oz) | required | `layers` is 4 or more |
-| `pcb.via_covering` | Via Covering | `"Tented"`, `"Untented"`, `"Epoxy Filled & Untented"`, `"Plugged"`, `"Epoxy Filled & Capped"`, `"Copper paste Filled & Capped"`, as the layer count and thickness allow; neither capped covering with 2.5 oz or more outer copper | required | always |
+| `pcb.gold_thickness` | Gold Thickness | `'1 U"'`, `'2 U"'` (only while JLCPCB's gold thickness switch is on) | required | `surface_finish` is `"ENIG"` |
+| `pcb.outer_copper_weight` | Outer Copper Weight | `1`, `2` (oz); on 2-layer boards also `2.5` at 1.6 mm, and `3.5` and `4.5` at 0.6 to 2.0 mm, which need the heavy copper permission; not `2.5` at 1.6 mm, nor `3.5` at 2.0 mm, while JLCPCB restricts heavy copper; a weight from JLCPCB's copper size limit up only on a board under its size | required | always |
+| `pcb.inner_copper_weight` | Inner Copper Weight | `0.5`, `1`, `2` (oz); a weight from JLCPCB's copper size limit up only on a board under its size | required | `layers` is 4 or more |
+| `pcb.via_covering` | Via Covering | `"Tented"`, `"Untented"`, `"Epoxy Filled & Untented"`, `"Plugged"`, `"Epoxy Filled & Capped"`, `"Copper paste Filled & Capped"`, as the layer count and thickness allow; neither capped covering with 2.5 oz or more outer copper; any but `"Tented"` needs the via covering permission | required | always |
 | `pcb.mark_on_pcb` | Mark on PCB | `"Remove Mark"` | required | always |
-| `pcb.castellated_holes` | Castellated Holes | `true`, `false` | required | always |
+| `pcb.castellated_holes` | Castellated Holes | `true` (a board with both sides of 10 mm or more), `false` | required | always |
 | `pcb.castellated_hole_edges` | Castellated Holes, Edges | `1` to `4` | required | `castellated_holes` is `true` |
 | `pcb.specify_stackup` | Specify Stackup | `false`; `true` is not supported yet | required | `layers` is 4 or more |
 | `pcb.gold_fingers` | Gold Fingers | `true`, `false` | required | always |
-| `pcb.gold_finger_chamfer` | Gold Fingers, chamfer | `"No"`, `"30°"`, `"45°"` | required | `gold_fingers` is `true` |
+| `pcb.gold_finger_chamfer` | Gold Fingers, chamfer | `"No"`, `"30°"` and `"45°"` (a board of at least JLCPCB's chamfer minimum) | required | `gold_fingers` is `true` |
 | `pcb.electrical_test` | Electrical Test | `"Not Test"` (1 layer), `"Flying Probe Random Test"` (1 or 2 layers), `"Flying Probe Fully Test"`, `"E-Test Fixture"` | `"Flying Probe Fully Test"`, also on 1 layer, where the form starts at Not Test | always |
 | `pcb.remark` | PCB Remark | text of at most 200 characters, an emoji counting 2 | `""` | always |
-| `pcba.type` | PCBA Type | `"Economic"` (not with `pcb.surface_finish = "OSP"`), `"Standard"` | required | always |
-| `pcba.side` | Assembly Side | `"Top Side"`, `"Bottom Side"`, `"Both Sides"` (Standard only) | required | always |
+| `pcba.type` | PCBA Type | `"Economic"` (not with `pcb.surface_finish = "OSP"`; a board and quantity JLCPCB's Economic list takes), `"Standard"` (needs the Standard PCBA permission; a board, edge rails included, within JLCPCB's Standard maximum) | required | always |
+| `pcba.side` | Assembly Side | `"Top Side"`, `"Bottom Side"`, `"Both Sides"` (Standard only; needs the permission for assembly on both sides) | required | always |
 | `pcba.quantity` | PCBA Qty | a whole number up to `pcb.quantity` | required | always |
 | `pcba.tooling_holes` | Tooling Holes | `"Added by JLCPCB"`, `"Added by Customer"` | required | `type` is `"Economic"` |
-| `pcba.fiducials` | Edge Rails/Fiducials | `"Added by JLCPCB"`, `"Added by Customer"` | required | `type` is `"Standard"` |
-| `pcba.confirm_parts_placement` | Confirm Parts Placement | `true`, `false` | required | always |
+| `pcba.fiducials` | Edge Rails/Fiducials | `"Added by JLCPCB"` (adds edge rails), `"Added by Customer"` | required | `type` is `"Standard"` |
+| `pcba.confirm_parts_placement` | Confirm Parts Placement | `true` (needs the Confirm Parts Placement permission), `false` | required | always |
 | `pcba.parts_placement_auto_confirm` | Confirm Parts Placement, "Do not confirm automatically" box | `true` (box clear: confirm automatically), `false` (box ticked) | `true` | `confirm_parts_placement` is `true` |
-| `pcba.stencil_storage` | Stencil Storage | `true` (Standard only), `false` | `false` | always |
-| `pcba.fixture_storage` | Fixture Storage | `true` (Standard only), `false` | `false` | always |
+| `pcba.stencil_storage` | Stencil Storage | `true` (Standard only; needs the stencil and fixture storage permission), `false` | `false` | always |
+| `pcba.fixture_storage` | Fixture Storage | `true` (Standard only; needs the stencil and fixture storage permission), `false` | `false` | always |
 
 `pcb.specify_stackup` replaces the earlier `pcb.impedance_control`, which is now an unknown key: rename it on a board of 4 or more layers and delete it on any other; `true`, which needs a named layer stackup, is not supported yet.
 
 The form also rules out some combinations, such as HASL from 6 layers or `"Not Test"` on Purple solder mask; the config is checked against them, and the error names the value to set. The values and these rules come from JLCPCB's PCB quote form bundle `efabb27055d0124497bc.js` (served today as `eb056c46b8b576222a28.js`); a rule JLCPCB adds later is not checked.
+
+### JLCPCB's limits
+
+Some limits come from JLCPCB at run time, as the order form reads them. After the session check and before uploading anything, `submit` reads the limits that do not depend on the board's size and checks the config against them. After gerber detection it checks the board's size, and asks JLCPCB's order limit check about the order, before making the draft. Either check names every problem it finds with the key at fault, and the run exits 1 without a draft.
+
+These account permissions and server switches decide what the form offers. Each is read only on a run whose config needs it.
+
+- The via covering permission: any via covering but Tented.
+- The heavy copper permission: outer copper of 2.5 oz or more.
+- The Standard PCBA permission.
+- The permission for assembly on both sides.
+- The Confirm Parts Placement permission.
+- The stencil and fixture storage permission: either storage option.
+- The heavy copper restriction, a server switch: no 2.5 oz at 1.6 mm, nor 3.5 oz at 2.0 mm, on 2-layer boards while it is on.
+
+These are read on every run, except that the Economic list is read only for Economic and the assembly panel limits only for Panel by Customer:
+
+- The holiday restrictions: no thickness of 0.6 mm or less and no Yellow solder mask while they are on.
+- The gold thickness switch: `'2 U"'` only while it is on.
+- The thickness list: the thicknesses offered for each layer count.
+- The assembly maximum: the most boards JLCPCB assembles in one order, compared with `pcb.quantity`.
+- The Economic list: the boards, options and quantities Economic PCBA takes, including their size.
+- The size limits: the smallest board JLCPCB makes, the largest board JLCPCB assembles (Economic's maximum, which the form applies to either PCBA type), the largest board Standard PCBA takes, the smallest board a gold finger chamfer takes, the assembly panel limits, and the copper size limit, from which outer and inner copper weights need a board with both sides under a given size.
+- The order limit check: if JLCPCB refuses assembly for the order, or Economic for an Economic order, the run fails with JLCPCB's tip; its other tips become warnings.
+
+Assembly also needs both sides of at least 10 mm. The largest PCB JLCPCB makes is not checked: the form leaves that to a server check the CLI does not make.
+
+With Standard PCBA and `pcba.fiducials = "Added by JLCPCB"`, the draft orders the board with JLCPCB's edge rails, as the form does: each side under 70 mm grows by two rails of at least 5 mm each, to at least 70 mm; a board with both sides of 70 mm or more grows by 10 mm on its shorter side. The report gives the size ordered as `orderedSize`, and the size checks after detection judge that size, except those the form makes as PCBA is switched on, before the rails: the 10 mm assembly minimum, the largest board JLCPCB assembles and the assembly panel limits judge the board as detected.
 
 ### Exit codes
 
@@ -231,8 +259,9 @@ The JSON report on stdout holds:
 - `config`, `board`: the config file and the board it names.
 - `files`: the gerbers, BOM and CPL, each with its path, size, modification time and SHA-256.
 - `defaultedOptions`: each option the config left out, with the default sent for it.
-- `warnings`: outputs older than the board or its schematic, unsaved KiCad edits to either, fields JLCPCB stores that the CLI does not know (its order form may have changed), stored fields that could not be checked against what was sent and belong to no option that changes the board, a PCB build time in the draft other than JLCPCB's default for the board, and, when making the draft failed (`step` is `draft`), that the draft at `draftUrl` may not exist.
+- `warnings`: outputs older than the board or its schematic, unsaved KiCad edits to either, tips from JLCPCB's order limit check that do not stop the order, fields JLCPCB stores that the CLI does not know (its order form may have changed), stored fields that could not be checked against what was sent and belong to no option that changes the board, a PCB build time in the draft other than JLCPCB's default for the board, and, when making the draft failed (`step` is `draft`), that the draft at `draftUrl` may not exist.
 - `detected`: the layer count and size gerber detection found. The size is that of the gerbers, so for a KiKit panel it is the panel's.
+- `orderedSize`: the size the draft orders, `lengthMm` and `widthMm`: the detected size, enlarged by JLCPCB's edge rails when they apply.
 - `draftUrl`: the draft's `smt-order` URL.
 - `storedOptions`: for each option the config set or that took its default, the fields JLCPCB stored, read back after setting them. A stored value that differs from the one sent fails the run. So does a stored field that could not be checked against what was sent, if its option changes the board or what is delivered: every required option except `pcba.confirm_parts_placement`.
 - `bom`: JLCPCB's line counts and the `problems`: lines that are unmatched, have no part selected, are matched to a part other than the BOM's LCSC number, are short of stock, or have a status the CLI does not know, and CPL designators the BOM does not list ("not in the BOM"), which JLCPCB will not assemble. There is no override: mark a part to leave unplaced as DNP, or leave it out of both the BOM and the CPL, in KiCad. For a shortage, replace the part or order it into Parts Manager and wait for it to arrive.
