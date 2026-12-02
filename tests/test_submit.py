@@ -50,6 +50,33 @@ def _is_placeholder(value) -> bool:
     return type(value) is int and 900000 <= value < 1000000
 
 
+# Fields naming a JLCPCB account, which a fixture or template may hold only
+# as null, "" or a placeholder.
+_CUSTOMER_IDS = ("customerCode", "customerId", "userId", "updateUserId", "createUserId")
+
+
+def _customer_ids(value) -> list[tuple[str, object]]:
+    """The customer identifier fields at any depth, JSON text included, that
+    hold a value other than null, "" or a placeholder."""
+    if isinstance(value, str) and value.startswith(("{", "[")):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    found: list[tuple[str, object]] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in _CUSTOMER_IDS and item not in (None, "") and not (
+                _is_placeholder(item)
+            ):
+                found.append((key, item))
+            found += _customer_ids(item)
+    elif isinstance(value, list):
+        for item in value:
+            found += _customer_ids(item)
+    return found
+
+
 class TestTemplates:
     @pytest.mark.parametrize("name", _TEMPLATES)
     def test_template_ships_without_placeholders(self, name):
@@ -57,6 +84,32 @@ class TestTemplates:
 
         assert template
         assert [v for v in _leaves(template) if _is_placeholder(v)] == []
+
+    @pytest.mark.parametrize("name", _TEMPLATES)
+    def test_template_holds_no_customer_identifier(self, name):
+        assert _customer_ids(submit._template(name)) == []
+
+
+class TestFixtures:
+    @pytest.mark.parametrize(
+        "path", sorted(_CART_FIXTURES.glob("*.json")), ids=lambda path: path.name
+    )
+    def test_fixture_holds_no_customer_identifier(self, path):
+        assert _customer_ids(json.loads(path.read_text())) == []
+
+    def test_customer_identifier_is_reported(self):
+        read_back = _fixture("pcb_goods_temp_info")
+        read_back["data"]["smtGoodsCache"]["customerCode"] = "1234567A"
+
+        assert _customer_ids(read_back) == [("customerCode", "1234567A")]
+
+    def test_customer_identifier_in_json_text_is_reported(self):
+        detection = _fixture("analysis_gerber_done")
+        result = json.loads(detection["data"]["resultJson"])
+        result["customerId"] = 1234567
+        detection["data"]["resultJson"] = json.dumps(result)
+
+        assert _customer_ids(detection) == [("customerId", 1234567)]
 
 
 # The HALSPA BOM analysis: 107 lines, 3 unmatched, 1 out of stock, and 16
