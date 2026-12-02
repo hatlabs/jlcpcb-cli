@@ -84,6 +84,8 @@ _HALSPA_PCB_GOODS = {
     "goldFingerBevel": 0,
     "flyingTest": 2,
     "testProduct": 2,
+    "remark": "",
+    "orderRemark": "",
     "pcbAType": 0,
     "patchLocation": "TB",
     "patchType": "all",
@@ -138,7 +140,7 @@ def _toml(config: dict[str, Table]) -> str:
             if isinstance(value, bool):
                 text = "true" if value else "false"
             elif isinstance(value, str):
-                text = json.dumps(value)
+                text = json.dumps(value, ensure_ascii=False)
             else:
                 text = repr(value)
             lines.append(f"{key} = {text}")
@@ -247,7 +249,7 @@ class TestHalspa:
     def test_left_out_options_take_the_forms_defaults(self, tmp_path):
         loaded = load_project_config(_project(tmp_path))
 
-        assert loaded.defaulted == ("pcb.electrical_test",)
+        assert loaded.defaulted == ("pcb.electrical_test", "pcb.remark")
         assert loaded.options["pcb.electrical_test"] == "Flying Probe Fully Test"
 
     def test_fresh_outputs_give_no_warning(self, tmp_path):
@@ -1006,6 +1008,62 @@ class TestElectricalTest:
             'pcb.electrical_test: "Fully" is not one of: "Not Test", '
             '"Flying Probe Random Test", "Flying Probe Fully Test", "E-Test Fixture"'
         ]
+
+
+# A character outside the Basic Multilingual Plane: two UTF-16 code units.
+_EMOJI = "\N{GRINNING FACE}"
+
+
+class TestRemark:
+    def test_left_out_remark_is_sent_empty(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["remark"], goods["orderRemark"]) == ("", "")
+        assert "pcb.remark" in loaded.defaulted
+
+    def test_remark_of_the_most_characters_is_sent_to_both_fields(self, tmp_path):
+        remark = "\N{LATIN SMALL LETTER A WITH DIAERESIS}" * 200
+        config = _halspa()
+        config["pcb"]["remark"] = remark
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        goods = loaded.payload["pcbGoods"]
+        assert (goods["remark"], goods["orderRemark"]) == (remark, remark)
+        assert "pcb.remark" not in loaded.defaulted
+
+    def test_remark_of_too_many_characters_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["remark"] = "x" * 201
+
+        assert _problems(tmp_path, config) == [
+            "pcb.remark: the text is 201 characters long as the browser counts "
+            "them (an emoji or other character outside the Basic Multilingual "
+            "Plane counts 2); the form takes at most 200"
+        ]
+
+    def test_characters_outside_the_bmp_count_twice(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["remark"] = _EMOJI * 200
+
+        (problem,) = _problems(tmp_path, config)
+
+        assert problem.startswith("pcb.remark: the text is 400 characters long")
+
+    def test_characters_outside_the_bmp_up_to_the_limit_load(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["remark"] = _EMOJI * 100
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["orderRemark"] == _EMOJI * 100
+
+    def test_remark_that_is_not_text_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["remark"] = 5
+
+        assert _problems(tmp_path, config) == ["pcb.remark: 5 is not a string"]
 
 
 class TestMessages:

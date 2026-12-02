@@ -13,6 +13,7 @@ from jlcpcb_cli.core.form_options import (
     DesignCount,
     Mismatch,
     Stored,
+    Text,
     compare_readback,
     flatten_readback,
     via_coverings,
@@ -326,6 +327,8 @@ def _option_fields(option) -> set[str]:
         fields.add(f"pcbGoods.{values.name}")
     elif isinstance(values, DesignCount):
         fields |= set(values.encode(1, {}))
+    elif isinstance(values, Text):
+        fields |= set(values.fields)
     elif isinstance(values, AssemblyQuantity):
         fields.add("smtGoodsParam.pasteNumber")
     else:

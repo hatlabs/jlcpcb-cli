@@ -146,6 +146,34 @@ class DesignCount:
 
 
 @dataclass(frozen=True, slots=True)
+class Text:
+    """Text written as is into payload fields, up to the form's maxlength."""
+
+    fields: tuple[str, ...]
+    # Counted in UTF-16 code units, as the browser counts maxlength.
+    max_length: int
+
+    def parse(self, value: object) -> ConfigValue:
+        if not isinstance(value, str):
+            raise ValueError(f"{_show(value)} is not a string")
+        length = len(value.encode("utf-16-le")) // 2
+        if length > self.max_length:
+            raise ValueError(
+                f"the text is {length} characters long as the browser counts "
+                "them (an emoji or other character outside the Basic "
+                "Multilingual Plane counts 2); the form takes at most "
+                f"{self.max_length}"
+            )
+        return value
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        return {name: value for name in self.fields}
+
+    def describe(self) -> str:
+        return f"text of at most {self.max_length} characters"
+
+
+@dataclass(frozen=True, slots=True)
 class AssemblyQuantity:
     """The number of boards to assemble, out of the PCB quantity."""
 
@@ -183,7 +211,7 @@ class Option:
     """One order-form option the config sets."""
 
     key: str
-    values: Choices | Count | DesignCount | AssemblyQuantity
+    values: Choices | Count | DesignCount | Text | AssemblyQuantity
     when: Condition | None = None
     # Whether it changes the board or what is delivered: a stored field of
     # such an option that the read-back cannot check fails the run; one of
@@ -492,6 +520,14 @@ OPTIONS: tuple[Option, ...] = (
         ),
         changes_board=False,
         default=_FULLY_TESTED,
+    ),
+    # efabb PCB Remark textarea (~43942): maxlength 200 on form.remark, which
+    # gr() (~28865) also sends as orderRemark.
+    Option(
+        "pcb.remark",
+        Text((f"{PCB_GOODS}.remark", f"{PCB_GOODS}.orderRemark"), max_length=200),
+        changes_board=False,
+        default="",
     ),
     # efabb changePcbAType(): pcbAType 1 = i18n_shared_400 "Economic",
     # 0 = i18n_shared_394 "Standard".

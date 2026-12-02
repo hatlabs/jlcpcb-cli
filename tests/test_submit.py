@@ -596,6 +596,7 @@ class TestCleanRun:
 
         assert report["defaultedOptions"] == {
             "pcb.electrical_test": "Flying Probe Fully Test",
+            "pcb.remark": "",
         }
         (form,) = client.bodies(_ADD)
         goods = form["pcbGoods"]
@@ -603,6 +604,8 @@ class TestCleanRun:
         assert report["storedOptions"]["pcb.electrical_test"] == {
             "pcbGoods.testProduct": "2"
         }
+        assert (goods["remark"], goods["orderRemark"]) == ("", "")
+        assert report["storedOptions"]["pcb.remark"] == {"pcbGoods.orderRemark": ""}
 
     def test_report_does_not_give_an_option_the_config_states(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -859,6 +862,28 @@ class TestDraftForm:
         (form,) = client.bodies(_ADD)
         assert form["pcbGoods"]["insideCuprumThickness"] is None
         assert result.ready
+
+    def test_sends_the_remark_to_both_fields(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        remark = "Panel of 2 \N{LATIN SMALL LETTER A WITH DIAERESIS}"
+        config.path.write_text(
+            _CONFIG.replace(
+                "gold_fingers = false\n", f'gold_fingers = false\nremark = "{remark}"\n'
+            )
+        )
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["orderRemark"] = remark
+
+        result = submit.submit(client, load_project_config(config.path))
+
+        (form,) = client.bodies(_ADD)
+        assert (form["pcbGoods"]["remark"], form["pcbGoods"]["orderRemark"]) == (
+            remark,
+            remark,
+        )
+        assert result.report["storedOptions"]["pcb.remark"] == {
+            "pcbGoods.orderRemark": remark
+        }
+        assert "pcb.remark" not in result.report["defaultedOptions"]
 
     def test_keeps_the_forms_default_build_time(self, tmp_path):
         goods = self._form(tmp_path)["pcbGoods"]
