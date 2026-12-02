@@ -98,8 +98,9 @@ _ANALYSED = 4
 # bomCpl/analyze/result's answer when the BOM lacks designators the CPL places.
 _DESIGNATORS_MISSING = 605
 _TAG = re.compile(r"<[^>]*>")
-# efabb ba() (~27349): an example order, as the template's orderType
-# "example" is, takes the thickness list's entries of orderType 1.
+# efabb ba() (~27349): an example order takes the thickness list's entries
+# of orderType 1. Stage B judges the thickness before the quote names the
+# order's type, as for an example order.
 _EXAMPLE_ORDER = 1
 # The draft's services the quote leaves out, as efabb fr() (~28926) does.
 # vl() (~34423) then adds N2B's "不增加" option back to the form's quote;
@@ -335,7 +336,7 @@ def submit(
     )
     form = _draft_form(config, upload, detection, rails, sequence)
     progress("Quoting the order")
-    _quote(client, _quote_request(form, answers.services))
+    _take_quote(form, _quote(client, _quote_request(form, answers.services)))
     draft = _Draft(_draft_url(file_id), report)
     report["draftUrl"] = draft.url
     with draft.step("draft"):
@@ -1040,6 +1041,24 @@ def _quote(client: WebClient, body: Json) -> _Quote:
             for fee in _items(data, "serviceFeeVoList", what)
         },
     )
+
+
+def _take_quote(form: Json, quote: _Quote) -> None:
+    """Write into the draft request what the form's add takes from the
+    quote: the order type and wr()'s total (~29137, ~29150), and each
+    service's quoted fee (~32700-32795)."""
+    goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
+    goods["orderType"] = quote.order_type
+    goods["totalPrice"] = quote.total
+    for entry in _items(form, "orderServiceAddCartVos", _DRAFT_TEMPLATE):
+        code = _text(entry, "serviceConfigCode", _DRAFT_TEMPLATE).upper()
+        fee = quote.fees.get(code)
+        # The form adds N2B's "不增加" with the quoted fee or 0, and leaves
+        # the fee out of any other service the quote gives none.
+        if code == "N2B":
+            entry["serviceFee"] = fee or 0
+        elif fee is not None:
+            entry["serviceFee"] = fee
 
 
 def _growth(rails: limits.Rails) -> Json:

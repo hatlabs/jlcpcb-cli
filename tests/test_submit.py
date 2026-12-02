@@ -91,6 +91,14 @@ class TestTemplates:
     def test_template_holds_no_customer_identifier(self, name):
         assert _customer_ids(submit._template(name)) == []
 
+    def test_draft_template_leaves_the_quotes_values_to_the_quote(self):
+        template = submit._template("pcb_goods_add_request.json")
+
+        assert not {"orderType", "totalPrice"} & template["pcbGoods"].keys()
+        assert [
+            e for e in template["orderServiceAddCartVos"] if "serviceFee" in e
+        ] == []
+
 
 class TestFixtures:
     @pytest.mark.parametrize(
@@ -3055,6 +3063,102 @@ class TestQuote:
             submit.submit(client, config)
 
         assert _ADD not in client.paths()
+
+
+def _sent_services(client: FakeClient) -> dict[str, dict]:
+    (form,) = client.bodies(_ADD)
+    return {e["serviceConfigCode"]: e for e in form["orderServiceAddCartVos"]}
+
+
+class TestDraftFromTheQuote:
+    def test_draft_carries_the_quotes_order_type(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_QUOTE]["data"]["orderType"] = "batch"
+
+        assert submit.submit(client, config).ready
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["orderType"] == "batch"
+
+    def test_total_adds_the_assembly_amounts_to_the_boards_price(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        # 48.25 + 31.1 + 7.86 + 1.5 + 0.4 in the fixture quote.
+        assert form["pcbGoods"]["totalPrice"] == 89.11
+
+    def test_total_without_assembly_amounts_is_the_boards_price(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_QUOTE]["data"]["smtPriceInfo"] = None
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["totalPrice"] == 48.25
+
+    @pytest.mark.parametrize(
+        ("amount", "total"), [(None, 81.25), ("", 81.25), ("7.86", 89.11)]
+    )
+    def test_assembly_amount_counts_as_javascripts_number_or_zero(
+        self, tmp_path, amount, total
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_QUOTE]["data"]["smtPriceInfo"]["stencilMoney"] = amount
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["totalPrice"] == total
+
+    def test_each_service_takes_the_fee_quoted_for_its_code(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        quoted = {
+            fee["serviceConfigCode"].upper(): fee["serviceFee"]
+            for fee in client.responses[_QUOTE]["data"]["serviceFeeVoList"]
+        }
+        sent = _sent_services(client)
+        assert {code: sent[code]["serviceFee"] for code in quoted} == quoted
+        assert sent["MVHC"]["serviceFee"] == 2.5
+
+    def test_service_the_quote_gives_no_fee_is_sent_without_one(self, tmp_path):
+        # The form's add sets a fee only where the quote lists one (~32751).
+        client, config = _clean_run(tmp_path)
+        fees = client.responses[_QUOTE]["data"]["serviceFeeVoList"]
+        fees.remove(next(f for f in fees if f["serviceConfigCode"] == "BOT"))
+
+        submit.submit(client, config)
+
+        assert "serviceFee" not in _sent_services(client)["BOT"]
+
+    @pytest.mark.parametrize(("quoted", "fee"), [(None, 0), (1.25, 1.25)])
+    def test_no_2d_barcode_takes_its_quoted_fee_or_none(
+        self, tmp_path, quoted, fee
+    ):
+        # The form's add sends N2B's "不增加" with the quoted fee or 0
+        # (~32773-32795).
+        client, config = _clean_run(tmp_path)
+        if quoted is not None:
+            client.responses[_QUOTE]["data"]["serviceFeeVoList"].append(
+                {"serviceConfigCode": "N2B", "serviceFee": quoted}
+            )
+
+        submit.submit(client, config)
+
+        assert _sent_services(client)["N2B"]["serviceFee"] == fee
+
+    def test_stored_order_type_other_than_the_quotes_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["orderType"] = "batch"
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert "pcbGoods.orderType" in str(error)
 
 
 class TestAfterTheDraft:
