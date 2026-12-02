@@ -331,10 +331,27 @@ _PRICE = f"{_CORE}/newShoppingCart/calculation"
 _ORDER_LIMITS = f"{_CORE}/order/getOrderMaxDimensions"
 _ASSEMBLY_MAX = f"{_CORE}/order/getOrderSmtMaxQty"
 _THICKNESSES = f"{_CORE}/shoppingCart/queryStencilLayerPly"
+_VIA_GATE = f"{_CORE}/order/getAdornBestrowOpenCustomer"
+_STANDARD_GATE = f"{_CORE}/order/getSmtStandardOpenCustomer"
+_BOTH_SIDES_GATE = f"{_CORE}/order/getSmtStandardDoubleOpenCustomer"
+_CONFIRM_GATE = f"{_CORE}/order/getSmtConfirmFileOpenCustomer"
+_STORAGE_GATE = f"{_CORE}/bomMatchRecordController/checkWhiteList/smt_fixture_storage"
+_PERMISSIONS = f"{_CORE}/clientAuth/checkWhiteByCodeList"
+_SERVER_CONFIG = "/overseas-basic-data/v1/config/getConfigValueList"
+_RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 
 # A HALSPA run's calls up to the gerber upload: the session check, then the
-# limit calls the order form makes for HALSPA's options.
-_BEFORE_UPLOAD = [_SESSION, _ORDER_LIMITS, _ASSEMBLY_MAX, _THICKNESSES]
+# limit calls the order form makes for HALSPA's options, Plugged vias among
+# them, and Standard PCBA on both sides.
+_BEFORE_UPLOAD = [
+    _SESSION,
+    _ORDER_LIMITS,
+    _ASSEMBLY_MAX,
+    _THICKNESSES,
+    _VIA_GATE,
+    _STANDARD_GATE,
+    _BOTH_SIDES_GATE,
+]
 # A HALSPA run's calls: those of the recorded browser submission, up to the
 # draft and its price, with the limit calls before the upload.
 _RECORDED_FLOW = [
@@ -476,6 +493,13 @@ def _responses(analysis: dict) -> dict:
         _ORDER_LIMITS: _fixture("order_max_dimensions"),
         _ASSEMBLY_MAX: _fixture("order_smt_max_qty"),
         _THICKNESSES: _fixture("stencil_layer_ply"),
+        _VIA_GATE: _fixture("gate_via_covering"),
+        _STANDARD_GATE: _fixture("gate_standard_pcba"),
+        _BOTH_SIDES_GATE: _fixture("gate_both_sides"),
+        _CONFIRM_GATE: _fixture("gate_confirm_placement"),
+        _STORAGE_GATE: _fixture("gate_storage"),
+        _PERMISSIONS: _fixture("gate_heavy_copper"),
+        _SERVER_CONFIG: _fixture("copper_restriction"),
     }
 
 
@@ -1626,6 +1650,257 @@ class TestLimitsBeforeUpload:
         assert _UPLOAD_GERBER not in client.paths()
 
 
+_TWO_LAYERS = (
+    _CONFIG.replace("layers = 4", "layers = 2")
+    .replace("inner_copper_weight = 0.5\n", "")
+    .replace("specify_stackup = false\n", "")
+)
+_TOP_CPL = "Designator,Mid X,Mid Y,Layer,Rotation\r\nD170,213.50,-62.85,T,270.00\r\n"
+_ECONOMIC = (
+    _CONFIG.replace('type = "Standard"', 'type = "Economic"')
+    .replace('"Both Sides"', '"Top Side"')
+    .replace('fiducials = "Added by Customer"', 'tooling_holes = "Added by JLCPCB"')
+)
+# What JLCPCB stores in smtGoodsCache for _ECONOMIC.
+_ECONOMIC_CACHE = {
+    "pcbAType": 1,
+    "patchLocation": "T",
+    "fiducials": "no",
+    "locaitonHole": "yes",
+}
+
+
+def _assembly_run(tmp_path: Path, config_text: str, *, cpl: str = _CPL, **cache):
+    """A clean run with other assembly options: its config, CPL and the
+    fields JLCPCB stores in smtGoodsCache."""
+    client, config = _clean_run(tmp_path)
+    config.path.write_text(config_text)
+    config.cpl.path.write_text(cpl)
+    client.responses[_READ_BACK]["data"]["smtGoodsCache"].update(cache)
+    return client, load_project_config(config.path)
+
+
+def _heavy_copper_run(
+    tmp_path: Path, copper: float = 2.5, *, stored: float | None = None
+):
+    """A 2-layer 1.6 mm run of heavy copper, which JLCPCB stores as ``stored``
+    or else as sent."""
+    return _board_run(
+        tmp_path,
+        2,
+        _TWO_LAYERS.replace("outer_copper_weight = 1", f"outer_copper_weight = {copper}"),
+        insideCuprumThickness=None,
+        cuprumThickness=copper if stored is None else stored,
+    )
+
+
+def _not_permitted(key: str, value: str, permission: str, instead: str) -> str:
+    return (
+        f"{key}: {value} needs JLCPCB's {permission} permission, which this "
+        f"account does not have; {instead}"
+    )
+
+
+class TestAccountGates:
+    @pytest.mark.parametrize(
+        ("gate", "problem"),
+        [
+            (
+                _VIA_GATE,
+                _not_permitted(
+                    "pcb.via_covering", '"Plugged"', "via covering", 'set "Tented"'
+                ),
+            ),
+            (
+                _STANDARD_GATE,
+                _not_permitted(
+                    "pcba.type", '"Standard"', "Standard PCBA", 'set "Economic"'
+                ),
+            ),
+            (
+                _BOTH_SIDES_GATE,
+                _not_permitted(
+                    "pcba.side",
+                    '"Both Sides"',
+                    "assembly on both sides",
+                    'set "Top Side" or "Bottom Side"',
+                ),
+            ),
+        ],
+    )
+    def test_closed_gate_of_a_halspa_value_fails_before_upload(
+        self, tmp_path, gate, problem
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[gate]["data"] = False
+
+        assert problem in _refused_before_upload(client, config)
+
+    def test_values_that_need_no_gate_make_no_gate_call(self, tmp_path):
+        # 1 oz copper, Confirm Parts Placement false and no storage.
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        for path in (_PERMISSIONS, _SERVER_CONFIG, _CONFIRM_GATE, _STORAGE_GATE):
+            assert path not in client.paths()
+
+    def test_tented_vias_make_no_via_covering_call(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            2,
+            _TWO_LAYERS.replace('"Plugged"', '"Tented"'),
+            insideCuprumThickness=None,
+            adornBestrow="\u8fc7\u5b54\u76d6\u6cb9",
+        )
+        client.responses[_VIA_GATE]["data"] = False
+
+        assert submit.submit(client, config).ready
+        assert _VIA_GATE not in client.paths()
+
+    def test_one_side_makes_no_both_sides_call(self, tmp_path):
+        client, config = _assembly_run(
+            tmp_path,
+            _CONFIG.replace('"Both Sides"', '"Top Side"'),
+            cpl=_TOP_CPL,
+            patchLocation="T",
+        )
+        client.responses[_BOTH_SIDES_GATE]["data"] = False
+
+        assert submit.submit(client, config).ready
+        assert _BOTH_SIDES_GATE not in client.paths()
+
+    def test_economic_makes_no_standard_call(self, tmp_path):
+        client, config = _assembly_run(
+            tmp_path, _ECONOMIC, cpl=_TOP_CPL, **_ECONOMIC_CACHE
+        )
+        client.responses[_STANDARD_GATE]["data"] = False
+
+        assert submit.submit(client, config).ready
+        assert _STANDARD_GATE not in client.paths()
+
+    def test_confirm_parts_placement_needs_its_gate(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "confirm_parts_placement = false", "confirm_parts_placement = true"
+            ),
+        )
+        client.responses[_CONFIRM_GATE]["data"] = False
+
+        assert _not_permitted(
+            "pcba.confirm_parts_placement",
+            "true",
+            "Confirm Parts Placement",
+            "set false",
+        ) in _refused_before_upload(client, config)
+
+    def test_either_storage_needs_the_one_storage_gate(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + "stencil_storage = true\nfixture_storage = true\n"
+        )
+        client.responses[_STORAGE_GATE]["data"] = False
+
+        message = _refused_before_upload(client, config)
+
+        for key in ("pcba.stencil_storage", "pcba.fixture_storage"):
+            assert _not_permitted(
+                key, "true", "stencil and fixture storage", "set false"
+            ) in message
+        assert client.paths().count(_STORAGE_GATE) == 1
+
+    def test_open_gates_let_their_values_through(self, tmp_path):
+        client, config = _assembly_run(
+            tmp_path,
+            _CONFIG.replace(
+                "confirm_parts_placement = false", "confirm_parts_placement = true"
+            )
+            + "stencil_storage = true\n",
+            confirmFile=True,
+            steelBackOrderFlag=True,
+        )
+
+        assert submit.submit(client, config).ready
+        assert _CONFIRM_GATE in client.paths()
+        assert _STORAGE_GATE in client.paths()
+
+    def test_heavy_copper_needs_its_permission(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+        client.responses[_PERMISSIONS]["data"]["cuprum_thickness_limit"] = False
+
+        assert _not_permitted(
+            "pcb.outer_copper_weight", "2.5 oz", "heavy copper", "set 1 or 2"
+        ) in _refused_before_upload(client, config)
+
+    def test_heavy_copper_permission_is_asked_by_its_code(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+
+        assert submit.submit(client, config).ready
+        assert client.bodies(_PERMISSIONS) == [["cuprum_thickness_limit"]]
+
+    @pytest.mark.parametrize(
+        ("path", "data", "named"),
+        [
+            (_VIA_GATE, "yes", "via covering permission"),
+            (_PERMISSIONS, {}, "cuprum_thickness_limit"),
+        ],
+    )
+    def test_gate_answer_of_another_shape_is_an_error(
+        self, tmp_path, path, data, named
+    ):
+        client, config = _heavy_copper_run(tmp_path)
+        client.responses[path]["data"] = data
+
+        with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
+class TestHeavyCopperRestriction:
+    @pytest.mark.parametrize("value", ["yes", "", None])
+    def test_restriction_on_rules_out_2_5_oz_at_1_6_mm(self, tmp_path, value):
+        # efabb Fl (~24305): any value but "no" turns it on.
+        client, config = _heavy_copper_run(tmp_path)
+        client.responses[_SERVER_CONFIG]["data"][_RESTRICTION_KEY] = value
+
+        assert (
+            "pcb.outer_copper_weight: 2.5 oz is not offered for a 2-layer board of "
+            "1.6 mm while JLCPCB restricts heavy copper; choose one of: 1, 2, 3.5, "
+            "4.5" in _refused_before_upload(client, config)
+        )
+
+    def test_restriction_missing_from_the_answer_is_on(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+        client.responses[_SERVER_CONFIG]["data"] = {}
+
+        assert "while JLCPCB restricts heavy copper" in _refused_before_upload(
+            client, config
+        )
+
+    def test_restriction_no_lets_2_5_oz_through(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+
+        assert submit.submit(client, config).ready
+        assert client.bodies(_SERVER_CONFIG) == [[_RESTRICTION_KEY]]
+
+    def test_weight_the_restriction_does_not_hide_makes_no_call(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path, 3.5)
+        client.responses[_SERVER_CONFIG]["data"][_RESTRICTION_KEY] = "yes"
+
+        assert submit.submit(client, config).ready
+        assert _SERVER_CONFIG not in client.paths()
+
+    def test_answer_other_than_code_200_is_an_error(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+        client.responses[_SERVER_CONFIG] = {"code": 500, "message": "busy", "data": None}
+
+        with pytest.raises(JlcpcbAPIError, match="server config answered code 500"):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
 class TestAfterTheDraft:
     def test_stored_option_other_than_sent_is_an_error(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -1693,21 +1968,9 @@ class TestAfterTheDraft:
         assert result.ready
         assert result.report["warnings"] == []
 
-    @staticmethod
-    def _heavy_copper_run(tmp_path, stored_copper: float):
-        return _board_run(
-            tmp_path,
-            2,
-            _CONFIG.replace("layers = 4", "layers = 2")
-            .replace("inner_copper_weight = 0.5\n", "")
-            .replace("specify_stackup = false\n", "")
-            .replace("outer_copper_weight = 1", "outer_copper_weight = 2.5"),
-            insideCuprumThickness=None,
-            cuprumThickness=stored_copper,
-        )
 
     def test_heavy_copper_reaches_the_draft_and_read_back(self, tmp_path):
-        client, config = self._heavy_copper_run(tmp_path, 2.5)
+        client, config = _heavy_copper_run(tmp_path)
 
         result = submit.submit(client, config)
 
@@ -1720,7 +1983,7 @@ class TestAfterTheDraft:
         }
 
     def test_heavy_copper_stored_as_another_weight_is_an_error(self, tmp_path):
-        client, config = self._heavy_copper_run(tmp_path, 2.0)
+        client, config = _heavy_copper_run(tmp_path, stored=2.0)
 
         error = _submit_error(client, config)
 

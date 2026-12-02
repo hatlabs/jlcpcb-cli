@@ -54,6 +54,21 @@ _PRICE_PATH = f"{_CORE}/newShoppingCart/calculation"
 _ORDER_LIMITS_PATH = f"{_CORE}/order/getOrderMaxDimensions"
 _ASSEMBLY_LIMIT_PATH = f"{_CORE}/order/getOrderSmtMaxQty"
 _THICKNESS_LIST_PATH = f"{_CORE}/shoppingCart/queryStencilLayerPly"
+_PERMISSIONS_PATH = f"{_CORE}/clientAuth/checkWhiteByCodeList"
+_GATE_PATHS = {
+    limits.Gate.VIA_COVERING: f"{_CORE}/order/getAdornBestrowOpenCustomer",
+    limits.Gate.STANDARD_PCBA: f"{_CORE}/order/getSmtStandardOpenCustomer",
+    limits.Gate.BOTH_SIDES: f"{_CORE}/order/getSmtStandardDoubleOpenCustomer",
+    limits.Gate.CONFIRM_PLACEMENT: f"{_CORE}/order/getSmtConfirmFileOpenCustomer",
+    limits.Gate.STORAGE: (
+        f"{_CORE}/bomMatchRecordController/checkWhiteList/smt_fixture_storage"
+    ),
+}
+_SERVER_CONFIG_PATH = "/overseas-basic-data/v1/config/getConfigValueList"
+# efabb (~29813): the permission code of heavy copper.
+_HEAVY_COPPER_CODE = "cuprum_thickness_limit"
+# efabb (~27170): the server config key of the heavy copper restriction.
+_COPPER_RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 
 _DRAFT_TEMPLATE = "pcb_goods_add_request.json"
 _ANALYSIS_TEMPLATE = "bom_analyze_result_request.json"
@@ -441,14 +456,46 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> None:
     max_boards = _assembly_max(client)
     offered = _offered_thicknesses(client, config)
     s = config.options
+    open_gates = {gate: _gate_open(client, gate) for gate in limits.gates_needed(s)}
+    restricted = limits.copper_restriction_applies(s) and _copper_restricted(client)
     problems = (
         limits.thickness_problems(offered, order, s)
         + limits.holiday_problems(order, s)
         + limits.gold_thickness_problems(order, s)
         + limits.assembly_quantity_problems(max_boards, s)
+        + limits.gate_problems(open_gates, s)
+        + limits.copper_restriction_problems(restricted, s)
     )
     if problems:
         raise _refused(config, problems)
+
+
+def _gate_open(client: WebClient, gate: limits.Gate) -> bool:
+    what = f"the {gate} permission"
+    if gate is limits.Gate.HEAVY_COPPER:
+        answer = client.api_post(_PERMISSIONS_PATH, [_HEAVY_COPPER_CODE], host=CART_HOST)
+        return _flag(_object(answer, "data", what), _HEAVY_COPPER_CODE, what)
+    return _flag(_limit(client, _GATE_PATHS[gate]), "data", what)
+
+
+def _copper_restricted(client: WebClient) -> bool:
+    """Whether the server config restricts heavy copper.
+
+    efabb Fl (~24305) takes any value but "no" as on, a missing one included.
+    """
+    what = "server config"
+    answer = client.api_post(
+        _SERVER_CONFIG_PATH, [_COPPER_RESTRICTION_KEY], host=CART_HOST
+    )
+    # Its answer has no success field for WebClient to check.
+    if answer.get("code") != 200:
+        raise JlcpcbAPIError(
+            f"{what} answered code {answer.get('code')!r}: {answer.get('message')}"
+        )
+    value = _object(answer, "data", what).get(_COPPER_RESTRICTION_KEY)
+    if value is not None and not isinstance(value, str):
+        raise JlcpcbAPIError(f"{what} carries no text in {_COPPER_RESTRICTION_KEY}")
+    return (value or "").lower() != "no"
 
 
 def _order_limits(client: WebClient) -> limits.OrderLimits:
