@@ -660,7 +660,7 @@ class FakeClient:
         answer = self.responses[key]
         if isinstance(answer, list):
             answer = answer.pop(0)
-        if isinstance(answer, Exception):
+        if isinstance(answer, BaseException):
             raise answer
         return copy.deepcopy(answer)
 
@@ -2772,6 +2772,75 @@ class TestAdvancedList:
         assert _chosen(_elements(form)) == _HALSPA_ELEMENTS
         assert _elements(quote, "smtGoodRequest") == _elements(form)
         assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
+
+    def test_analysis_and_price_carry_the_drafts_elements(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + 'board_cleaning = "Dry-ice cleaning"\n'
+        )
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        (analysis,) = client.bodies(_RESULT)
+        (price,) = client.bodies(_PRICE)
+        assert ("S02", "O2", "Dry-ice cleaning") in _drafted(client)
+        assert _elements(analysis) == _elements(form)
+        assert _elements(price, "smtGoodRequest") == _elements(form)
+
+    @pytest.mark.parametrize(
+        ("step", "path"),
+        [
+            ("draft", _ADD),
+            ("BOM upload", f"{_UPLOAD_BOM_CPL}?bom"),
+            ("BOM analysis", _RESULT),
+        ],
+    )
+    def test_failure_before_the_analysis_names_the_options_the_draft_may_lack(
+        self, tmp_path, step, path
+    ):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + 'board_cleaning = "Dry-ice cleaning"\n'
+        )
+        client.responses[path] = [JlcpcbAPIError("API error (code=500)", 500)]
+
+        error = _submit_error(client, config)
+
+        assert error.step == step
+        assert error.report["warnings"][-1] == (
+            "draftUrl: JLCPCB stores the PCBA advanced options with the BOM "
+            "analysis, which the run did not finish, so the draft may lack "
+            "pcba.board_cleaning; start the order again rather than finishing "
+            "this draft"
+        )
+
+    def test_interrupt_before_the_analysis_prints_the_options_the_draft_may_lack(
+        self, tmp_path
+    ):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + 'board_cleaning = "Dry-ice cleaning"\n'
+        )
+        client.responses[f"{_UPLOAD_BOM_CPL}?bom"] = KeyboardInterrupt()
+        progress: list[str] = []
+
+        with pytest.raises(KeyboardInterrupt):
+            submit.submit(client, config, progress=progress.append)
+
+        assert progress[-1] == (
+            "Warning: draftUrl: JLCPCB stores the PCBA advanced options with the "
+            "BOM analysis, which the run did not finish, so the draft may lack "
+            "pcba.board_cleaning; start the order again rather than finishing "
+            "this draft"
+        )
+
+    def test_failure_with_every_option_at_its_default_adds_no_warning(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_RESULT] = [JlcpcbAPIError("API error (code=500)", 500)]
+
+        error = _submit_error(client, config)
+
+        assert not [w for w in error.report["warnings"] if "advanced" in w]
 
     def test_element_is_the_listed_item_at_its_child(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -7031,6 +7100,28 @@ class TestSubmitCommand:
         assert error.startswith("Error: ")
         assert "JLCPCB refused the request" in error
         assert "finish the submission in the browser" in error.lower()
+
+    def test_refusal_before_the_analysis_says_to_start_the_order_again(
+        self, tmp_path, monkeypatch
+    ):
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(_CONFIG + 'board_cleaning = "Dry-ice cleaning"\n')
+        client.responses[f"{_UPLOAD_BOM_CPL}?bom"] = JlcpcbRefusedError(
+            f"{CART_HOST}/api{_UPLOAD_BOM_CPL}", 403, "text/html"
+        )
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == 1
+        *_, warning, error = result.stderr.splitlines()
+        assert warning.startswith(
+            "Warning: draftUrl: JLCPCB stores the PCBA advanced options"
+        )
+        assert error.startswith("Error: BOM upload failed: JLCPCB refused")
+        assert error.endswith(
+            " Start the order again in the browser instead of finishing this "
+            "draft."
+        )
 
     @pytest.mark.parametrize("problems", [False, True])
     def test_no_call_goes_past_the_draft(self, tmp_path, monkeypatch, problems):
