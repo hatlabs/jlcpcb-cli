@@ -73,6 +73,20 @@ class Gate(StrEnum):
     # efabb checkWhiteList/smt_fixture_storage (~12191): closed, both the
     # Stencil Storage and Fixture Storage rows are hidden (~13669).
     STORAGE = "stencil and fixture storage"
+    # efabb queryPcbOrderServiceExtConfig's ulConfigInfo.whiteListFlag
+    # (~31247), isUlMarkWhite: closed, the UL Marking row is hidden
+    # (~25554, ~42811). The row also needs the plate brand gate, which
+    # Material Type needs for every board.
+    UL_MARKING = "UL marking"
+    # efabb checkWhiteByCodeList smt_paper_limit (~29836), isOpenSmtPpbp:
+    # closed, with PCBA on, Superb Quality and Paper between PCBs "Yes" are
+    # disabled on batch orders (~43814-43832) and reset (~27938-27961); on
+    # example orders they are disabled whatever the gate.
+    PAPER = "Paper between PCBs"
+    # efabb checkInspectionReportWhiteUser (~26948), openInspectReport:
+    # closed, the Inspection Report row is hidden on FR-4 (~25173-25180,
+    # ~35477).
+    INSPECTION_REPORT = "inspection report"
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +142,30 @@ _GATED = (
         Gate.STORAGE,
         lambda s: s["pcba.fixture_storage"] is True,
         "set false",
+    ),
+    _Gated(
+        "pcb.ul_marking",
+        Gate.UL_MARKING,
+        lambda s: s["pcb.ul_marking"] != "No",
+        'set "No"',
+    ),
+    _Gated(
+        "pcb.appearance_quality",
+        Gate.PAPER,
+        lambda s: s["pcb.appearance_quality"] == "Superb Quality",
+        'set "IPC Class 2 Standard"',
+    ),
+    _Gated(
+        "pcb.paper_between_pcbs",
+        Gate.PAPER,
+        lambda s: s["pcb.paper_between_pcbs"] is True,
+        "set false",
+    ),
+    _Gated(
+        "pcb.inspection_report",
+        Gate.INSPECTION_REPORT,
+        lambda s: s["pcb.inspection_report"] != (),
+        "set []",
     ),
 )
 
@@ -239,6 +277,8 @@ def _value(key: str, s: Selection) -> str:
     value = s[key]
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, tuple):
+        return json.dumps(list(value), ensure_ascii=False)
     return _quoted(str(value))
 
 
