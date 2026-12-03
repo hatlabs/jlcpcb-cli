@@ -297,6 +297,22 @@ def _problems(tmp_path: Path, config: dict[str, Table], **files) -> list[str]:
     return [line.strip() for line in error.splitlines()[1:]]
 
 
+_TEN_PERCENT = "±10% (±5Ω if value≤50Ω)"
+_IMPEDANCE_CHOICES = f'"No requirement", "{_TEN_PERCENT}"'
+
+
+def _specified(**pcb: str | bool) -> dict[str, Table]:
+    """The HALSPA config on a named stackup without impedance control."""
+    config = _halspa()
+    config["pcb"].update(
+        specify_stackup=True,
+        layer_stackup="JLC04161H-7628",
+        impedance_control="No requirement",
+    )
+    config["pcb"].update(pcb)
+    return config
+
+
 def _board(
     layers: int, thickness: float, **pcb: str | int | float | bool
 ) -> dict[str, Table]:
@@ -486,12 +502,48 @@ class TestOptionKeys:
 
         assert _problems(tmp_path, config) == ["pcb.hovercraft: unknown option"]
 
-    def test_impedance_control_is_not_a_key(self, tmp_path):
-        config = _halspa()
-        config["pcb"]["impedance_control"] = False
+    @pytest.mark.parametrize(
+        ("layers", "missing", "where"),
+        [
+            (
+                2,
+                "",
+                "; it applies only when pcb.specify_stackup is true, and "
+                "pcb.specify_stackup applies only when pcb.layers is 4 or more",
+            ),
+            (
+                4,
+                "  pcb.specify_stackup: missing (required when pcb.layers is 4 "
+                "or more); set one of: false, true\n",
+                "",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("flag", [False, True])
+    def test_boolean_impedance_control_names_its_choices(
+        self, tmp_path, layers, missing, where, flag
+    ):
+        # Configs written before pcb.specify_stackup set Specify Stackup with
+        # a boolean pcb.impedance_control; no boolean is an Impedance
+        # Control choice.
+        config = _board(layers, 1.6, impedance_control=flag)
+        config["pcb"].pop("specify_stackup", None)
 
-        (problem,) = _problems(tmp_path, config)
-        assert problem.startswith("pcb.impedance_control: unknown option")
+        assert _load_error(tmp_path, config) == (
+            f"{tmp_path / 'jlcpcb.toml'}:\n{missing}"
+            f"  pcb.impedance_control: {str(flag).lower()} is not one of: "
+            f"{_IMPEDANCE_CHOICES}{where}"
+        )
+
+    def test_boolean_impedance_control_beside_specify_stackup_false(self, tmp_path):
+        # A config that renamed the key but kept the old line is told both
+        # that the value is not a choice and that the key does not apply.
+        config = _board(4, 1.6, specify_stackup=False, impedance_control=False)
+
+        assert _problems(tmp_path, config) == [
+            f"pcb.impedance_control: false is not one of: {_IMPEDANCE_CHOICES}; "
+            "it applies only when pcb.specify_stackup is true"
+        ]
 
     def test_unknown_files_key_is_rejected(self, tmp_path):
         config = _halspa()
@@ -719,6 +771,29 @@ class TestConditionalOptions:
 
         assert loaded.payload["pcbGoods"]["insideCuprumThickness"] is None
 
+    def test_value_of_another_type_is_named_where_its_dependency_is_missing(
+        self, tmp_path
+    ):
+        config = _halspa()
+        del config["pcb"]["delivery_format"]
+        config["pcb"]["panel_columns"] = "two"
+
+        assert _problems(tmp_path, config) == [
+            'pcb.delivery_format: missing; set one of: "Single PCB", '
+            '"Panel by Customer"',
+            'pcb.panel_columns: "two" is not a whole number',
+        ]
+
+    def test_value_of_another_type_is_named_where_the_option_does_not_apply(
+        self, tmp_path
+    ):
+        config = _board(2, 1.6, inner_copper_weight="thick")
+
+        assert _problems(tmp_path, config) == [
+            'pcb.inner_copper_weight: "thick" is not one of: 0.5, 1.0, 2.0; '
+            "it applies only when pcb.layers is 4 or more"
+        ]
+
     def test_specify_stackup_is_required_from_four_layers(self, tmp_path):
         config = _halspa()
         del config["pcb"]["specify_stackup"]
@@ -738,18 +813,15 @@ class TestConditionalOptions:
     def test_specified_stackup_sends_yes_and_leaves_the_code_to_the_list(
         self, tmp_path
     ):
-        config = _halspa()
-        config["pcb"].update(specify_stackup=True, layer_stackup="JLC04161H-7628")
-
-        loaded = load_project_config(_project(tmp_path, config))
+        loaded = load_project_config(_project(tmp_path, _specified()))
 
         assert loaded.payload["pcbGoods"]["impedanceFlag"] == "yes"
         assert "impedanceTemplateCode" not in loaded.payload["pcbGoods"]
         assert loaded.options["pcb.layer_stackup"] == "JLC04161H-7628"
 
     def test_layer_stackup_is_required_with_a_specified_stackup(self, tmp_path):
-        config = _halspa()
-        config["pcb"]["specify_stackup"] = True
+        config = _specified()
+        del config["pcb"]["layer_stackup"]
 
         assert _problems(tmp_path, config) == [
             "pcb.layer_stackup: missing (required when pcb.specify_stackup is "
@@ -770,7 +842,8 @@ class TestConditionalOptions:
         config = _board(2, 1.6, layer_stackup="JLC04161H-7628")
 
         assert _problems(tmp_path, config) == [
-            "pcb.layer_stackup: applies only when pcb.specify_stackup is true"
+            "pcb.layer_stackup: applies only when pcb.specify_stackup is true, "
+            "and pcb.specify_stackup applies only when pcb.layers is 4 or more"
         ]
 
     def test_two_layer_board_sends_no_stackup(self, tmp_path):
@@ -893,6 +966,151 @@ class TestConditionalOptions:
         assert smt_goods["pcbAType"] == 1
         assert smt_goods["locaitonHole"] == "no"
         assert smt_goods["fiducials"] == "no"
+
+
+class TestImpedanceControl:
+    def test_is_required_with_a_specified_stackup(self, tmp_path):
+        config = _specified()
+        del config["pcb"]["impedance_control"]
+
+        assert _problems(tmp_path, config) == [
+            "pcb.impedance_control: missing (required when pcb.specify_stackup is "
+            f"true); set one of: {_IMPEDANCE_CHOICES}"
+        ]
+
+    def test_applies_only_with_a_specified_stackup(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["impedance_control"] = "No requirement"
+
+        assert _problems(tmp_path, config) == [
+            "pcb.impedance_control: applies only when pcb.specify_stackup is true"
+        ]
+
+    def test_is_rejected_below_four_layers(self, tmp_path):
+        config = _board(2, 1.6, impedance_control="No requirement")
+
+        assert _problems(tmp_path, config) == [
+            "pcb.impedance_control: applies only when pcb.specify_stackup is true, "
+            "and pcb.specify_stackup applies only when pcb.layers is 4 or more"
+        ]
+
+    def test_no_requirement_sends_its_service_and_the_report_at_no(self, tmp_path):
+        # efabb's add (~32760) sends IM_TR and ITR at their chosen options
+        # whenever the stackup is specified.
+        loaded = load_project_config(_project(tmp_path, _specified()))
+
+        services = loaded.payload[_SERVICES]
+        assert (services["IM_TR"], services["ITR"]) == (["No requirement"], ["No"])
+        assert "pcb.impedance_test_report" not in loaded.options
+
+    def test_unspecified_stackup_sends_neither_service(self, tmp_path):
+        services = load_project_config(_project(tmp_path)).payload[_SERVICES]
+
+        assert "IM_TR" not in services
+        assert "ITR" not in services
+
+    def test_ten_percent_leaves_the_report_out_by_default(self, tmp_path):
+        config = _specified(impedance_control=_TEN_PERCENT)
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        services = loaded.payload[_SERVICES]
+        assert (services["IM_TR"], services["ITR"]) == ([_TEN_PERCENT], ["No"])
+        assert loaded.options["pcb.impedance_test_report"] is False
+        assert "pcb.impedance_test_report" in loaded.defaulted
+
+    def test_ten_percent_takes_the_report(self, tmp_path):
+        config = _specified(
+            impedance_control=_TEN_PERCENT, impedance_test_report=True
+        )
+
+        services = load_project_config(_project(tmp_path, config)).payload[_SERVICES]
+
+        assert services["ITR"] == ["Yes"]
+
+    def test_ten_percent_confirms_the_production_file_by_default(self, tmp_path):
+        # efabb handleClickImpedanceControl (~35880-35887): ±10% sets Confirm
+        # Production file Yes with "Do not confirm automatically" ticked.
+        config = _specified(impedance_control=_TEN_PERCENT)
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload[_SERVICES]["CPF"] == ["Yes"]
+        assert loaded.payload["pcbGoods"]["autoConfirmProductionFile"] == 0
+        assert loaded.options["pcb.confirm_production_file"] is True
+        assert loaded.options["pcb.production_file_auto_confirm"] is False
+        assert {
+            "pcb.confirm_production_file",
+            "pcb.production_file_auto_confirm",
+        } <= set(loaded.defaulted)
+
+    def test_ten_percent_keeps_a_stated_production_file(self, tmp_path):
+        # efabb ~41402: the Confirm Production file buttons stay enabled.
+        config = _specified(
+            impedance_control=_TEN_PERCENT, confirm_production_file=False
+        )
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload[_SERVICES]["CPF"] == ["No"]
+        assert loaded.payload["pcbGoods"]["autoConfirmProductionFile"] is None
+
+    def test_ten_percent_keeps_a_stated_automatic_confirmation(self, tmp_path):
+        config = _specified(
+            impedance_control=_TEN_PERCENT, production_file_auto_confirm=True
+        )
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload[_SERVICES]["CPF"] == ["Yes"]
+        assert loaded.payload["pcbGoods"]["autoConfirmProductionFile"] == 1
+
+    def test_no_requirement_keeps_the_production_file_defaults(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _specified()))
+
+        assert loaded.payload[_SERVICES]["CPF"] == ["No"]
+        assert loaded.payload["pcbGoods"]["autoConfirmProductionFile"] is None
+
+    def test_ten_percent_is_not_offered_on_the_no_requirement_stackup(
+        self, tmp_path
+    ):
+        config = _specified(
+            impedance_control=_TEN_PERCENT, layer_stackup="No requirement"
+        )
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.impedance_control: "{_TEN_PERCENT}" is not offered with '
+            'pcb.layer_stackup "No requirement"; set "No requirement" or name '
+            "another stackup"
+        ]
+
+    def test_no_requirement_is_offered_on_the_no_requirement_stackup(
+        self, tmp_path
+    ):
+        config = _specified(layer_stackup="No requirement")
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.options["pcb.impedance_control"] == "No requirement"
+
+    @pytest.mark.parametrize("report", [True, False])
+    def test_report_applies_only_with_ten_percent(self, tmp_path, report):
+        config = _specified(impedance_test_report=report)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.impedance_test_report: applies only when pcb.impedance_control "
+            f'is "{_TEN_PERCENT}"'
+        ]
+
+    def test_report_is_rejected_without_a_specified_stackup(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["impedance_test_report"] = False
+
+        assert _problems(tmp_path, config) == [
+            "pcb.impedance_test_report: applies only when pcb.impedance_control "
+            f'is "{_TEN_PERCENT}", and pcb.impedance_control applies only when '
+            "pcb.specify_stackup is true"
+        ]
 
 
 class TestCrossOptionRules:

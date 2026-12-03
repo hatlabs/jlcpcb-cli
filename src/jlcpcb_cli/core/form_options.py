@@ -343,6 +343,16 @@ class Condition:
 
 
 @dataclass(frozen=True, slots=True)
+class ChoiceDefault:
+    """The default an earlier option's choice sets, as the form's click on
+    that choice sets it."""
+
+    key: str
+    choice: ConfigValue
+    value: ConfigValue
+
+
+@dataclass(frozen=True, slots=True)
 class Option:
     """One order-form option the config sets."""
 
@@ -366,6 +376,8 @@ class Option:
     # The value taken when the config leaves the option out; without
     # one the option is required. Only options that keep the board have one.
     default: ConfigValue | None = None
+    # Replaces default while the earlier option holds its choice.
+    choice_default: ChoiceDefault | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,6 +455,12 @@ def _yes_no(code: str) -> Choices:
 
 
 _NO_STACKUP = _pcb(impedanceFlag="no", impedanceTemplateCode=None)
+_STACKUP_SPECIFIED = Condition(
+    ("pcb.specify_stackup",),
+    lambda s: s["pcb.specify_stackup"] is True,
+    "pcb.specify_stackup is true",
+)
+_TEN_PERCENT = "±10% (±5Ω if value≤50Ω)"
 _FULLY_TESTED = "Flying Probe Fully Test"
 
 _PANEL_BY_CUSTOMER = Condition(
@@ -682,11 +700,30 @@ OPTIONS: tuple[Option, ...] = (
     Option(
         "pcb.layer_stackup",
         Listed("Layer Stackup", "JLC04161H-7628"),
+        when=_STACKUP_SPECIFIED,
+    ),
+    # efabb Impedance Control row (IM_TR, ~39780-39797), shown from 4 layers
+    # with a specified stackup; fr() (~28929) and the add's list (~32760)
+    # send IM_TR at its chosen option whenever the stackup is specified.
+    Option(
+        "pcb.impedance_control",
+        _labels("IM_TR", "No requirement", _TEN_PERCENT),
+        when=_STACKUP_SPECIFIED,
+    ),
+    # efabb isItrShow() (~36480-36488) shows the Impedance Test Report row
+    # only with ±10%, and any other Impedance Control resets it to its
+    # default (~35889), which fr() and the add's list send with IM_TR.
+    Option(
+        "pcb.impedance_test_report",
+        _yes_no("ITR"),
         when=Condition(
-            ("pcb.specify_stackup",),
-            lambda s: s["pcb.specify_stackup"] is True,
-            "pcb.specify_stackup is true",
+            ("pcb.impedance_control",),
+            lambda s: s["pcb.impedance_control"] == _TEN_PERCENT,
+            f"pcb.impedance_control is {_show(_TEN_PERCENT)}",
+            _service("ITR", _NO),
         ),
+        changes_board=False,
+        default=False,
     ),
     # efabb material buttons (~38529-38640), shown while the plate brand
     # gate is open: one per entry of the server's material list for the
@@ -818,11 +855,15 @@ OPTIONS: tuple[Option, ...] = (
         default=_FULLY_TESTED,
     ),
     # efabb Confirm Production file (CPF); it chooses the order's workflow.
+    # handleClickImpedanceControl (~35880-35887) sets Yes, with the box
+    # below ticked, on a click of Impedance Control ±10%; the buttons stay
+    # enabled (~41402).
     Option(
         "pcb.confirm_production_file",
         _yes_no("CPF"),
         changes_board=False,
         default=False,
+        choice_default=ChoiceDefault("pcb.impedance_control", _TEN_PERCENT, True),
     ),
     # efabb handleConfirmProductFile (~35526-35531): Yes sets
     # autoConfirmProductionFile 1, which the dialog's "Do not confirm
@@ -843,6 +884,7 @@ OPTIONS: tuple[Option, ...] = (
         ),
         changes_board=False,
         default=True,
+        choice_default=ChoiceDefault("pcb.impedance_control", _TEN_PERCENT, False),
     ),
     Option(
         "pcb.kelvin_test",
@@ -1495,6 +1537,25 @@ def _report_copper(s: Selection) -> str | None:
     return None
 
 
+def _impedance_stackup(s: Selection) -> str | None:
+    # efabb judgeImpedanceIsNoRequire() (~35944-35950) reads the chosen
+    # stackup's name in lower case; "no requirement" disables Impedance
+    # Control ±10% (~39846-39851), and ±10% disables that stackup
+    # (~39692-39700).
+    stackup = s["pcb.layer_stackup"]
+    if (
+        s["pcb.impedance_control"] == _TEN_PERCENT
+        and isinstance(stackup, str)
+        and stackup.lower() == "no requirement"
+    ):
+        return (
+            f"pcb.impedance_control: {_show(_TEN_PERCENT)} is not offered with "
+            f'pcb.layer_stackup {_show(stackup)}; set "No requirement" or name '
+            "another stackup"
+        )
+    return None
+
+
 # Clauses that depend on server state (holiday mode, build time, account
 # lists), on the board size from gerber detection or on the quote are not
 # checked here.
@@ -1586,6 +1647,7 @@ _RULES = (
         ),
         _report_copper,
     ),
+    Rule(("pcb.layer_stackup", "pcb.impedance_control"), _impedance_stackup),
 )
 
 
@@ -1607,12 +1669,9 @@ _UNKEYED_SERVICES: tuple[tuple[str, Callable[[Selection], bool]], ...] = (
 
 UNKEYED_SERVICES = frozenset(code for code, _ in _UNKEYED_SERVICES)
 # Services the draft never sends for the orders the CLI makes: the 2D
-# barcode's QRCPT and 2DBS go only with mark type 4 (~32759, ~32771), the
-# humidity card not at the draft template's typeNum 4 (~32768), and
-# impedance control and its report only with a specified stackup
-# (~32760-32761), which the CLI sends without them until it offers
-# Impedance Control.
-_UNSENT_SERVICES = ("QRCPT", "2DBS", "HIC", "IM_TR", "ITR")
+# barcode's QRCPT and 2DBS go only with mark type 4 (~32759, ~32771), and
+# the humidity card not at the draft template's typeNum 4 (~32768).
+_UNSENT_SERVICES = ("QRCPT", "2DBS", "HIC")
 
 
 def _option_services(option: Option) -> set[str]:
@@ -1695,7 +1754,8 @@ def encode_options(
     # The CLI's default of each option that took one of ``defaults``.
     replaced: dict[str, ConfigValue | None] = {}
     fields: dict[str, JsonValue] = {}
-    not_applying: set[str] = set()
+    # Each option off the form, with where it applies.
+    not_applying: dict[str, str] = {}
     for option in OPTIONS:
         condition = option.when
         section, name = option.key.split(".")
@@ -1704,25 +1764,50 @@ def encode_options(
         chained = condition is not None and any(
             k in not_applying for k in condition.depends_on
         )
-        # A missing or invalid dependency leaves its dependents unjudged.
-        if (
-            condition
+        # A missing or invalid dependency leaves unjudged whether its
+        # dependents apply.
+        unjudged = (
+            condition is not None
             and not chained
             and any(k not in selection for k in condition.depends_on)
-        ):
-            continue
-        if condition and (chained or not condition.holds(selection)):
-            not_applying.add(option.key)
+        )
+        if condition and (unjudged or chained or not condition.holds(selection)):
+            where = f"applies only when {condition.description}"
+            # A dependency off the form is named with its own condition, so
+            # that the message does not send the user to a key that cannot
+            # be set either.
+            off = next((k for k in condition.depends_on if k in not_applying), None)
+            if off is not None:
+                where += f", and {off} {not_applying[off]}"
             if name in table:
-                problems.append(
-                    f"{option.key}: applies only when {condition.description}"
-                )
-            fields.update(condition.otherwise)
+                # A value the option cannot take is named as such, so that a
+                # value written for another meaning of the key lists the
+                # values the key takes, and with where the option applies.
+                try:
+                    option.values.parse(table[name], selection)
+                except ValueError as exc:
+                    suffix = "" if unjudged else f"; it {where}"
+                    problems.append(f"{option.key}: {exc}{suffix}")
+                else:
+                    if not unjudged:
+                        problems.append(f"{option.key}: {where}")
+            if unjudged:
+                continue
+            not_applying[option.key] = where
+            # An option whose dependency is off the form is off it too, so
+            # the form sends nothing for it.
+            if not chained:
+                fields.update(condition.otherwise)
             continue
         default = changed.get(option.key, option.default)
+        by_choice = option.choice_default
+        if by_choice and selection.get(by_choice.key) == by_choice.choice:
+            # The form's click on the choice sets the option whatever the
+            # service list's default.
+            default = by_choice.value
+        elif name not in table and option.key in changed:
+            replaced[option.key] = option.default
         if name not in table and default is not None:
-            if option.key in changed:
-                replaced[option.key] = option.default
             selection[option.key] = default
             defaulted.append(option.key)
             continue
