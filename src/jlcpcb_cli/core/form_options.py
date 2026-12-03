@@ -7,7 +7,7 @@ other field of the form state keeps the value of the form template.
 ``READBACK`` says how ``newShoppingCart/pcbGoods/temp/info`` reports each
 stored field of ``pcbGoods`` and ``smtGoodsCache``, and ``compare_readback``
 checks a read-back against what was sent; it compares the stored services
-by code.
+and PCBA advanced items by code.
 
 Allowed values come from the cart page's JavaScript bundles, cited by file
 and identifier, or from the form state of the HALSPA submission JLCPCB
@@ -45,6 +45,16 @@ SMT_GOODS = "smtGoodsParam"
 # code in JLCPCB's service list. The run sends each service as the list
 # gives it.
 SERVICES = "orderServiceAddCartVos"
+# The payload's PCBA advanced options, as "smtPersonalConfigs.<code>": the
+# English label (childNameEn) of the child chosen of the item with that
+# serviceItemCode in JLCPCB's advanced list; and as "personalRemark.<code>"
+# the remark sent with a child that takes one. The run sends each item as
+# the list gives it.
+ADVANCED = "smtPersonalConfigs"
+REMARKS = "personalRemark"
+# The read-back's list of the PCBA advanced items JLCPCB stores, each with
+# its item code, child and remark.
+STORED_ADVANCED = "smtPersonalService"
 
 
 class OptionsError(Exception):
@@ -98,6 +108,11 @@ def _same_kind(value: object, sample: Scalar) -> bool:
             return _is_whole(value) or isinstance(value, float)
 
 
+# Characters JLCPCB's labels use that a keyboard types as their ASCII
+# lookalikes, so that a value typed for such a label can be told so.
+_KEYBOARD = str.maketrans({"‑": "-", "（": "(", "）": ")"})
+
+
 @dataclass(frozen=True, slots=True)
 class Choices:
     """A fixed set of config values, each setting some payload fields."""
@@ -110,6 +125,19 @@ class Choices:
             for allowed in self.by_value:
                 if allowed == value:
                     return allowed
+        if isinstance(value, str):
+            typed = value.translate(_KEYBOARD)
+            for label in self.by_value:
+                if isinstance(label, str) and label.translate(_KEYBOARD) == typed:
+                    differ = ", ".join(
+                        f"U+{ord(a):04X} where the value has {_show(b)}"
+                        for a, b in zip(label, value)
+                        if a != b
+                    )
+                    raise ValueError(
+                        f"{_show(value)} is not one of: {self.describe()}; "
+                        f"JLCPCB's label {_show(label)} has {differ}"
+                    )
         raise ValueError(f"{_show(value)} is not one of: {self.describe()}")
 
     def encode(self, value: ConfigValue, selection: Selection) -> Fields:
@@ -282,6 +310,29 @@ class Text:
 
 
 @dataclass(frozen=True, slots=True)
+class AssemblyRemark:
+    """Text that chooses a PCBA advanced item's "Yes" child and is its
+    remark; empty, it chooses the item's "No" child."""
+
+    code: str
+    text: Text
+
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
+        return self.text.parse(value, selection)
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        if not scalar(value):
+            return {f"{ADVANCED}.{self.code}": _NO}
+        return {
+            f"{ADVANCED}.{self.code}": "Yes",
+            **self.text.encode(value, selection),
+        }
+
+    def describe(self) -> str:
+        return self.text.describe()
+
+
+@dataclass(frozen=True, slots=True)
 class AssemblyQuantity:
     """The number of boards to assemble, out of the PCB quantity."""
 
@@ -367,6 +418,7 @@ class Option:
         | Reports
         | MinViaHole
         | Listed
+        | AssemblyRemark
     )
     when: Condition | None = None
     # Whether it changes the board or what is delivered: a stored field of
@@ -378,6 +430,9 @@ class Option:
     default: ConfigValue | None = None
     # Replaces default while the earlier option holds its choice.
     choice_default: ChoiceDefault | None = None
+    # Left out, the option takes the default JLCPCB's list gives the order,
+    # which the submission reads before upload; until then it has no value.
+    listed_default: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,6 +507,46 @@ def _labels(code: str, *labels: str) -> Choices:
 def _yes_no(code: str) -> Choices:
     """A service whose only options are "Yes" and "No", as a boolean."""
     return Choices({False: _service(code, _NO), True: _service(code, "Yes")})
+
+
+def _advanced(code: str, *labels: str) -> Choices:
+    """A PCBA advanced item's children, each chosen by its label."""
+    return Choices({label: {f"{ADVANCED}.{code}": label} for label in labels})
+
+
+def _advanced_yes_no(code: str) -> Choices:
+    """A PCBA advanced item whose only children are "Yes" and "No", as a
+    boolean."""
+    return Choices(
+        {
+            False: {f"{ADVANCED}.{code}": _NO},
+            True: {f"{ADVANCED}.{code}": "Yes"},
+        }
+    )
+
+
+# efabb's remark dialog of a PCBA advanced child (~9086).
+_REMARK_LENGTH = 500
+# The PCBA advanced children that take a remark.
+_COATINGS = (
+    "Single Side（50-200um）",
+    "Double Sides（50-200um）",
+    "Customized Thickness",
+)
+_SPECIAL_PARTS = "Caution for Special Parts"
+
+
+def _remark(code: str) -> Text:
+    """The remark of a PCBA advanced item's child that takes one."""
+    return Text((f"{REMARKS}.{code}",), _REMARK_LENGTH)
+
+
+def _remarked(key: str, *labels: str) -> Condition:
+    """Where a PCBA advanced option is at one of its children that take a
+    remark."""
+    shown = [_show(label) for label in labels]
+    listed = ", ".join(shown[:-1]) + f" or {shown[-1]}" if len(shown) > 1 else shown[0]
+    return Condition((key,), lambda s: s[key] in labels, f"{key} is {listed}")
 
 
 _NO_STACKUP = _pcb(impedanceFlag="no", impedanceTemplateCode=None)
@@ -1028,6 +1123,110 @@ OPTIONS: tuple[Option, ...] = (
         Choices({flag: _pcba(fixtureBackOrderFlag=flag) for flag in (False, True)}),
         changes_board=False,
         default=False,
+    ),
+    # The PCBA advanced options: the items of JLCPCB's advanced list, which
+    # efabb's PCBA panel shows (~12090-12100) and sends as smtPersonalConfigs
+    # (~32128-32137). The labels are the list's childNameEn. Those that
+    # change the assembled board or what is delivered are required; the
+    # others take the list's default for the PCBA type, as efabb
+    # setDefaultFlag (~9345-9395) chooses it.
+    Option(
+        "pcba.solder_paste",
+        _advanced("S010", "High temp.", "Medium temp.", "Low temp."),
+    ),
+    Option("pcba.conformal_coating", _advanced("S01", _NO, *_COATINGS)),
+    Option(
+        "pcba.conformal_coating_remark",
+        _remark("S01"),
+        when=_remarked("pcba.conformal_coating", *_COATINGS),
+        changes_board=False,
+        default="",
+    ),
+    Option(
+        "pcba.special_stencil",
+        _advanced(
+            "S016",
+            _NO,
+            "Step stencil",
+            "Add openings for unpopulated pads",
+            "Nano-coated stencil",
+            "User-specified stencil file(Gerber)",
+        ),
+    ),
+    Option("pcba.depanel", _advanced_yes_no("S05")),
+    Option(
+        "pcba.bake_components",
+        _advanced_yes_no("S15"),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.bake_components_remark",
+        _remark("S15"),
+        when=Condition(
+            ("pcba.bake_components",),
+            lambda s: s["pcba.bake_components"] is True,
+            "pcba.bake_components is true",
+        ),
+        changes_board=False,
+        default="",
+    ),
+    Option(
+        "pcba.photo_confirmation",
+        _advanced_yes_no("S06"),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.board_cleaning",
+        _advanced(
+            "S02",
+            _NO,
+            "Dry-ice cleaning",
+            _SPECIAL_PARTS,
+            "Solvent‑based Cleaning",
+        ),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.board_cleaning_remark",
+        _remark("S02"),
+        when=_remarked("pcba.board_cleaning", _SPECIAL_PARTS),
+        changes_board=False,
+        default="",
+    ),
+    Option(
+        "pcba.packaging",
+        _advanced(
+            "S03", "Antistatic bubble film", "Cardboard packaging", "ESD+Cardboard"
+        ),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.flying_probe_test",
+        _advanced("S20", _NO, "Yes(Other Design)", "Yes(Easy EDA Design)"),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.nitrogen_reflow",
+        _advanced("S19", _NO, "Yes (for Standard)", "Yes (for Economic)"),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.function_test",
+        _advanced_yes_no("S25"),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.remark",
+        AssemblyRemark("S07", _remark("S07")),
+        changes_board=False,
+        default="",
     ),
 )
 
@@ -1725,6 +1924,54 @@ def service_value(key: str, label: str) -> ConfigValue | None:
     return None
 
 
+def _advanced_codes(option: Option) -> set[str]:
+    """The codes of the PCBA advanced items an option chooses children of."""
+    values = option.values
+    if isinstance(values, AssemblyRemark):
+        return {values.code}
+    if not isinstance(values, Choices):
+        return set()
+    prefix = f"{ADVANCED}."
+    return {
+        path.removeprefix(prefix)
+        for fields in values.by_value.values()
+        for path in fields
+        if path.startswith(prefix)
+    }
+
+
+def _remark_codes(option: Option) -> set[str]:
+    """The codes of the PCBA advanced items an option holds the remark of."""
+    values = option.values
+    if isinstance(values, AssemblyRemark):
+        values = values.text
+    if not isinstance(values, Text):
+        return set()
+    prefix = f"{REMARKS}."
+    return {
+        path.removeprefix(prefix) for path in values.fields if path.startswith(prefix)
+    }
+
+
+# The option that chooses each PCBA advanced item's child, and the one that
+# holds the remark of its children that take one, by the item's code.
+ADVANCED_KEYS = {
+    code: option.key for option in OPTIONS for code in _advanced_codes(option)
+}
+REMARK_KEYS = {code: option.key for option in OPTIONS for code in _remark_codes(option)}
+
+
+def advanced_value(key: str, label: str) -> ConfigValue | None:
+    """The value of PCBA advanced option ``key`` that chooses the child
+    with this label; None when the CLI has none."""
+    (values,) = [option.values for option in OPTIONS if option.key == key]
+    if isinstance(values, Choices):
+        for value, fields in values.by_value.items():
+            if list(fields.values()) == [label]:
+                return value
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class EncodedOptions:
     """The config's options and the payload fields they set."""
@@ -1744,8 +1991,12 @@ def encode_options(
     A left-out option that applies takes its default, or its value in
     ``defaults``: JLCPCB's default where its service list's differs. The
     rules judge the options with the defaults filled in, and a rule broken
-    by one of ``defaults`` says that JLCPCB's default has changed. Raises
-    OptionsError naming every unknown, missing or invalid option.
+    by one of ``defaults`` says that JLCPCB's default has changed. An option
+    whose default JLCPCB's list gives takes it from ``defaults`` as the
+    expected default, not a changed one; without it the option has no
+    value, and an option that depends on it keeps the value the config
+    states, to be judged once the default is known. Raises OptionsError
+    naming every unknown, missing or invalid option.
     """
     changed = defaults or {}
     problems = _unknown_keys(sections)
@@ -1756,6 +2007,8 @@ def encode_options(
     fields: dict[str, JsonValue] = {}
     # Each option off the form, with where it applies.
     not_applying: dict[str, str] = {}
+    # The left-out options that wait for the default JLCPCB's list gives.
+    waiting: set[str] = set()
     for option in OPTIONS:
         condition = option.when
         section, name = option.key.split(".")
@@ -1771,6 +2024,11 @@ def encode_options(
             and not chained
             and any(k not in selection for k in condition.depends_on)
         )
+        waits = (
+            condition is not None
+            and unjudged
+            and all(k in selection or k in waiting for k in condition.depends_on)
+        )
         if condition and (unjudged or chained or not condition.holds(selection)):
             where = f"applies only when {condition.description}"
             # A dependency off the form is named with its own condition, so
@@ -1784,12 +2042,14 @@ def encode_options(
                 # value written for another meaning of the key lists the
                 # values the key takes, and with where the option applies.
                 try:
-                    option.values.parse(table[name], selection)
+                    value = option.values.parse(table[name], selection)
                 except ValueError as exc:
                     suffix = "" if unjudged else f"; it {where}"
                     problems.append(f"{option.key}: {exc}{suffix}")
                 else:
-                    if not unjudged:
+                    if waits:
+                        selection[option.key] = value
+                    elif not unjudged:
                         problems.append(f"{option.key}: {where}")
             if unjudged:
                 continue
@@ -1805,11 +2065,18 @@ def encode_options(
             # The form's click on the choice sets the option whatever the
             # service list's default.
             default = by_choice.value
-        elif name not in table and option.key in changed:
+        elif (
+            name not in table
+            and option.key in changed
+            and not option.listed_default
+        ):
             replaced[option.key] = option.default
         if name not in table and default is not None:
             selection[option.key] = default
             defaulted.append(option.key)
+            continue
+        if name not in table and option.listed_default:
+            waiting.add(option.key)
             continue
         if name not in table:
             required = (
@@ -1890,7 +2157,13 @@ def _unknown_keys(sections: Mapping[str, Mapping[str, object]]) -> list[str]:
 
 
 def _payload(fields: Mapping[str, JsonValue]) -> Payload:
-    payload: Payload = {PCB_GOODS: {}, SMT_GOODS: {}, SERVICES: {}}
+    payload: Payload = {
+        PCB_GOODS: {},
+        SMT_GOODS: {},
+        SERVICES: {},
+        ADVANCED: {},
+        REMARKS: {},
+    }
     for path, value in fields.items():
         target, name = path.split(".", 1)
         payload[target][name] = copy.deepcopy(value)
@@ -2157,13 +2430,14 @@ class ReadbackCheck:
     # Read-back sections missing or null although their counterpart was
     # sent: nothing in them was compared.
     absent_sections: tuple[str, ...]
-    # Stored services that were not sent.
+    # Stored services and PCBA advanced items that were not sent.
     unsent: tuple[str, ...]
 
 
 # Each read-back section and the sent section it reports.
 _SECTIONS = {PCB_GOODS: PCB_GOODS, SMT_CACHE: SMT_GOODS}
 _SERVICE = f"{SERVICES}."
+_ADVANCED_ITEM = f"{STORED_ADVANCED}."
 
 
 class _Absent:
@@ -2179,9 +2453,11 @@ def compare_readback(
     """Compare a read-back's ``data`` with the form state that was sent.
 
     ``sent`` holds the ``pcbGoods`` and ``smtGoodsParam`` of the request,
-    and its ``SERVICES`` entries by code in capitals. A service is compared
-    on the set of its options' configOptionName, which JLCPCB stores as
-    sent; Inspection Report sends one entry per report.
+    its ``SERVICES`` entries by code in capitals, and its ``ADVANCED``
+    elements by item code. A service is compared on the set of its options'
+    configOptionName, which JLCPCB stores as sent; Inspection Report sends
+    one entry per report. A PCBA advanced item is compared on its child's
+    code and its remark, a null or empty remark being none.
     """
     fields = flatten_readback(stored)
     sections = [name for name in _SECTIONS if isinstance(stored.get(name), dict)]
@@ -2192,11 +2468,13 @@ def compare_readback(
     ]
     if SERVICES in sent and not isinstance(stored.get(SERVICES), list):
         absent.append(SERVICES)
+    if ADVANCED in sent and not isinstance(stored.get(STORED_ADVANCED), list):
+        absent.append(STORED_ADVANCED)
     mismatches: list[Mismatch] = []
     unknown: list[str] = []
     unverified: list[str] = []
     for path, value in fields.items():
-        if path.startswith(_SERVICE):
+        if path.startswith((_SERVICE, _ADVANCED_ITEM)):
             continue
         readback = READBACK.get(path)
         if readback is None:
@@ -2244,13 +2522,31 @@ def compare_readback(
             mismatches.append(
                 Mismatch(path, list(labels), list(names), list(stored_names))
             )
-    # Like a section, the services count only where the request sent them.
+    advanced = sent.get(ADVANCED, {})
+    for code, element in advanced.items():
+        path = f"{_ADVANCED_ITEM}{code}"
+        if path not in fields:
+            if STORED_ADVANCED not in absent:
+                unverified.append(path)
+            continue
+        chosen = _choice(element)
+        kept = _choice(fields[path])
+        if (chosen["childCode"], chosen[REMARKS]) != (kept["childCode"], kept[REMARKS]):
+            mismatches.append(Mismatch(path, chosen, chosen, kept))
+    # Like a section, the services and the PCBA advanced items count only
+    # where the request sent them.
     unsent = [
         path
         for path in fields
         if SERVICES in sent
         and path.startswith(_SERVICE)
         and path.removeprefix(_SERVICE) not in services
+    ] + [
+        path
+        for path in fields
+        if ADVANCED in sent
+        and path.startswith(_ADVANCED_ITEM)
+        and path.removeprefix(_ADVANCED_ITEM) not in advanced
     ]
     return ReadbackCheck(
         tuple(mismatches),
@@ -2259,6 +2555,16 @@ def compare_readback(
         tuple(absent),
         tuple(unsent),
     )
+
+
+def _choice(entry: JsonValue) -> dict[str, JsonValue]:
+    """A PCBA advanced element's or stored item's child and remark."""
+    fields = entry if isinstance(entry, dict) else {}
+    return {
+        "childNameEn": fields.get("childNameEn"),
+        "childCode": fields.get("childCode"),
+        REMARKS: fields.get(REMARKS) or None,
+    }
 
 
 def _option_names(entries: JsonValue, name: str) -> tuple[str, ...]:
@@ -2272,8 +2578,9 @@ def _option_names(entries: JsonValue, name: str) -> tuple[str, ...]:
 
 
 def flatten_readback(stored: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    """A read-back's stored fields by path, as READBACK names them, and its
-    services' entries as ``SERVICES.<code>``, the code in capitals.
+    """A read-back's stored fields by path, as READBACK names them, its
+    services' entries as ``SERVICES.<code>``, the code in capitals, and its
+    PCBA advanced items as ``STORED_ADVANCED.<code>``.
 
     Only the sections that report stored options count; a section that is
     missing or null holds no fields.
@@ -2290,6 +2597,11 @@ def flatten_readback(stored: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
         if isinstance(code, str):
             services.setdefault(f"{_SERVICE}{code.upper()}", []).append(entry)
     fields.update(services)
+    items = stored.get(STORED_ADVANCED)
+    for entry in items if isinstance(items, list) else []:
+        code = entry.get("serviceItemCode") if isinstance(entry, dict) else None
+        if isinstance(code, str):
+            fields[f"{_ADVANCED_ITEM}{code}"] = entry
     return fields
 
 

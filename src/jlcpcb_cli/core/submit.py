@@ -10,6 +10,7 @@ JLCPCB accepted on 2026-12-01, shipped as package data under ``templates/``
 with the recording's identifiers removed; the run writes its own in.
 """
 
+import copy
 import functools
 import hashlib
 import html
@@ -26,13 +27,18 @@ from typing import NotRequired, TypedDict
 
 from jlcpcb_cli.core import limits
 from jlcpcb_cli.core.form_options import (
+    ADVANCED,
+    ADVANCED_KEYS,
     KNOWN_SERVICES,
     MATERIAL_SERVICES,
     OPTIONS,
     PCB_GOODS,
     READBACK,
+    REMARK_KEYS,
+    REMARKS,
     SERVICES,
     SMT_CACHE,
+    STORED_ADVANCED,
     SMT_GOODS,
     UNKEYED_SERVICES,
     ConfigValue,
@@ -40,6 +46,7 @@ from jlcpcb_cli.core.form_options import (
     Mismatch,
     OptionsError,
     Selection,
+    advanced_value,
     compare_readback,
     encode_options,
     encode_values,
@@ -79,6 +86,9 @@ _GATE_PATHS = {
     limits.Gate.INSPECTION_REPORT: (
         f"{_CORE}/shoppingCart/checkInspectionReportWhiteUser"
     ),
+    limits.Gate.PCBA_ADVANCED: (
+        f"{_CORE}/bomMatchRecordController/checkWhiteList/smtPersonalList"
+    ),
 }
 # The page posts to it without a body.
 _PLATE_BRAND_GATE_PATH = f"{_CORE}/shoppingCart/checkOrderPlateBrand"
@@ -91,6 +101,7 @@ _COPPER_SIZE_PATH = f"{_CORE}/order/queryPcbConfigProcessLimit"
 _PLATE_SIZE_PATH = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
 _ORDER_LIMIT_CHECK_PATH = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
 _SERVICE_LIST_PATH = f"{_CORE}/shoppingCart/quereyOrderService"
+_ADVANCED_LIST_PATH = f"{_CORE}/shoppingCart/smtGood/getServiceNameList"
 _QUOTE_PATH = f"{_CORE}/shoppingCart/calculationGoodsCostsNew"
 _SERVER_CONFIG_PATH = "/overseas-basic-data/v1/config/getConfigValueList"
 # The gates efabb asks checkWhiteByCodeList for in one call
@@ -155,6 +166,22 @@ _ACTIVE = "advancedOptionsActive"
 # efabb's lists take a service whose plateType text contains the form's
 # plateType (~28977, ~32703), 1 for FR-4.
 _FR4 = "1"
+_SERVICE_LIST = "service list"
+_ADVANCED_LIST = "PCBA advanced list"
+# A PCBA advanced child's productType: the pcbAType it is offered for, or
+# this for both.
+_EITHER_PCBA_TYPE = 2
+_PCBA_TYPES = {0: "Standard", 1: "Economic"}
+_BOTH_SIDES = "TB"
+_ADVANCED_CLOSED = (
+    ", ".join(
+        option.key
+        for option in OPTIONS
+        if option.key in ADVANCED_KEYS.values() and option.changes_board
+    )
+    + f": these options need JLCPCB's {limits.Gate.PCBA_ADVANCED} permission, "
+    "which this account does not have; order this board in the browser"
+)
 # The quote's top-level fields efabb gr() (~29115-29126) takes from the
 # form state, and the draft's pcbGoods keys that hold it.
 _QUOTE_FROM_FORM = {
@@ -341,14 +368,18 @@ class SubmitError(Exception):
     """A step failed from making the draft on; the draft stays on the account.
 
     Raised from ``cause``. ``report`` holds what the run found before it,
-    the draft's URL included.
+    the draft's URL included. ``lost`` is the warning, also in the report,
+    of the PCBA advanced options the draft may lack, or empty.
     """
 
-    def __init__(self, step: str, report: Report, cause: Exception) -> None:
+    def __init__(
+        self, step: str, report: Report, cause: Exception, lost: str = ""
+    ) -> None:
         super().__init__(f"{step} failed: {cause}")
         self.step = step
         self.report = report
         self.cause = cause
+        self.lost = lost
 
 
 def _quiet(step: str) -> None:
@@ -397,6 +428,7 @@ def submit(
             _draft_form,
             config,
             answers.services,
+            answers.advanced,
             answers.stackup,
             upload,
             detection,
@@ -413,9 +445,18 @@ def submit(
         report["defaultedOptions"].pop(key, None)
     _check_order_type(config, options, answers, quote, rails.ordered)
     _take_quote(form, quote)
-    draft = _Draft(_draft_url(file_id), report)
+    # JLCPCB stores the PCBA advanced options only with the BOM analysis.
+    lost = (
+        "draftUrl: JLCPCB stores the PCBA advanced options with the BOM "
+        "analysis, which the run did not finish, so the draft may lack "
+        f"{', '.join(answers.changed)}; start the order again rather than "
+        "finishing this draft"
+        if answers.changed
+        else ""
+    )
+    draft = _Draft(_draft_url(file_id), report, progress)
     report["draftUrl"] = draft.url
-    with draft.step("draft"):
+    with draft.step("draft", lost):
         progress(f"Making the assembly draft at {draft.url}")
         try:
             added = client.api_post(_DRAFT_PATH, form, host=CART_HOST)
@@ -428,13 +469,14 @@ def submit(
         progress("Draft made")
         goods_id = _text(added, "message", "draft")
         goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
-    with draft.step("BOM upload"):
+        advanced = _field(_object(form, SMT_GOODS, _DRAFT_TEMPLATE), ADVANCED, "draft")
+    with draft.step("BOM upload", lost):
         progress("Uploading the BOM")
         bom_no = _upload_bom_cpl(client, config.bom, "bom")
-    with draft.step("CPL upload"):
+    with draft.step("CPL upload", lost):
         progress("Uploading the CPL")
         cpl_no = _upload_bom_cpl(client, config.cpl, "coordinate")
-    with draft.step("BOM analysis"):
+    with draft.step("BOM analysis", lost):
         progress("Waiting for BOM matching")
         analysis = _analyse(
             client,
@@ -445,6 +487,7 @@ def submit(
             cpl_no=cpl_no,
             build_time=goods["achieveDate"],
             auto_confirm=goods["autoConfirmDfmFlag"],
+            advanced=advanced,
             rails=rails,
         )
         lines = _bom_lines(analysis.result)
@@ -459,11 +502,20 @@ def submit(
                 _text(e, "serviceConfigCode", _DRAFT_TEMPLATE) for e in entries
             )
         }
+        elements: Json = {
+            _text(e, "serviceItemCode", _DRAFT_TEMPLATE): e
+            for e in _items(smt, ADVANCED, _DRAFT_TEMPLATE)
+        }
         stored = _read_back(
             client,
             options,
             file_id,
-            {PCB_GOODS: goods, SMT_GOODS: smt, SERVICES: services},
+            {
+                PCB_GOODS: goods,
+                SMT_GOODS: smt,
+                SERVICES: services,
+                ADVANCED: elements,
+            },
             report,
         )
     with draft.step("BOM check"):
@@ -489,6 +541,7 @@ def submit(
             goods_id=goods_id,
             bom_no=bom_no,
             cpl_no=cpl_no,
+            advanced=advanced,
             rails=rails,
         )
     return SubmitResult(report=report, draft_url=draft.url, bom_problems=0)
@@ -496,17 +549,26 @@ def submit(
 
 @dataclass(frozen=True, slots=True)
 class _Draft:
-    """A draft on the account: a failing step hands it over in a SubmitError."""
+    """A draft on the account: a failing step hands it over in a SubmitError,
+    with ``lost``, when given, as a warning of what the draft lacks. An
+    interrupted step prints that warning, since no report follows."""
 
     url: str
     report: Report
+    progress: Callable[[str], None]
 
     @contextmanager
-    def step(self, name: str) -> Iterator[None]:
+    def step(self, name: str, lost: str = "") -> Iterator[None]:
         try:
             yield
+        except KeyboardInterrupt:
+            if lost:
+                self.progress(f"Warning: {lost}")
+            raise
         except Exception as exc:
-            raise SubmitError(name, self.report, exc) from exc
+            if lost:
+                self.report["warnings"].append(lost)
+            raise SubmitError(name, self.report, exc, lost) from exc
 
 
 def _report(config: ProjectConfig) -> Report:
@@ -636,6 +698,10 @@ class _Answers:
     report_minimum: float | None
     # JLCPCB's service list.
     services: tuple[_Service, ...]
+    # The PCBA advanced elements the draft sends.
+    advanced: tuple[Json, ...]
+    # The PCBA advanced options the config sets off the list's default.
+    changed: tuple[str, ...]
     # The material list for an example order, and its entry of the config's
     # material.
     materials: tuple[limits.Material, ...]
@@ -648,16 +714,20 @@ class _Answers:
 def _check_before_upload(
     client: WebClient, config: ProjectConfig
 ) -> tuple[ProjectConfig, _Answers]:
-    """Stage B: the config, with the service list's defaults, against
-    JLCPCB's limits that need no board size, and the draft's services
-    against JLCPCB's service list. Returns the config with those defaults.
+    """Stage B: the config, with the defaults of the service list and the
+    PCBA advanced list, against JLCPCB's limits that need no board size, and
+    the draft's services and PCBA advanced options against those lists.
+    Returns the config with those defaults.
 
     Raises ConfigError naming every problem with the config, and
-    JlcpcbAPIError naming every service or label the list lacks.
+    JlcpcbAPIError naming every service, item or label a list lacks.
     """
     services = _service_list(client)
+    items = _advanced_list(client, config)
     defaults, problems = _listed_defaults(config, services)
-    config = _with_defaults(config, defaults)
+    advanced_defaults, unknown_defaults = _advanced_defaults(config, items)
+    _check_list(_ADVANCED_LIST, unknown_defaults)
+    config = _with_defaults(config, defaults | advanced_defaults)
     order = _order_limits(client)
     max_boards = _assembly_max(client)
     thicknesses = _thickness_list(client)
@@ -689,7 +759,9 @@ def _check_before_upload(
         _material_options(material) if material else {},
         _service_keys(s),
     )
-    _check_services(problems + unmatched)
+    _check_list(_SERVICE_LIST, problems + unmatched)
+    advanced = _advanced_elements(items, config)
+    _check_list(_ADVANCED_LIST, advanced.unmatched)
     # The limits judge the form the draft sends, its services' options
     # among them.
     form = (
@@ -712,6 +784,7 @@ def _check_before_upload(
         + limits.economic_problems(economic, form, s)
         + limits.fixture_switch_problems(rack_area, s)
         + limits.report_quantity_problems(report_minimum, s, config.defaulted)
+        + list(advanced.refused)
     )
     # Without a material, the gate or the list has named a problem.
     if problems or material is None:
@@ -727,10 +800,12 @@ def _check_before_upload(
         confirm_threshold=_server_number(server, _CONFIRM_MONEY_KEY),
         report_minimum=report_minimum,
         services=services,
+        advanced=advanced.elements,
+        changed=advanced.changed,
         materials=materials,
         material=material,
         stackup=stackup,
-        warnings=tuple(warnings),
+        warnings=(*warnings, *advanced.warnings),
     )
 
 
@@ -983,12 +1058,323 @@ def _active_options(
     ]
 
 
-def _check_services(problems: Sequence[str]) -> None:
+def _check_list(what: str, problems: Sequence[str]) -> None:
     if problems:
         raise JlcpcbAPIError(
-            "JLCPCB's service list does not match what the CLI sends:\n"
+            f"JLCPCB's {what} does not match what the CLI sends:\n"
             + "\n".join(f"  {p}" for p in problems)
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _AdvancedChild:
+    """A child of an item of JLCPCB's PCBA advanced list."""
+
+    code: str
+    # childNameEn, the English label the form shows.
+    label: str
+    # productType: the pcbAType it is offered for, or _EITHER_PCBA_TYPE.
+    product_type: int
+    # orderRuleFlag: whether product_type limits it.
+    order_rule: bool
+    # doubleFaceFlag: whether it is offered for assembly on both sides.
+    both_sides: bool
+    # defaultCheckedFlag
+    default: bool
+    # illustrationFlag: it takes a remark.
+    remark: bool
+    # uploadFlag: it needs a file uploaded with it.
+    file: bool
+    # uploadRemark, which the element carries.
+    upload_remark: JsonValue
+
+
+@dataclass(frozen=True, slots=True)
+class _AdvancedItem:
+    """An item of JLCPCB's PCBA advanced list."""
+
+    code: str
+    label: str
+    children: tuple[_AdvancedChild, ...]
+    # Its plate-type limit for FR-4: the children it disables, and the one
+    # it defaults to.
+    disabled: tuple[str, ...]
+    plate_default: str | None
+    # The item as listed, which its element carries.
+    entry: Json
+
+
+def _advanced_list(
+    client: WebClient, config: ProjectConfig
+) -> tuple[_AdvancedItem, ...]:
+    """JLCPCB's PCBA advanced list, asked for as efabb (~12090-12100) asks:
+    once its whitelist is open.
+
+    Raises ConfigError when the whitelist is closed.
+    """
+    gate = limits.Gate.PCBA_ADVANCED
+    if not _open_gates(client, [gate])[gate]:
+        raise _refused(config, [_ADVANCED_CLOSED])
+    what = _ADVANCED_LIST
+    items: list[_AdvancedItem] = []
+    for item in _items(_limit(client, _ADVANCED_LIST_PATH), "data", what):
+        # The shared module's getPlateTypePersonalLimit takes the entry for
+        # the board's plateType that lists the children it disables.
+        listed = item.get("plateTypePersonalLimits")
+        limit = next(
+            (
+                entry
+                for entry in (listed if isinstance(listed, list) else [])
+                if isinstance(entry, dict)
+                and limits.js_number(entry.get("plateType")) == int(_FR4)
+                and isinstance(entry.get("disabledChildCodes"), list)
+            ),
+            {},
+        )
+        disabled = limit.get("disabledChildCodes")
+        plate_default = limit.get("defaultChildCode")
+        items.append(
+            _AdvancedItem(
+                code=_text(item, "serviceItemCode", what),
+                label=_text(item, "serviceItemNameEn", what),
+                children=tuple(
+                    _AdvancedChild(
+                        code=_text(child, "childCode", what),
+                        label=_text(child, "childNameEn", what),
+                        product_type=int(_number(child, "productType", what)),
+                        order_rule=_flag(child, "orderRuleFlag", what),
+                        both_sides=_flag(child, "doubleFaceFlag", what),
+                        default=_flag(child, "defaultCheckedFlag", what),
+                        remark=_flag(child, "illustrationFlag", what),
+                        file=_flag(child, "uploadFlag", what),
+                        upload_remark=child.get("uploadRemark"),
+                    )
+                    for child in _items(item, "childNames", what)
+                ),
+                disabled=tuple(
+                    code
+                    for code in (disabled if isinstance(disabled, list) else [])
+                    if isinstance(code, str)
+                ),
+                plate_default=plate_default
+                if isinstance(plate_default, str) and plate_default
+                else None,
+                entry=item,
+            )
+        )
+    return tuple(items)
+
+
+def _default_child(item: _AdvancedItem, pcba_type: int) -> _AdvancedChild | None:
+    """The child efabb setDefaultFlag (~9345-9395) chooses: the plate-type
+    limit's default, else the first marked default among the children
+    offered for the PCBA type."""
+    plate = next((c for c in item.children if c.code == item.plate_default), None)
+    if plate is not None:
+        return plate
+    return next(
+        (
+            c
+            for c in item.children
+            if c.default and c.product_type in (_EITHER_PCBA_TYPE, pcba_type)
+        ),
+        None,
+    )
+
+
+def _unsuited(child: _AdvancedChild | None, pcba_type: int, side: str) -> list[str]:
+    """What keeps a child from the order, as efabb isValidOrderRule
+    (~9429-9433) judges it, an item without a child as no child: the PCBA
+    type it is offered for, and assembly on both sides."""
+    reasons = []
+    if (
+        child is not None
+        and child.order_rule
+        and child.product_type not in (_EITHER_PCBA_TYPE, pcba_type)
+    ):
+        offered = _PCBA_TYPES.get(child.product_type, str(child.product_type))
+        reasons.append(f"needs pcba.type {_show(offered)}")
+    if side == _BOTH_SIDES and (child is None or not child.both_sides):
+        reasons.append('needs pcba.side "Top Side" or "Bottom Side"')
+    return reasons
+
+
+def _advanced_defaults(
+    config: ProjectConfig, items: Sequence[_AdvancedItem]
+) -> tuple[dict[str, ConfigValue], list[str]]:
+    """The value of each PCBA advanced option the config left out: the child
+    the list defaults to for the order's PCBA type; and the problems with
+    those defaults."""
+    waiting = {o.key for o in OPTIONS if o.listed_default} - config.options.keys()
+    pcba_type = int(limits.js_number(config.payload[SMT_GOODS]["pcbAType"]))
+    defaults: dict[str, ConfigValue] = {}
+    problems: list[str] = []
+    for item in items:
+        key = ADVANCED_KEYS.get(item.code)
+        child = _default_child(item, pcba_type)
+        if key is None or key not in waiting or child is None:
+            continue
+        value = advanced_value(key, child.label)
+        if value is None:
+            problems.append(
+                f"{key}: JLCPCB's {item.label} defaults to {_show(child.label)}, "
+                "which the CLI has no value for, so the CLI's label table is out "
+                "of date"
+            )
+        else:
+            defaults[key] = value
+    return defaults, problems
+
+
+@dataclass(frozen=True, slots=True)
+class _Advanced:
+    """The PCBA advanced elements the draft sends, and what matching the
+    config against JLCPCB's advanced list found."""
+
+    elements: tuple[Json, ...]
+    warnings: tuple[str, ...]
+    # The config's values the list does not take.
+    refused: tuple[str, ...]
+    # Where the list and the CLI's table disagree.
+    unmatched: tuple[str, ...]
+    # The options whose child is not the list's default for the PCBA type.
+    changed: tuple[str, ...]
+
+
+def _advanced_elements(
+    items: Sequence[_AdvancedItem], config: ProjectConfig
+) -> _Advanced:
+    """The elements efabb's add sends as smtPersonalConfigs (~32128-32137),
+    in the list's order: each item at the child the config chooses or the
+    list defaults to. An item whose child does not suit the order, which
+    the form disables (~9231-9246), is left out; a child the config states
+    that does not suit it is refused.
+
+    Each element is the item as listed with the fields the panel adds on
+    loading the list (~12263) and choosing a child (changeSelect
+    ~9524-9536), and the remark of a child that takes one. The shared
+    module's exclusivity check leaves mustSelect and exclusiveRequired
+    false.
+    """
+    s = config.options
+    smt = config.payload[SMT_GOODS]
+    pcba_type = int(limits.js_number(smt["pcbAType"]))
+    side = str(smt["patchLocation"])
+    chosen = config.payload[ADVANCED]
+    remarks = config.payload[REMARKS]
+    listed = {item.code for item in items}
+    elements: list[Json] = []
+    warnings: list[str] = []
+    refused: list[str] = []
+    unmatched: list[str] = []
+    changed: list[str] = []
+    for code, key in ADVANCED_KEYS.items():
+        if code in listed:
+            continue
+        lacking = f"JLCPCB's {_ADVANCED_LIST} has no item {code}, so the"
+        if key in s and key not in config.defaulted:
+            unmatched.append(f"{key}: {lacking} CLI's table is out of date")
+        else:
+            warnings.append(f"{key}: {lacking} draft leaves it out")
+    for item in items:
+        known = ADVANCED_KEYS.get(item.code)
+        name = known or f"{item.code} ({item.label})"
+        label = chosen.get(item.code)
+        child = (
+            _default_child(item, pcba_type)
+            if label is None
+            else next((c for c in item.children if c.label == label), None)
+        )
+        if label is not None and child is None:
+            offered = ", ".join(_show(c.label) for c in item.children)
+            unmatched.append(
+                f"{name}: JLCPCB's {item.label} offers no {_show(label)}, so the "
+                f"CLI's label table is out of date; it offers {offered}"
+            )
+            continue
+        stated = name in s and name not in config.defaulted
+        reasons = _unsuited(
+            child or next((c for c in item.children if c.default), None),
+            pcba_type,
+            side,
+        )
+        if reasons and stated:
+            refused += [f"{name}: {_show(s[name])} {reason}" for reason in reasons]
+            continue
+        if reasons:
+            warnings.append(
+                f"{name}: JLCPCB's form disables {item.label} for this order, so "
+                "the draft leaves it out"
+            )
+            continue
+        if child is None:
+            no_default = (
+                f"JLCPCB's {item.label} marks no default for pcba.type "
+                f"{_show(_PCBA_TYPES.get(pcba_type, str(pcba_type)))}"
+            )
+            if known is None:
+                unmatched.append(f"{name}: {no_default}")
+            else:
+                refused.append(f"{known}: missing; {no_default}")
+            continue
+        value = _show(s.get(name, child.label))
+        remark = remarks.get(item.code)
+        if known is None:
+            if child.file or child.remark:
+                unmatched.append(
+                    f"{name}: JLCPCB lists a PCBA advanced option the CLI does not "
+                    f"know, whose default {value} the CLI cannot send"
+                )
+                continue
+            warnings.append(
+                f"{name}: JLCPCB lists a PCBA advanced option the CLI does not "
+                f"know; the draft sends its default {value}"
+            )
+        elif stated and child.code in item.disabled:
+            refused.append(f"{known}: {value} is not offered for FR-4 boards")
+            continue
+        elif child.file:
+            refused.append(
+                f"{known}: {value} needs a file uploaded with it, which the CLI does "
+                "not send; order this board in the browser"
+            )
+            continue
+        elif child.remark != (remark is not None):
+            takes = "takes a" if child.remark else "takes no"
+            unmatched.append(
+                f"{known}: JLCPCB's {item.label} child {_show(child.label)} {takes} "
+                "remark, so the CLI's table is out of date"
+            )
+            continue
+        elif child.remark and not remark:
+            refused.append(
+                f"{REMARK_KEYS[item.code]}: missing; {known} {value} needs a remark"
+            )
+            continue
+        element = copy.deepcopy(item.entry) | {
+            "uploadError": False,
+            "smtAdvancedItemRemarkError": False,
+            "childCode": child.code,
+            "childNameEn": child.label,
+            "illustrationFlag": child.remark,
+            "uploadFlag": child.file,
+            "uploadRemark": child.upload_remark,
+            "disabledAll": False,
+            "mustSelect": False,
+            "exclusiveRequired": False,
+        }
+        if child.remark:
+            element["personalRemark"] = remark
+        elements.append(element)
+        if known is not None and child != _default_child(item, pcba_type):
+            changed.append(known)
+    return _Advanced(
+        tuple(elements),
+        tuple(warnings),
+        tuple(refused),
+        tuple(unmatched),
+        tuple(changed),
+    )
 
 
 def _check_after_detection(
@@ -1460,6 +1846,7 @@ def _layer_sequence(detection: Json, config: ProjectConfig) -> list[str]:
 def _draft_form(
     config: ProjectConfig,
     services: Sequence[_Service],
+    advanced: Sequence[Json],
     stackup: limits.Stackup | None,
     upload: Json,
     detection: Json,
@@ -1471,8 +1858,8 @@ def _draft_form(
     """The form state ``temp/pcbGoods/add`` takes, as the mapping above says,
     with the values the order forced in place of the defaults they replace,
     the material list's entry of the config's material, the stackup list's
-    entry of its stackup, and the services JLCPCB's list gives for the
-    options and the material."""
+    entry of its stackup, the services JLCPCB's list gives for the options
+    and the material, and the PCBA advanced elements."""
     options = {**config.options, **forced}
     payload = encode_values(forced, options)
     form = _template(_DRAFT_TEMPLATE)
@@ -1482,7 +1869,7 @@ def _draft_form(
         _material_options(material),
         _service_keys(options),
     )
-    _check_services(problems)
+    _check_list(_SERVICE_LIST, problems)
     form[SERVICES] = [
         {
             "serviceConfigCode": s.service.code,
@@ -1501,8 +1888,12 @@ def _draft_form(
         goods["impedanceTemplateCode"] = stackup.code
     goods[_ACTIVE] = _active_options(services, sent)
     goods[_LAYER_SEQUENCE] = [*sequence]
+    elements: list[JsonValue] = [copy.deepcopy(e) for e in advanced]
     _object(form, SMT_GOODS, _DRAFT_TEMPLATE).update(
-        config.payload[SMT_GOODS] | payload[SMT_GOODS] | _growth(rails)
+        config.payload[SMT_GOODS]
+        | payload[SMT_GOODS]
+        | _growth(rails)
+        | {ADVANCED: elements}
     )
     goods["fileMsg"] = _merged(_object(goods, "fileMsg", _DRAFT_TEMPLATE), upload)
     message = _merged(_object(goods, "pcbMsg", _DRAFT_TEMPLATE), detection)
@@ -1860,6 +2251,7 @@ def _analyse(
     cpl_no: str,
     build_time: JsonValue,
     auto_confirm: JsonValue,
+    advanced: JsonValue,
     rails: limits.Rails,
 ) -> _Analysis:
     """Run JLCPCB's BOM matching on the uploaded BOM and CPL.
@@ -1889,7 +2281,8 @@ def _analyse(
     sent = _object(body, SMT_GOODS, _ANALYSIS_TEMPLATE)
     # The smt-order page's bundle cdcad91d846a50f33bee.js (~4083) sends the
     # draft's autoConfirmDfmFlag, which the draft request carries only in
-    # pcbGoods.
+    # pcbGoods. The analysis carries the same PCBA advanced elements as the
+    # draft, as the smt-order page's analysis carries them.
     sent.update(
         config.payload[SMT_GOODS]
         | files
@@ -1898,6 +2291,7 @@ def _analyse(
             "bomParsingTaskId": task_id,
             "pcbAchieveTime": build_time,
             "autoConfirmDfmFlag": auto_confirm,
+            ADVANCED: advanced,
         }
     )
     problems: list[BomProblem] = []
@@ -1950,9 +2344,10 @@ def _read_back(
     """Read the draft's stored options and check them against those sent.
 
     Adds the stored options and the warnings to the report, then raises if
-    a stored value or service option differs from the sent one, a section
-    or the services are missing, or a field or service of an option that
-    changes the board could not be checked.
+    a stored value, service option or PCBA advanced child or remark differs
+    from the sent one, a section, the services or the PCBA advanced items
+    are missing, or a field, service or PCBA advanced item of an option
+    that changes the board could not be checked.
     """
     response = client.api_get(
         _READ_BACK_PATH, _stamped({"fileAccessId": file_id}), host=CART_HOST
@@ -1962,6 +2357,10 @@ def _read_back(
         for entry in _items(stored, SERVICES, "read-back"):
             _text(entry, "serviceConfigCode", "read-back")
             _text(entry, "configOptionName", "read-back")
+    if stored.get(STORED_ADVANCED) is not None:
+        for entry in _items(stored, STORED_ADVANCED, "read-back"):
+            _text(entry, "serviceItemCode", "read-back")
+            _text(entry, "childCode", "read-back")
     check = compare_readback(sent, stored)
     reads = _option_reads(options)
     fields = flatten_readback(stored)
@@ -2035,6 +2434,11 @@ def _option_reads(options: Selection) -> dict[str, list[str]]:
         ]
     for code, key in _service_keys(options).items():
         reads[key].append(f"{SERVICES}.{code}")
+    for keys in (ADVANCED_KEYS, REMARK_KEYS):
+        for code, key in keys.items():
+            path = f"{STORED_ADVANCED}.{code}"
+            if key in options and path not in reads[key]:
+                reads[key].append(path)
     # The submission writes the stackup's code.
     if "pcb.layer_stackup" in options:
         reads["pcb.layer_stackup"].append(f"{PCB_GOODS}.{_STACKUP_CODE}")
@@ -2123,9 +2527,11 @@ def _price(
     goods_id: str,
     bom_no: str,
     cpl_no: str,
+    advanced: JsonValue,
     rails: limits.Rails,
 ) -> None:
-    """Quote the PCB and the assembly for the draft as it stands.
+    """Quote the PCB and the assembly for the draft as it stands, its PCBA
+    advanced elements included.
 
     Adds the price and build-time options to the report, and a warning
     unless the build time the draft sent is JLCPCB's default for the board.
@@ -2145,6 +2551,7 @@ def _price(
             "coordinateFileNo": cpl_no,
             "pasteNumber": config.payload[SMT_GOODS]["pasteNumber"],
             "selectList": selected,
+            ADVANCED: advanced,
         }
     )
     response = client.api_post(_PRICE_PATH, body, host=CART_HOST)
