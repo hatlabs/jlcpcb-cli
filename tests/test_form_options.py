@@ -94,10 +94,12 @@ def test_option_keys_are_unique():
 
 def test_only_options_that_keep_the_board_have_a_default():
     for option in OPTIONS:
-        if option.default is not None:
+        by_choice = option.choice_default
+        defaults = [option.default, by_choice.value if by_choice else None]
+        for default in [d for d in defaults if d is not None]:
             assert not option.changes_board, option.key
-            parsed = option.values.parse(option.default, {})
-            assert parsed == option.default, option.key
+            parsed = option.values.parse(default, {})
+            assert parsed == default, option.key
 
 
 def test_conditions_depend_only_on_earlier_options():
@@ -105,6 +107,8 @@ def test_conditions_depend_only_on_earlier_options():
     for option in OPTIONS:
         if option.when:
             assert set(option.when.depends_on) <= seen, option.key
+        if option.choice_default:
+            assert option.choice_default.key in seen, option.key
         seen.add(option.key)
 
 
