@@ -163,7 +163,7 @@ class MinViaHole:
         # but 0.3 mm and, on 2 layers, advancedOptionsDisabled2 for 0.25 mm or
         # less, every other label; a material change sets both from the via
         # alone (~33729-33732), so each is false otherwise.
-        small = value != _STANDARD_VIA
+        small = value != STANDARD_VIA
         return {
             **self.labels.encode(value, selection),
             **_pcb(
@@ -306,6 +306,33 @@ class AssemblyQuantity:
 
 
 @dataclass(frozen=True, slots=True)
+class Listed:
+    """A label of a list JLCPCB serves for the board, which the submission
+    matches against the list before upload; the entry it names sets the
+    fields the label alone does not."""
+
+    # The form's label for the list's row.
+    row: str
+    example: str
+    # The payload field that takes the label as is, if any.
+    field: str | None = None
+
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{_show(value)} is not {self.describe()}")
+        return value
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        return {self.field: scalar(value)} if self.field else {}
+
+    def describe(self) -> str:
+        return (
+            f"a {self.row} label JLCPCB lists for the board, such as "
+            f"{_show(self.example)}"
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Condition:
     """When an option applies; otherwise the config leaves it out."""
 
@@ -329,6 +356,7 @@ class Option:
         | AssemblyQuantity
         | Reports
         | MinViaHole
+        | Listed
     )
     when: Condition | None = None
     # Whether it changes the board or what is delivered: a stored field of
@@ -628,8 +656,8 @@ OPTIONS: tuple[Option, ...] = (
         ),
     ),
     # efabb impedanceFlag row (~39551, i18n_cart_138), shown from 4 layers.
-    # "yes" needs a stackup's impedanceTemplateCode from the server, which
-    # _stackup refuses until the config can name one. Below 4 layers efabb
+    # "yes" sends the impedanceTemplateCode of pcb.layer_stackup's entry in
+    # the server's stackup list, which the submission writes. Below 4 layers efabb
     # gr() (~28866) sends null, but this sends "no": JLCPCB stored it on a
     # 2-layer draft replayed on 2026-12-02, and null was not tried.
     Option(
@@ -646,6 +674,28 @@ OPTIONS: tuple[Option, ...] = (
             "pcb.layers is 4 or more",
             _NO_STACKUP,
         ),
+    ),
+    # efabb stackup buttons, by the showName of each entry of the server's
+    # stackup list for the board (~1665). The submission matches the label
+    # against the list before upload and writes the entry's
+    # impedanceTemplateCode as the form does (~28573).
+    Option(
+        "pcb.layer_stackup",
+        Listed("Layer Stackup", "JLC04161H-7628"),
+        when=Condition(
+            ("pcb.specify_stackup",),
+            lambda s: s["pcb.specify_stackup"] is True,
+            "pcb.specify_stackup is true",
+        ),
+    ),
+    # efabb material buttons (~38529-38640), shown while the plate brand
+    # gate is open: one per entry of the server's material list for the
+    # board, by its showTagValue. The submission matches the label against
+    # the list before upload and sends the entry's brand and services as
+    # efabb nl() (~34206-34241) does.
+    Option(
+        "pcb.material_type",
+        Listed("Material Type", "FR4 TG135", f"{PCB_GOODS}.showTagValue"),
     ),
     # efabb GoldFingers buttons (i18n_cart_140): goldFingerBevel 0 is "No",
     # any other value "Yes"; the chamfer then sets the value.
@@ -1161,17 +1211,6 @@ def _castellated_layers(s: Selection) -> str | None:
     return None
 
 
-def _stackup(s: Selection) -> str | None:
-    # efabb impedanceFlag "yes" sends the impedanceTemplateCode of a stackup
-    # chosen from the server's list, which the config cannot name yet.
-    if s["pcb.specify_stackup"] is True:
-        return (
-            "pcb.specify_stackup: a named layer stackup is not supported yet; "
-            "set false"
-        )
-    return None
-
-
 def _electrical_test_layers(s: Selection) -> str | None:
     # efabb renders Not Test only when stencilLayer is 1 (~41769) and Random
     # Test only at 1 layer or for 2-layer batch orders (~41636); from 4
@@ -1227,7 +1266,7 @@ def _press_fit(s: Selection) -> str | None:
     return None
 
 
-_STANDARD_VIA = "0.3mm/(0.4/0.45mm)"
+STANDARD_VIA = "0.3mm/(0.4/0.45mm)"
 _SMALLEST_VIA = "0.1mm/(0.2/0.25mm)"
 
 
@@ -1236,7 +1275,7 @@ def _small_via_kelvin(s: Selection) -> str | None:
     # but 0.3 mm, with which Rs() (~31449-31458) chooses 4-wire Kelvin Test
     # "Yes" and its buttons are disabled (~43809-43812).
     via = s["pcb.min_via_hole"]
-    if via != _STANDARD_VIA and s["pcb.kelvin_test"] is not True:
+    if via != STANDARD_VIA and s["pcb.kelvin_test"] is not True:
         return (
             f"pcb.kelvin_test: pcb.min_via_hole {_show(via)} needs the 4-wire "
             "Kelvin test; set true"
@@ -1250,7 +1289,7 @@ def _small_via_covering(s: Selection) -> str | None:
     # Tented, Untented and Copper paste Filled & Capped and da() picks
     # Plugged.
     via, covering = s["pcb.min_via_hole"], s["pcb.via_covering"]
-    if s["pcb.layers"] != 2 or via == _STANDARD_VIA:
+    if s["pcb.layers"] != 2 or via == STANDARD_VIA:
         return None
     offered = [
         v
@@ -1485,7 +1524,6 @@ _RULES = (
     ),
     Rule(("pcb.thickness", "pcb.color", "pcb.surface_finish"), _purple),
     Rule(("pcb.layers", "pcb.castellated_holes"), _castellated_layers),
-    Rule(("pcb.specify_stackup",), _stackup),
     Rule(("pcb.layers", "pcb.electrical_test"), _electrical_test_layers),
     Rule(("pcb.color", "pcb.electrical_test"), _electrical_test_purple),
     Rule(("pcba.type", "pcba.side"), _assembly_side),
@@ -1572,7 +1610,8 @@ UNKEYED_SERVICES = frozenset(code for code, _ in _UNKEYED_SERVICES)
 # barcode's QRCPT and 2DBS go only with mark type 4 (~32759, ~32771), the
 # humidity card not at the draft template's typeNum 4 (~32768), and
 # impedance control and its report only with a specified stackup
-# (~32760-32761), which the config cannot choose.
+# (~32760-32761), which the CLI sends without them until it offers
+# Impedance Control.
 _UNSENT_SERVICES = ("QRCPT", "2DBS", "HIC", "IM_TR", "ITR")
 
 
@@ -1597,11 +1636,16 @@ def _option_services(option: Option) -> set[str]:
     }
 
 
+# The services efabb nl() (~34206-34241) sets from the material chosen:
+# FT155's option named by the entry's tagValue and OR_BR's by its brand.
+MATERIAL_SERVICES = ("FT155", "OR_BR")
+
 # The services some option or the board decides on, by code.
 KNOWN_SERVICES = frozenset(
     {code for option in OPTIONS for code in _option_services(option)}
     | UNKEYED_SERVICES
     | set(_UNSENT_SERVICES)
+    | set(MATERIAL_SERVICES)
 )
 
 
@@ -1651,13 +1695,24 @@ def encode_options(
     # The CLI's default of each option that took one of ``defaults``.
     replaced: dict[str, ConfigValue | None] = {}
     fields: dict[str, JsonValue] = {}
+    not_applying: set[str] = set()
     for option in OPTIONS:
         condition = option.when
-        if condition and any(k not in selection for k in condition.depends_on):
-            continue
         section, name = option.key.split(".")
         table = sections.get(section, {})
-        if condition and not condition.holds(selection):
+        # An option whose dependency does not apply does not apply either.
+        chained = condition is not None and any(
+            k in not_applying for k in condition.depends_on
+        )
+        # A missing or invalid dependency leaves its dependents unjudged.
+        if (
+            condition
+            and not chained
+            and any(k not in selection for k in condition.depends_on)
+        ):
+            continue
+        if condition and (chained or not condition.holds(selection)):
+            not_applying.add(option.key)
             if name in table:
                 problems.append(
                     f"{option.key}: applies only when {condition.description}"
@@ -1845,7 +1900,6 @@ READBACK: dict[str, Readback] = {
         "plateType",
         "backToSingle",
         "orderProductType",
-        "impedanceTemplateCode",
         "stiffener",
         "showTagValue",
         "smtExclusiveAchieve",
@@ -1881,6 +1935,9 @@ READBACK: dict[str, Readback] = {
         Stored.RECODED, f"{PCB_GOODS}.goodsType", {4: 1}
     ),
     **_null_or_echoed(
+        # temp/info returns null even where the draft keeps the stackup, as
+        # the cart shows it.
+        "impedanceTemplateCode",
         "agreeShrinkHole",
         "agreeSplitHole",
         "edgeGrindingFlag",

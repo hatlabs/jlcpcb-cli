@@ -41,6 +41,7 @@ _HALSPA: dict[str, Table] = {
         "mark_on_pcb": "Remove Mark",
         "castellated_holes": False,
         "specify_stackup": False,
+        "material_type": "FR4 TG135",
         "gold_fingers": False,
         "via_plating_method": "Not Specified",
         "min_via_hole": "0.3mm/(0.4/0.45mm)",
@@ -90,6 +91,7 @@ _HALSPA_PCB_GOODS = {
     "halfHoleNumber": None,
     "impedanceFlag": "no",
     "impedanceTemplateCode": None,
+    "showTagValue": "FR4 TG135",
     "goldFingerBevel": 0,
     "advancedOptionsDisabled1": False,
     "advancedOptionsDisabled2": False,
@@ -122,8 +124,8 @@ _HALSPA_SMT_GOODS = {
 }
 _SERVICES = "orderServiceAddCartVos"
 # The services the browser sent in the same submission, by code and English
-# label (configOptionShow), but for FT155 and OR_BR, which the draft template
-# holds, and N2B, which the form adds by its Chinese name.
+# label (configOptionShow), but for FT155 and OR_BR, which the material
+# JLCPCB lists chooses, and N2B, which the form adds by its Chinese name.
 _HALSPA_SERVICES = {
     "VAPG": ["Not Specified"],
     "MVHC": ["0.3mm/(0.4/0.45mm)"],
@@ -611,6 +613,24 @@ class TestOptionValues:
             'electronics", "Aerospace", "Medical"'
         ]
 
+    def test_material_type_is_required(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["material_type"]
+
+        assert _problems(tmp_path, config) == [
+            "pcb.material_type: missing; set one of: a Material Type label "
+            'JLCPCB lists for the board, such as "FR4 TG135"'
+        ]
+
+    def test_material_type_is_a_label(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["material_type"] = 135
+
+        assert _problems(tmp_path, config) == [
+            "pcb.material_type: 135 is not a Material Type label JLCPCB lists "
+            'for the board, such as "FR4 TG135"'
+        ]
+
     def test_surface_finish_label_maps_to_the_payload_value(self, tmp_path):
         config = _board(4, 1.6, surface_finish="ENIG")
 
@@ -713,6 +733,44 @@ class TestConditionalOptions:
 
         assert _problems(tmp_path, config) == [
             "pcb.specify_stackup: applies only when pcb.layers is 4 or more"
+        ]
+
+    def test_specified_stackup_sends_yes_and_leaves_the_code_to_the_list(
+        self, tmp_path
+    ):
+        config = _halspa()
+        config["pcb"].update(specify_stackup=True, layer_stackup="JLC04161H-7628")
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["impedanceFlag"] == "yes"
+        assert "impedanceTemplateCode" not in loaded.payload["pcbGoods"]
+        assert loaded.options["pcb.layer_stackup"] == "JLC04161H-7628"
+
+    def test_layer_stackup_is_required_with_a_specified_stackup(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["specify_stackup"] = True
+
+        assert _problems(tmp_path, config) == [
+            "pcb.layer_stackup: missing (required when pcb.specify_stackup is "
+            "true); set one of: a Layer Stackup label JLCPCB lists for the board, "
+            'such as "JLC04161H-7628"'
+        ]
+
+    def test_layer_stackup_applies_only_with_a_specified_stackup(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["layer_stackup"] = "JLC04161H-7628"
+
+        assert _problems(tmp_path, config) == [
+            "pcb.layer_stackup: applies only when pcb.specify_stackup is true"
+        ]
+
+    def test_layer_stackup_is_rejected_below_four_layers(self, tmp_path):
+        # pcb.specify_stackup does not apply, so neither does its dependent.
+        config = _board(2, 1.6, layer_stackup="JLC04161H-7628")
+
+        assert _problems(tmp_path, config) == [
+            "pcb.layer_stackup: applies only when pcb.specify_stackup is true"
         ]
 
     def test_two_layer_board_sends_no_stackup(self, tmp_path):
@@ -858,15 +916,6 @@ class TestCrossOptionRules:
         config["pcb"].update(layers=6, via_covering="Untented")
 
         assert "Epoxy Filled & Untented" in _load_error(tmp_path, config)
-
-    def test_named_stackup_is_not_supported_yet(self, tmp_path):
-        config = _halspa()
-        config["pcb"]["specify_stackup"] = True
-
-        assert _problems(tmp_path, config) == [
-            "pcb.specify_stackup: a named layer stackup is not supported yet; "
-            "set false"
-        ]
 
     def test_both_sides_needs_standard_assembly(self, tmp_path):
         config = _halspa()
