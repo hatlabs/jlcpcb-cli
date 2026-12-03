@@ -41,6 +41,7 @@ _HALSPA: dict[str, Table] = {
         "mark_on_pcb": "Remove Mark",
         "castellated_holes": False,
         "specify_stackup": False,
+        "material_type": "FR4 TG135",
         "gold_fingers": False,
         "via_plating_method": "Not Specified",
         "min_via_hole": "0.3mm/(0.4/0.45mm)",
@@ -90,6 +91,7 @@ _HALSPA_PCB_GOODS = {
     "halfHoleNumber": None,
     "impedanceFlag": "no",
     "impedanceTemplateCode": None,
+    "showTagValue": "FR4 TG135",
     "goldFingerBevel": 0,
     "advancedOptionsDisabled1": False,
     "advancedOptionsDisabled2": False,
@@ -122,8 +124,8 @@ _HALSPA_SMT_GOODS = {
 }
 _SERVICES = "orderServiceAddCartVos"
 # The services the browser sent in the same submission, by code and English
-# label (configOptionShow), but for FT155 and OR_BR, which the draft template
-# holds, and N2B, which the form adds by its Chinese name.
+# label (configOptionShow), but for FT155 and OR_BR, which the material
+# JLCPCB lists chooses, and N2B, which the form adds by its Chinese name.
 _HALSPA_SERVICES = {
     "VAPG": ["Not Specified"],
     "MVHC": ["0.3mm/(0.4/0.45mm)"],
@@ -609,6 +611,24 @@ class TestOptionValues:
         assert _problems(tmp_path, config) == [
             'pcb.product_type: missing; set one of: "Industrial/Consumer '
             'electronics", "Aerospace", "Medical"'
+        ]
+
+    def test_material_type_is_required(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["material_type"]
+
+        assert _problems(tmp_path, config) == [
+            "pcb.material_type: missing; set one of: a Material Type label "
+            'JLCPCB lists for the board, such as "FR4 TG135"'
+        ]
+
+    def test_material_type_is_a_label(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["material_type"] = 135
+
+        assert _problems(tmp_path, config) == [
+            "pcb.material_type: 135 is not a Material Type label JLCPCB lists "
+            'for the board, such as "FR4 TG135"'
         ]
 
     def test_surface_finish_label_maps_to_the_payload_value(self, tmp_path):

@@ -1,0 +1,50 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": [
+    {
+      "showTagValue": "FR4 TG135",
+      "tagValue": "无要求",
+      "orderPlateBrandName": "无要求",
+      "plateThicknesses": "0.80,1.00,1.20,1.60,2.00,2.50,3.00",
+      "stencilLayer": "4"
+    },
+    {
+      "showTagValue": "FR4 TG155",
+      "tagValue": "TG155",
+      "orderPlateBrandName": "无要求",
+      "plateThicknesses": "0.80,1.00,1.20,1.60,2.00,0.60,2.50,3.00",
+      "stencilLayer": "4"
+    },
+    {
+      "showTagValue": "Nan Ya NP-140F",
+      "tagValue": "TG140",
+      "orderPlateBrandName": "台湾南亚",
+      "plateThicknesses": "1.20,1.60",
+      "stencilLayer": "4"
+    },
+    {
+      "showTagValue": "KB6164 - TG135",
+      "tagValue": "无要求",
+      "orderPlateBrandName": "KB",
+      "plateThicknesses": "1.20,1.60",
+      "stencilLayer": "4"
+    },
+    {
+      "showTagValue": "Nan Ya NP-155F",
+      "tagValue": "TG155",
+      "orderPlateBrandName": "台湾南亚",
+      "plateThicknesses": "0.80,1.00,1.20,1.60,2.00,0.60,2.50",
+      "stencilLayer": "4"
+    },
+    {
+      "showTagValue": "KB-6165 - TG155",
+      "tagValue": "TG155",
+      "orderPlateBrandName": "KB",
+      "plateThicknesses": "1.20,1.60,0.60,0.80,1.00,2.00,2.50",
+      "stencilLayer": "4"
+    }
+  ]
+}
