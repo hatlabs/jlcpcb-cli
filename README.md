@@ -164,6 +164,13 @@ mark_on_pcb = "Remove Mark"
 castellated_holes = false
 specify_stackup = false
 gold_fingers = false
+via_plating_method = "Not Specified"
+min_via_hole = "0.3mm/(0.4/0.45mm)"
+board_outline_tolerance = "±0.2mm(Regular)"
+press_fit_holes = "No"
+edge_plating = false
+ul_marking = "No"
+silkscreen_technology = "Ink-jet Printing Silkscreen"
 
 [pcba]
 type = "Standard"

@@ -268,10 +268,10 @@ class Report(TypedDict):
     files: dict[str, FileReport]
     # The default each option the config left out took, unless the order
     # forced another value.
-    defaultedOptions: dict[str, ConfigValue]
+    defaultedOptions: dict[str, JsonValue]
     # The value the order forced on each option the config left out, where
     # it differs from the default.
-    forcedOptions: dict[str, ConfigValue]
+    forcedOptions: dict[str, JsonValue]
     warnings: list[str]
     detected: NotRequired[Detected]
     # The layer sequence the draft sends, from 4 layers.
@@ -357,7 +357,7 @@ def submit(
         rails.ordered,
     )
     options = config.options | forced
-    report["forcedOptions"] = forced
+    report["forcedOptions"] = {key: _reported(value) for key, value in forced.items()}
     for key in forced:
         del report["defaultedOptions"][key]
     _check_order_type(config, options, answers, quote.order_type, rails.ordered)
@@ -458,10 +458,17 @@ def _report(config: ProjectConfig) -> Report:
             )
             for name, f in files.items()
         },
-        defaultedOptions={key: config.options[key] for key in config.defaulted},
+        defaultedOptions={
+            key: _reported(config.options[key]) for key in config.defaulted
+        },
         forcedOptions={},
         warnings=list(config.warnings),
     )
+
+
+def _reported(value: ConfigValue) -> JsonValue:
+    """An option's value as the report gives it: a list option's as a list."""
+    return list(value) if isinstance(value, tuple) else value
 
 
 def _unchanged(output: OutputFile) -> bytes:
@@ -1444,7 +1451,7 @@ def _mismatch(mismatch: Mismatch, owners: Mapping[str, list[str]]) -> str:
     return f"{name}: sent {sent}; JLCPCB stored {_show(mismatch.stored)}"
 
 
-def _show(value: JsonValue) -> str:
+def _show(value: JsonValue | ConfigValue) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
