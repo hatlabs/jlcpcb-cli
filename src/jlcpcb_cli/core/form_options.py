@@ -343,6 +343,16 @@ class Condition:
 
 
 @dataclass(frozen=True, slots=True)
+class ChoiceDefault:
+    """The default an earlier option's choice sets, as the form's click on
+    that choice sets it."""
+
+    key: str
+    choice: ConfigValue
+    value: ConfigValue
+
+
+@dataclass(frozen=True, slots=True)
 class Option:
     """One order-form option the config sets."""
 
@@ -366,6 +376,8 @@ class Option:
     # The value taken when the config leaves the option out; without
     # one the option is required. Only options that keep the board have one.
     default: ConfigValue | None = None
+    # Replaces default while the earlier option holds its choice.
+    choice_default: ChoiceDefault | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -843,11 +855,15 @@ OPTIONS: tuple[Option, ...] = (
         default=_FULLY_TESTED,
     ),
     # efabb Confirm Production file (CPF); it chooses the order's workflow.
+    # handleClickImpedanceControl (~35880-35887) sets Yes, with the box
+    # below ticked, on a click of Impedance Control ±10%; the buttons stay
+    # enabled (~41402).
     Option(
         "pcb.confirm_production_file",
         _yes_no("CPF"),
         changes_board=False,
         default=False,
+        choice_default=ChoiceDefault("pcb.impedance_control", _TEN_PERCENT, True),
     ),
     # efabb handleConfirmProductFile (~35526-35531): Yes sets
     # autoConfirmProductionFile 1, which the dialog's "Do not confirm
@@ -868,6 +884,7 @@ OPTIONS: tuple[Option, ...] = (
         ),
         changes_board=False,
         default=True,
+        choice_default=ChoiceDefault("pcb.impedance_control", _TEN_PERCENT, False),
     ),
     Option(
         "pcb.kelvin_test",
@@ -1763,9 +1780,14 @@ def encode_options(
                 fields.update(condition.otherwise)
             continue
         default = changed.get(option.key, option.default)
+        by_choice = option.choice_default
+        if by_choice and selection.get(by_choice.key) == by_choice.choice:
+            # The form's click on the choice sets the option whatever the
+            # service list's default.
+            default = by_choice.value
+        elif name not in table and option.key in changed:
+            replaced[option.key] = option.default
         if name not in table and default is not None:
-            if option.key in changed:
-                replaced[option.key] = option.default
             selection[option.key] = default
             defaulted.append(option.key)
             continue

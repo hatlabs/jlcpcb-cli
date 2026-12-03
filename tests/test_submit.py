@@ -3609,6 +3609,16 @@ _IMPEDANCE_10 = _SPECIFIED.replace('"No requirement"', f'"{_TEN_PERCENT}"')
 _IMPEDANCE_GATE = "impedance_tolerance_white_list"
 
 
+def _ten_percent_run(tmp_path: Path, pcb: str = ""):
+    """A run of HALSPA on a named stackup with Impedance Control ±10% and
+    these more [pcb] lines, which JLCPCB stores as sent."""
+    client, config = _stackup_run(
+        tmp_path, _IMPEDANCE_10.replace(_NO_PAPER, _NO_PAPER + pcb)
+    )
+    _store(client, "IM_TR", _TEN_PERCENT)
+    return client, config
+
+
 class TestImpedanceControl:
     @pytest.mark.parametrize(
         ("config_text", "choice"),
@@ -3642,6 +3652,102 @@ class TestImpedanceControl:
         _refused_before_upload(client, config)
 
         assert client.bodies(_PERMISSIONS) == [[_IMPEDANCE_GATE, "smt_paper_limit"]]
+
+    def test_ten_percent_confirms_the_production_file_by_default(self, tmp_path):
+        client, config = _ten_percent_run(tmp_path)
+        _store_confirmed(client, 0)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert ("CPF", "需要", "Yes") in _sent(client)
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["autoConfirmProductionFile"] == 0
+        defaulted = result.report["defaultedOptions"]
+        assert defaulted["pcb.confirm_production_file"] is True
+        assert defaulted["pcb.production_file_auto_confirm"] is False
+        assert result.report["forcedOptions"] == {}
+
+    def test_ten_percent_defaults_are_not_forced_at_the_threshold(self, tmp_path):
+        client, config = _ten_percent_run(tmp_path)
+        _store_confirmed(client, 0)
+        _confirm_threshold(client, "80")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {}
+        assert {
+            "pcb.confirm_production_file",
+            "pcb.production_file_auto_confirm",
+        } <= result.report["defaultedOptions"].keys()
+
+    def test_price_rule_judges_a_stated_box_with_ten_percent(self, tmp_path):
+        client, config = _ten_percent_run(
+            tmp_path, "production_file_auto_confirm = true\n"
+        )
+        _confirm_threshold(client, "80")
+
+        assert (
+            f"\n  pcb.production_file_auto_confirm: true {_reached('80.00')}; set false"
+        ) in _refused_before_draft(client, config)
+
+    def test_ten_percent_sends_a_stated_unconfirmed_production_file(
+        self, tmp_path
+    ):
+        client, config = _ten_percent_run(
+            tmp_path, "confirm_production_file = false\n"
+        )
+        _confirm_threshold(client, "89.12")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert ("CPF", "不需要", "No") in _sent(client)
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["autoConfirmProductionFile"] is None
+
+    @pytest.mark.parametrize(
+        ("report", "name", "label"), [(True, "需要", "Yes"), (False, "不需要", "No")]
+    )
+    def test_ten_percent_sends_quotes_and_reads_back_the_report(
+        self, tmp_path, report, name, label
+    ):
+        client, config = _ten_percent_run(
+            tmp_path, f"impedance_test_report = {str(report).lower()}\n"
+        )
+        _store_confirmed(client, 0)
+        _store(client, "ITR", label)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert ("IM_TR", "+/-10%（小于50Ω±5Ω）", _TEN_PERCENT) in _sent(client)
+        assert ("ITR", name, label) in _sent(client)
+        assert {
+            _listed_option(client, "IM_TR", _TEN_PERCENT)["configOptionAccessId"],
+            _listed_option(client, "ITR", label)["configOptionAccessId"],
+        } <= _quoted_options(client)
+        stored = result.report["storedOptions"]
+        assert stored["pcb.impedance_control"] == {
+            "orderServiceAddCartVos.IM_TR": [_stored_service(client, "IM_TR")]
+        }
+        assert stored["pcb.impedance_test_report"] == {
+            "orderServiceAddCartVos.ITR": [_stored_service(client, "ITR")]
+        }
+
+    def test_report_stored_with_another_option_fails(self, tmp_path):
+        client, config = _ten_percent_run(tmp_path)
+        _store_confirmed(client, 0)
+        _store(client, "ITR", "Yes")
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "  pcb.impedance_test_report (orderServiceAddCartVos.ITR): sent "
+            '["No"], stored as ["不需要"]; JLCPCB stored ["需要"]'
+        ) in str(error)
 
     def test_no_requirement_is_sent_quoted_and_read_back(self, tmp_path):
         # efabb's add (~32760-32761) and fr() (~28929) send IM_TR and ITR at
