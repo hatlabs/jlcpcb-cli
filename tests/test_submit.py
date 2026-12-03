@@ -3725,6 +3725,122 @@ class TestExclusions:
         assert ("S03", "O1", "Antistatic bubble film") in _drafted(client)
 
 
+def _refusing_draft(client: FakeClient, message: str | None = None, **conflict) -> None:
+    """Have JLCPCB refuse the draft's PCBA advanced options with code 5500,
+    raised as the web client raises the answer: the fixture's conflict with
+    ``conflict``'s fields changed, or ``message`` as its text."""
+    answer = _fixture("pcb_goods_add_exclusive")
+    answer["message"] = (
+        json.dumps(json.loads(answer["message"]) | conflict)
+        if message is None
+        else message
+    )
+    with pytest.raises(JlcpcbAPIError) as raised:
+        web_client.WebClient._check_success(answer)
+    client.responses[_ADD] = raised.value
+
+
+_REFUSED = "JLCPCB refused the PCBA advanced options (code=5500): "
+_DRY_ICE = _CONFIG + 'board_cleaning = "Dry-ice cleaning"\n'
+
+
+class TestExclusiveRefusal:
+    def test_refusal_names_jlcpcbs_conflict_and_the_options_set(self, tmp_path):
+        client, config = _limited_run(tmp_path, _DRY_ICE)
+        _refusing_draft(client)
+
+        error = _submit_error(client, config)
+
+        assert error.step == "draft"
+        assert error.cause.code == 5500
+        assert str(error.cause) == (
+            f'{_REFUSED}"Board Cleaning-Dry-ice cleaning cannot be combined with '
+            'Packaging-Antistatic bubble film."; it names pcba.board_cleaning and '
+            "pcba.packaging; the config sets pcba.board_cleaning off JLCPCB's "
+            "defaults"
+        )
+        assert error.report["warnings"][-2:] == [
+            "draftUrl: making the draft failed, so it may not exist",
+            "draftUrl: JLCPCB stores the PCBA advanced options with the BOM "
+            "analysis, which the run did not finish, so the draft may lack "
+            "pcba.board_cleaning; start the order again rather than finishing "
+            "this draft",
+        ]
+
+    @pytest.mark.parametrize(
+        ("fewest", "most", "orders"),
+        [(1, "10", " for orders of 1–10 boards"), (1, None, ""), ("", 10, "")],
+    )
+    def test_refusal_with_a_range_of_boards_names_it(
+        self, tmp_path, fewest, most, orders
+    ):
+        client, config = _limited_run(tmp_path, _DRY_ICE)
+        _refusing_draft(client, patchNumMin=fewest, patchNumMax=most)
+
+        error = _submit_error(client, config)
+
+        assert (
+            "cannot be combined with Packaging-Antistatic bubble film"
+            f'{orders}."; it names'
+        ) in str(error.cause)
+
+    def test_refusal_in_plain_text_is_quoted(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _refusing_draft(client, "These options cannot go together")
+
+        error = _submit_error(client, config)
+
+        assert str(error.cause) == (
+            f'{_REFUSED}"These options cannot go together"; the config sets no '
+            "PCBA advanced option off JLCPCB's defaults"
+        )
+
+    def test_refusal_names_a_forced_option(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _lead_paste(client, "S03,03")
+        _refusing_draft(client)
+
+        error = _submit_error(client, config)
+
+        assert str(error.cause).endswith(
+            "; the config sets pcba.packaging off JLCPCB's defaults"
+        )
+
+    def test_refusal_names_items_by_their_list_names(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ADVANCED_LIST]["data"].append(copy.deepcopy(_NEW_ITEM))
+        _refusing_draft(client, triggerNameEn="New Option-No", targetNameEn="Gone-No")
+
+        error = _submit_error(client, config)
+
+        assert '."; it names S99 (New Option); the config' in str(error.cause)
+
+    def test_other_refusal_of_the_draft_is_jlcpcbs_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        answer = _fixture("pcb_goods_add_exclusive") | {"code": 5000}
+        with pytest.raises(JlcpcbAPIError) as raised:
+            web_client.WebClient._check_success(answer)
+        client.responses[_ADD] = raised.value
+
+        error = _submit_error(client, config)
+
+        assert error.cause is raised.value
+
+    def test_cli_exits_1_with_the_refusal(self, tmp_path, monkeypatch):
+        client, config = _clean_run(tmp_path)
+        config.path.write_text(_DRY_ICE)
+        _refusing_draft(client)
+
+        result = _invoke(monkeypatch, client, "--config", str(config.path))
+
+        assert result.exit_code == 1
+        error = result.stderr.splitlines()[-1]
+        assert error.startswith(f"Error: draft failed: {_REFUSED}")
+        assert error.endswith(
+            "; the config sets pcba.board_cleaning off JLCPCB's defaults"
+        )
+
+
 _TWO_LAYERS = (
     _CONFIG.replace("layers = 4", "layers = 2")
     .replace("inner_copper_weight = 0.5\n", "")
