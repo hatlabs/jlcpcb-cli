@@ -37,8 +37,10 @@ from jlcpcb_cli.core.form_options import (
     ConfigValue,
     JsonValue,
     Mismatch,
+    OptionsError,
     Selection,
     compare_readback,
+    encode_options,
     encode_values,
     flatten_readback,
     service_value,
@@ -340,15 +342,11 @@ def submit(
     description of each step as it starts; the draft step names the draft's
     URL before making it, so an interrupted run still hands it over.
     """
-    report = _report(config)
     progress("Checking the session")
     client.api_get(_SESSION_PATH, _stamped({}), host=CART_HOST)
     progress("Checking the order against JLCPCB's limits")
-    answers = _check_before_upload(client, config)
-    config = _with_defaults(config, answers.defaults)
-    report["defaultedOptions"].update(
-        {key: _reported(value) for key, value in answers.defaults.items()}
-    )
+    config, answers = _check_before_upload(client, config)
+    report = _report(config)
     report["warnings"] += answers.warnings
     progress("Uploading gerbers")
     upload = _upload_gerbers(client, config.gerbers)
@@ -599,19 +597,22 @@ class _Answers:
     rack_area: float | None
     # JLCPCB's service list.
     services: tuple[_Service, ...]
-    # The service list's default for each service option the config left
-    # out, where it is not the CLI's.
-    defaults: dict[str, ConfigValue]
     warnings: tuple[str, ...]
 
 
-def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
-    """Stage B: the config against JLCPCB's limits that need no board size,
-    and the draft's services against JLCPCB's service list.
+def _check_before_upload(
+    client: WebClient, config: ProjectConfig
+) -> tuple[ProjectConfig, _Answers]:
+    """Stage B: the config, with the service list's defaults, against
+    JLCPCB's limits that need no board size, and the draft's services
+    against JLCPCB's service list. Returns the config with those defaults.
 
     Raises ConfigError naming every problem with the config, and
     JlcpcbAPIError naming every service or label the list lacks.
     """
+    services = _service_list(client)
+    defaults, problems = _listed_defaults(config, services)
+    config = _with_defaults(config, defaults)
     order = _order_limits(client)
     max_boards = _assembly_max(client)
     thicknesses = _thickness_list(client)
@@ -628,13 +629,10 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     restricted = limits.copper_restriction_applies(s) and _copper_restricted(client)
     economic = _economic_list(client) if s["pcba.type"] == "Economic" else ()
     rack_area = _test_rack_area(client) if limits.fixture_chosen(s) else None
-    services = _service_list(client)
-    defaults, problems = _listed_defaults(config, services)
-    chosen = _with_defaults(config, defaults).payload[SERVICES]
     template = _template(_DRAFT_TEMPLATE)
     kept = _items(template, SERVICES, _DRAFT_TEMPLATE)
     sent, warnings, unmatched = _sent_services(
-        services, chosen, kept, _service_keys(config.options)
+        services, config.payload[SERVICES], kept, _service_keys(s)
     )
     _check_services(problems + unmatched)
     # The limits judge the form the draft sends, its services' options
@@ -658,7 +656,7 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     )
     if problems:
         raise _refused(config, problems)
-    return _Answers(
+    return config, _Answers(
         form=form,
         order=order,
         copper=copper,
@@ -667,7 +665,6 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
         thicknesses=thicknesses,
         rack_area=rack_area,
         services=services,
-        defaults=defaults,
         warnings=tuple(warnings),
     )
 
@@ -778,13 +775,27 @@ def _listed_defaults(
 def _with_defaults(
     config: ProjectConfig, defaults: dict[str, ConfigValue]
 ) -> ProjectConfig:
-    """The config with the service list's defaults in place of the CLI's."""
-    options = config.options | defaults
-    encoded = encode_values(defaults, options)
-    payload = {
-        section: fields | encoded[section] for section, fields in config.payload.items()
-    }
-    return replace(config, options=options, payload=payload)
+    """The config with the service list's defaults in place of the CLI's,
+    encoded again from the options it states, so that the rules and what
+    applies judge those defaults as they judge stated values.
+
+    Raises ConfigError naming each rule a default breaks.
+    """
+    stated: dict[str, dict[str, object]] = {}
+    for key, value in config.options.items():
+        if key not in config.defaulted:
+            section, name = key.split(".")
+            stated.setdefault(section, {})[name] = value
+    try:
+        encoded = encode_options(stated, defaults)
+    except OptionsError as exc:
+        raise _refused(config, exc.problems) from None
+    return replace(
+        config,
+        options=encoded.options,
+        defaulted=encoded.defaulted,
+        payload=encoded.payload,
+    )
 
 
 @dataclass(frozen=True, slots=True)
