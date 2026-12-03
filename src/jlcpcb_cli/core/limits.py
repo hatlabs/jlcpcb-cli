@@ -718,8 +718,8 @@ def _test_buttons(
     """Each test button efabb shows a quoted order below 4 layers
     (~41634-41850), with why it is not offered, or None when it is.
 
-    The inspection report, which also disables Random Test and Not Test, is
-    "No" in the draft.
+    The Electrical Test Report, which also disables Random Test and Not Test
+    (~41654-41811), is a rule between options that _ruled_out_by applies.
     """
     layers = whole(s, "pcb.layers")
     random: str | None = None
