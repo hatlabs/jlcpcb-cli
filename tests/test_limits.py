@@ -208,7 +208,9 @@ def _selection(**selection) -> dict:
 
 
 def _forced(order_type: str, size: Size = Size(100, 100), **selection) -> dict:
-    return limits.order_forced(order_type, size, _selection(**selection), _LEFT_OUT)
+    return limits.order_forced(
+        order_type, size, None, _selection(**selection), _LEFT_OUT
+    )
 
 
 def _problems(order_type: str, size: Size, **selection) -> list[str]:
@@ -235,7 +237,7 @@ class TestTestTheOrderForces:
         assert _forced("batch", Size(10, 10), layers=layers) == {}
 
     def test_stated_test_is_not_forced(self):
-        assert limits.order_forced("batch", _SMALL, _TWO_LAYERS, ()) == {}
+        assert limits.order_forced("batch", _SMALL, None, _TWO_LAYERS, ()) == {}
 
     def test_castellated_holes_keep_fully_test_from_20_mm_a_side(self):
         assert _forced("batch", Size(20, 20), castellated_holes=True) == {}
@@ -317,6 +319,14 @@ class TestTestTheOrderOffers:
             'the board is 50 x 19.9 mm; "Not Test", which the form leaves for '
             'this order, is not offered with pcb.color "Purple"; state one of: '
             f'"{_RANDOM}"'
+        ]
+
+    def test_option_that_rules_out_every_test_the_form_leaves_is_named(self):
+        assert _problems(
+            "batch", _SMALL, layers=1, castellated_holes=True, color="Purple"
+        ) == [
+            'pcb.color: "Purple" rules out "Not Test", the only electrical test '
+            "the form leaves this order; choose another"
         ]
 
     def test_random_test_on_a_small_castellated_batch_order_is_the_forms(self):

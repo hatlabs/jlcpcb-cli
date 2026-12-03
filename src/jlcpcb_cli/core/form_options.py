@@ -1379,7 +1379,7 @@ def _economic_service(key: str, value: ConfigValue, s: Selection) -> str | None:
     return None
 
 
-def _reports(s: Selection) -> tuple[str, ...]:
+def chosen_reports(s: Selection) -> tuple[str, ...]:
     reports = s["pcb.inspection_report"]
     return reports if isinstance(reports, tuple) else ()
 
@@ -1411,7 +1411,7 @@ _HEAVY_COPPER_REPORTS = (
 
 
 def _one_layer_reports(s: Selection) -> str | None:
-    unoffered = [r for r in _reports(s) if r not in _ONE_LAYER_REPORTS]
+    unoffered = [r for r in chosen_reports(s) if r not in _ONE_LAYER_REPORTS]
     if s["pcb.layers"] == 1 and unoffered:
         return remove_reports(unoffered, "for 1-layer boards")
     return None
@@ -1421,7 +1421,7 @@ def _report_finish(s: Selection) -> str | None:
     # efabb aa() (~27129-27134): the RoHS report is disabled with HASL with
     # lead, and the nickel report with either HASL or OSP; cl()
     # (~34352-34406) disables those finishes with them.
-    reports, finish = _reports(s), s["pcb.surface_finish"]
+    reports, finish = chosen_reports(s), s["pcb.surface_finish"]
     if ROHS_REPORT in reports and finish == "HASL(with lead)":
         return remove_reports(
             [ROHS_REPORT], f"with pcb.surface_finish {_show(finish)}"
@@ -1437,7 +1437,7 @@ def _report_finish(s: Selection) -> str | None:
 def _report_test(s: Selection) -> str | None:
     # efabb aa() (~27138): the Electrical Test Report is disabled unless
     # flyingTest is 2, Fully Test, or 6, E-Test Fixture.
-    if ELECTRICAL_REPORT in _reports(s) and s["pcb.electrical_test"] not in (
+    if ELECTRICAL_REPORT in chosen_reports(s) and s["pcb.electrical_test"] not in (
         _FULLY_TESTED,
         "E-Test Fixture",
     ):
@@ -1449,7 +1449,7 @@ def _report_test(s: Selection) -> str | None:
 
 
 def _report_copper(s: Selection) -> str | None:
-    unoffered = [r for r in _reports(s) if r in _HEAVY_COPPER_REPORTS]
+    unoffered = [r for r in chosen_reports(s) if r in _HEAVY_COPPER_REPORTS]
     copper = _heavy_copper(s)
     if copper is not None and unoffered:
         return remove_reports(unoffered, f"with {copper:g} oz outer copper")

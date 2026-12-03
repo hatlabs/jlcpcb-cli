@@ -327,7 +327,8 @@
           "configOptionAccessId": "opt-aq-02",
           "configOptionName": "极致外观要求",
           "configOptionShow": "Superb Quality",
-          "defaultOption": false
+          "defaultOption": false,
+          "orderType": "batch"
         }
       ]
     },
