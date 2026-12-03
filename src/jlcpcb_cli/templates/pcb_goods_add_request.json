@@ -1,20 +1,5 @@
 {
- "orderServiceAddCartVos": [
-  {
-   "serviceConfigCode": "OR_BR",
-   "serviceConfigName": "指定板材品牌",
-   "serviceConfigShow": "order_plate_brand",
-   "configOptionName": "无要求",
-   "configOptionShow": "No"
-  },
-  {
-   "serviceConfigCode": "FT155",
-   "serviceConfigName": "FR-4 TG155",
-   "serviceConfigShow": "Material Type",
-   "configOptionName": "无要求",
-   "configOptionShow": "FR4-Standard TG 135-140"
-  }
- ],
+ "orderServiceAddCartVos": [],
  "pcbGerberResult": 1,
  "pcbGoods": {
   "isSupportSonicleaning": false,

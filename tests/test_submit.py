@@ -91,15 +91,10 @@ class TestTemplates:
     def test_template_holds_no_customer_identifier(self, name):
         assert _customer_ids(submit._template(name)) == []
 
-    def test_draft_template_holds_only_the_services_the_config_cannot_choose(
-        self,
-    ):
+    def test_draft_template_leaves_every_service_to_the_lists(self):
         template = submit._template("pcb_goods_add_request.json")
 
-        assert [e["serviceConfigCode"] for e in template["orderServiceAddCartVos"]] == [
-            "OR_BR",
-            "FT155",
-        ]
+        assert template["orderServiceAddCartVos"] == []
 
     def test_draft_template_leaves_the_active_options_to_the_service_list(self):
         template = submit._template("pcb_goods_add_request.json")
@@ -371,6 +366,8 @@ _SERVICES = f"{_CORE}/shoppingCart/quereyOrderService"
 _QUOTE = f"{_CORE}/shoppingCart/calculationGoodsCostsNew"
 _UL_GATE = f"{_CORE}/order/queryPcbOrderServiceExtConfig"
 _REPORT_GATE = f"{_CORE}/shoppingCart/checkInspectionReportWhiteUser"
+_PLATE_BRAND_GATE = f"{_CORE}/shoppingCart/checkOrderPlateBrand"
+_MATERIALS = f"{_CORE}/shoppingCart/orderPlateBrand"
 _RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 _CONFIRM_MONEY_KEY = "SYSTEM.sys_common_set.pcb_confirm_file_money"
 _REPORT_MINIMUM_KEY = "SYSTEM.sys_common_set.inspection_report_support_min_num"
@@ -388,8 +385,9 @@ _SERVER_KEYS = [
 
 # A HALSPA run's calls up to the gerber upload: the session check, the
 # service list, whose defaults the limits judge, then the limit calls the
-# order form makes for HALSPA's options, Plugged vias among them, and
-# Standard PCBA on both sides, and the server config.
+# order form makes for HALSPA's options, the plate brand gate, Plugged vias
+# and Standard PCBA on both sides among them, the material list, and the
+# server config.
 _BEFORE_UPLOAD = [
     _SESSION,
     _SERVICES,
@@ -397,9 +395,11 @@ _BEFORE_UPLOAD = [
     _ASSEMBLY_MAX,
     _THICKNESSES,
     _COPPER_SIZE,
+    _PLATE_BRAND_GATE,
     _VIA_GATE,
     _STANDARD_GATE,
     _BOTH_SIDES_GATE,
+    _MATERIALS,
     _SERVER_CONFIG,
 ]
 # A HALSPA run's calls: those of the recorded browser submission, up to the
@@ -470,6 +470,7 @@ via_covering = "Plugged"
 mark_on_pcb = "Remove Mark"
 castellated_holes = false
 specify_stackup = false
+material_type = "FR4 TG135"
 gold_fingers = false
 via_plating_method = "Not Specified"
 min_via_hole = "0.3mm/(0.4/0.45mm)"
@@ -595,6 +596,8 @@ def _responses(analysis: dict) -> dict:
         _PERMISSIONS: _fixture("permissions"),
         _UL_GATE: _fixture("service_ext_config"),
         _REPORT_GATE: _fixture("gate_inspection_report"),
+        _PLATE_BRAND_GATE: _fixture("gate_plate_brand"),
+        _MATERIALS: _fixture("plate_brands"),
         _SERVER_CONFIG: _fixture("server_config"),
         _ECONOMIC_LIST: _fixture("smt_order_config"),
         _COPPER_SIZE: _fixture("copper_size_limits"),
@@ -689,6 +692,22 @@ def _clean_run(tmp_path: Path):
     return FakeClient(_responses(_clean_analysis())), _project(tmp_path, _clean_lines())
 
 
+def _materials(client: FakeClient) -> list[dict]:
+    return client.responses[_MATERIALS]["data"]
+
+
+def _material(client: FakeClient, label: str) -> dict:
+    (entry,) = [e for e in _materials(client) if e["showTagValue"] == label]
+    return entry
+
+
+def _materials_for(client: FakeClient, layers: int) -> None:
+    """Have the material list answer for boards of ``layers``, as JLCPCB
+    lists materials for the layer count asked for."""
+    for entry in _materials(client):
+        entry["stencilLayer"] = str(layers)
+
+
 def _submit_error(client: FakeClient, config) -> submit.SubmitError:
     with pytest.raises(submit.SubmitError) as raised:
         submit.submit(client, config)
@@ -700,6 +719,7 @@ def _board_run(tmp_path: Path, layers: int, config_text: str, **stored):
     client, config = _clean_run(tmp_path)
     config.path.write_text(config_text)
     _write_gerbers(config.gerbers.path, layers)
+    _materials_for(client, layers)
     detection = _fixture("analysis_gerber_done")
     detection["data"]["stencilLayer"] = str(layers)
     # The fixture lists HALSPA's gerbers, 4 copper layers among them.
@@ -1195,6 +1215,7 @@ class TestDraftForm:
         detection = _fixture("analysis_gerber_done")
         detection["data"]["stencilLayer"] = "2"
         client.responses[_DETECT] = [detection]
+        _materials_for(client, 2)
         stored = client.responses[_READ_BACK]["data"]["pcbGoods"]
         stored.update(stencilLayer=2, insideCuprumThickness=None)
 
@@ -1789,6 +1810,7 @@ def _limited_run(tmp_path: Path, config_text: str = _CONFIG, layers: int = 4):
     client, config = _clean_run(tmp_path)
     config.path.write_text(config_text)
     _write_gerbers(config.gerbers.path, layers)
+    _materials_for(client, layers)
     return client, load_project_config(config.path)
 
 
@@ -1827,8 +1849,9 @@ class TestLimitsBeforeUpload:
         assert paths[: paths.index(_UPLOAD_GERBER)] == _BEFORE_UPLOAD
         assert all(paths.count(path) == 1 for path in _BEFORE_UPLOAD)
         gets = [call for call in client.calls[: len(_BEFORE_UPLOAD)] if call.method == "GET"]
+        posts = (_SERVICES, _PLATE_BRAND_GATE, _MATERIALS, _SERVER_CONFIG)
         assert [call.path for call in gets] == [
-            p for p in _BEFORE_UPLOAD if p not in (_SERVICES, _SERVER_CONFIG)
+            p for p in _BEFORE_UPLOAD if p not in posts
         ]
         assert all(call.body.keys() == {"_t"} for call in gets)
 
@@ -2348,23 +2371,32 @@ class TestServiceList:
             'date; it offers "±0.1mm(Precision)"'
         ) in message
 
-    def test_template_label_the_list_does_not_offer_fails(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("code", "name"), [("FT155", "无要求"), ("OR_BR", "无要求")]
+    )
+    def test_option_the_material_names_that_the_list_lacks_fails(
+        self, tmp_path, code, name
+    ):
         client, config = _clean_run(tmp_path)
-        _listed_option(client, "FT155", "FR4-Standard TG 135-140")[
-            "configOptionShow"
-        ] = "FR4 TG 135-140"
+        for option in _listed_service(client, code)["configOptionListVos"]:
+            if option["configOptionName"] == name:
+                option["configOptionName"] = "不限"
 
         message = _out_of_date_before_upload(client, config)
 
+        label = _listed_service(client, code)["serviceConfigShow"]
         assert (
-            "\n  FT155: JLCPCB's Material Type offers no "
-            '"FR4-Standard TG 135-140", so the CLI\'s label table is out of '
-            'date; it offers "FR4 TG 135-140", "FR-4 TG140"'
+            f"\n  pcb.material_type: JLCPCB's {label} offers no option named "
+            f'"{name}", which the material list chooses'
         ) in message
 
     @pytest.mark.parametrize(
         ("code", "named"),
-        [("BOT", "pcb.board_outline_tolerance: "), ("FT155", "FT155: ")],
+        [
+            ("BOT", "pcb.board_outline_tolerance: "),
+            ("FT155", "pcb.material_type: "),
+            ("OR_BR", "pcb.material_type: "),
+        ],
     )
     def test_service_the_cli_chooses_that_the_list_lacks_fails(
         self, tmp_path, code, named
@@ -2661,6 +2693,15 @@ class TestAccountGates:
                     'set "Top Side" or "Bottom Side"',
                 ),
             ),
+            (
+                _PLATE_BRAND_GATE,
+                _not_permitted(
+                    "pcb.material_type",
+                    '"FR4 TG135"',
+                    "plate brand",
+                    "order this board in the browser",
+                ),
+            ),
         ],
     )
     def test_closed_gate_of_a_halspa_value_fails_before_upload(
@@ -2784,6 +2825,7 @@ class TestAccountGates:
         ("path", "data", "named"),
         [
             (_VIA_GATE, "yes", "via covering permission"),
+            (_PLATE_BRAND_GATE, None, "plate brand permission"),
             (_PERMISSIONS, {}, "cuprum_thickness_limit"),
         ],
     )
@@ -2899,6 +2941,250 @@ class TestServerConfig:
             submit.submit(client, config)
 
         assert _UPLOAD_GERBER not in client.paths()
+
+
+_NAN_YA = _CONFIG.replace('"FR4 TG135"', '"Nan Ya NP-155F"')
+# The materials HALSPA's material list offers, in its order.
+_HALSPA_MATERIALS = (
+    '"FR4 TG135", "FR4 TG155", "Nan Ya NP-140F", "KB6164 - TG135", '
+    '"Nan Ya NP-155F", "KB-6165 - TG155"'
+)
+
+
+def _branded_run(tmp_path: Path, config_text: str = _NAN_YA):
+    """A run of HALSPA on Nan Ya NP-155F, which JLCPCB stores as sent but
+    for the brand, which it returns null as it did for HALSPA."""
+    client, config = _limited_run(tmp_path, config_text)
+    client.responses[_READ_BACK]["data"]["pcbGoods"]["showTagValue"] = (
+        "Nan Ya NP-155F"
+    )
+    _store(client, "FT155", "FR-4 TG155")
+    _store(client, "OR_BR", "台湾南亚")
+    return client, config
+
+
+class TestMaterialList:
+    def test_list_is_asked_before_upload_for_the_board_as_an_example_order(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert [call for call in client.calls if call.path == _MATERIALS] == [
+            Call(
+                "POST",
+                _MATERIALS,
+                {
+                    "plateType": 1,
+                    "stencilPly": 1.6,
+                    "stencilLayer": 4,
+                    "orderType": "example",
+                    "adornPut": "HASL(with lead)",
+                    "cuprumThickness": 1,
+                    "insideCuprumThickness": 0.5,
+                    "madeSmt": True,
+                    "halfHole": False,
+                },
+                CART_HOST,
+            )
+        ]
+
+    def test_list_follows_the_plate_brand_gate_asked_without_a_body(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        gates = [call for call in client.calls if call.path == _PLATE_BRAND_GATE]
+        assert gates == [Call("POST", _PLATE_BRAND_GATE, None, CART_HOST)]
+        assert client.paths().index(_PLATE_BRAND_GATE) < client.paths().index(
+            _MATERIALS
+        )
+
+    def test_closed_plate_brand_gate_asks_for_no_list(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_PLATE_BRAND_GATE]["data"] = False
+
+        _refused_before_upload(client, config)
+
+        assert _MATERIALS not in client.paths()
+
+    def test_two_layer_castellated_board_asks_without_inner_copper(self, tmp_path):
+        client, config = _two_layer_run(
+            tmp_path, _HALSPA_SIZE, _CASTELLATED, **_STORED_CASTELLATED
+        )
+
+        assert submit.submit(client, config).ready
+
+        (body,) = client.bodies(_MATERIALS)
+        assert (body["stencilLayer"], body["insideCuprumThickness"]) == (2, None)
+        assert body["halfHole"] is True
+
+    def test_branded_material_sends_its_brand_and_services(self, tmp_path):
+        client, config = _branded_run(tmp_path)
+
+        assert submit.submit(client, config).ready
+
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
+        assert (goods["showTagValue"], goods["orderPlateBrandName"]) == (
+            "Nan Ya NP-155F",
+            "台湾南亚",
+        )
+        assert ("FT155", "TG155", "FR-4 TG155") in _sent(client)
+        assert ("OR_BR", "台湾南亚", "台湾南亚") in _sent(client)
+        assert {
+            "serviceConfigCode": "FT155",
+            "configOptionShow": "FR-4 TG155",
+        } in goods["advancedOptionsActive"]
+
+    def test_first_quote_carries_the_material(self, tmp_path):
+        client, config = _branded_run(tmp_path)
+
+        submit.submit(client, config)
+
+        quote = client.bodies(_QUOTE)[0]
+        pcb = quote["pcbGoodsRequest"]
+        assert (pcb["showTagValue"], pcb["orderPlateBrandName"]) == (
+            "Nan Ya NP-155F",
+            "台湾南亚",
+        )
+        shown = {
+            (entry["serviceConfigShow"], entry["configOptionShow"])
+            for entry in quote["orderServiceConfigVos"]
+        }
+        assert ("Material Type", "FR-4 TG155") in shown
+        assert ("order_plate_brand", "台湾南亚") in shown
+
+    def test_null_brand_passes_where_its_services_are_stored_as_sent(
+        self, tmp_path
+    ):
+        client, config = _branded_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        assert client.responses[_READ_BACK]["data"]["pcbGoods"][
+            "orderPlateBrandName"
+        ] is None
+        assert result.ready
+        assert result.report["storedOptions"]["pcb.material_type"] == {
+            "pcbGoods.showTagValue": "Nan Ya NP-155F",
+            "orderServiceAddCartVos.FT155": [_stored_service(client, "FT155")],
+            "orderServiceAddCartVos.OR_BR": [_stored_service(client, "OR_BR")],
+        }
+
+    def test_material_the_list_does_not_offer_fails_naming_the_offered_ones(
+        self, tmp_path
+    ):
+        client, config = _limited_run(
+            tmp_path, _CONFIG.replace('"FR4 TG135"', '"FR4 TG170"')
+        )
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            "\n  pcb.material_type: JLCPCB's material list offers no \"FR4 TG170\" "
+            f"for this board; choose one of: {_HALSPA_MATERIALS}"
+        ) in message
+
+    @pytest.mark.parametrize(
+        ("field", "value"), [("plateThicknesses", "1.20"), ("stencilLayer", "6")]
+    )
+    def test_material_whose_brand_lists_no_such_board_fails(
+        self, tmp_path, field, value
+    ):
+        client, config = _limited_run(
+            tmp_path, _CONFIG.replace('"FR4 TG135"', '"KB6164 - TG135"')
+        )
+        for entry in _materials(client):
+            if entry["orderPlateBrandName"] == "KB":
+                entry[field] = value
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcb.material_type: JLCPCB lists "KB6164 - TG135", but no '
+            "material of its brand for 1.6 mm 4-layer boards, so the form does "
+            'not quote it; choose one of: "FR4 TG135", "FR4 TG155", '
+            '"Nan Ya NP-140F", "Nan Ya NP-155F"'
+        ) in message
+
+    def test_brand_that_lists_the_board_for_another_material_passes(
+        self, tmp_path
+    ):
+        # efabb (~27846-27862) quotes once any entry of the brand lists the
+        # board's thickness and layer count; KB6164 lists 1.2 and 1.6 mm.
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace('"FR4 TG135"', '"KB6164 - TG135"').replace(
+                "thickness = 1.6", "thickness = 2.0"
+            ),
+        )
+        client.responses[_READ_BACK]["data"]["pcbGoods"].update(
+            showTagValue="KB6164 - TG135", stencilPly=2.0
+        )
+        _store(client, "OR_BR", "KB")
+
+        assert submit.submit(client, config).ready
+
+    @pytest.mark.parametrize("data", [[], None])
+    def test_empty_list_offers_no_material(self, tmp_path, data):
+        client, config = _clean_run(tmp_path)
+        client.responses[_MATERIALS]["data"] = data
+
+        assert (
+            "\n  pcb.material_type: JLCPCB's material list offers no material "
+            "for this board"
+        ) in _refused_before_upload(client, config)
+
+    @pytest.mark.parametrize(
+        ("data", "named"),
+        [
+            ({"showTagValue": "FR4 TG135"}, "material list carries no data list"),
+            ([{"tagValue": "TG155"}], "material list carries no showTagValue"),
+            (
+                [{**_fixture("plate_brands")["data"][0], "plateThicknesses": 1.6}],
+                "material list carries plateThicknesses that is not text",
+            ),
+        ],
+    )
+    def test_answer_of_another_shape_is_an_error(self, tmp_path, data, named):
+        client, config = _clean_run(tmp_path)
+        client.responses[_MATERIALS]["data"] = data
+
+        with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+    def test_stored_material_other_than_sent_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["showTagValue"] = (
+            "FR4 TG155"
+        )
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            '  pcb.material_type (pcbGoods.showTagValue): sent "FR4 TG135"; '
+            'JLCPCB stored "FR4 TG155"'
+        ) in str(error)
+
+    def test_material_service_stored_with_another_option_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _store(client, "FT155", "FR-4 TG155")
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "  pcb.material_type (orderServiceAddCartVos.FT155): sent "
+            '["FR4-Standard TG 135-140"], stored as ["无要求"]; JLCPCB stored '
+            '["TG155"]'
+        ) in str(error)
 
 
 def _stored_services(client: FakeClient) -> list[dict]:
