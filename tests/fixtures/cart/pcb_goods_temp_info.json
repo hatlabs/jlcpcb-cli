@@ -320,6 +320,104 @@
     "serviceFee": 0.0,
     "configOptionAccessId": null
    }
+  ],
+  "smtPersonalService": [
+   {
+    "serviceItemNameEn": "Bake Components",
+    "serviceItemCode": "S15",
+    "childNameEn": "No",
+    "childCode": "O1",
+    "fileName": "",
+    "personalRemark": null
+   },
+   {
+    "serviceItemNameEn": "Photo Confirmation",
+    "serviceItemCode": "S06",
+    "childNameEn": "No",
+    "childCode": "O1",
+    "fileName": "",
+    "personalRemark": null
+   },
+   {
+    "serviceItemNameEn": "Board Cleaning",
+    "serviceItemCode": "S02",
+    "childNameEn": "No",
+    "childCode": "O1",
+    "fileName": "",
+    "personalRemark": null
+   },
+   {
+    "serviceItemNameEn": "Conformal Coating (cleaning included)",
+    "serviceItemCode": "S01",
+    "childNameEn": "No",
+    "childCode": "O1",
+    "fileName": "",
+    "personalRemark": null
+   },
+   {
+    "serviceItemNameEn": "Packaging",
+    "serviceItemCode": "S03",
+    "childNameEn": "Antistatic bubble film",
+    "childCode": "O1",
+    "fileName": "",
+    "personalRemark": null
+   },
+   {
+    "serviceItemNameEn": "Special stencil",
+    "serviceItemCode": "S016",
+    "childNameEn": "No",
+    "childCode": "01",
+    "fileName": "",
+    "personalRemark": null
+   },
+   {
+    "serviceItemNameEn": "Depanel boards & edge rail before delivery",
+    "serviceItemCode": "S05",
+    "childNameEn": "No",
+    "childCode": "O1",
+    "fileName": "",
+    "personalRemark": null
+   },
+   {
+    "serviceItemNameEn": "Solder Paste",
+    "serviceItemCode": "S010",
+    "childNameEn": "High temp.",
+    "childCode": "01",
+    "fileName": "",
+    "personalRemark": null
+   },
+   {
+    "serviceItemNameEn": "Flying Probe Test",
+    "serviceItemCode": "S20",
+    "childNameEn": "No",
+    "childCode": "O1",
+    "fileName": "",
+    "personalRemark": null
+   },
+   {
+    "serviceItemNameEn": "Nitrogen reflow soldering",
+    "serviceItemCode": "S19",
+    "childNameEn": "No",
+    "childCode": "01",
+    "fileName": "",
+    "personalRemark": null
+   },
+   {
+    "serviceItemNameEn": "Function test",
+    "serviceItemCode": "S25",
+    "childNameEn": "No",
+    "childCode": "O1",
+    "fileName": "",
+    "personalRemark": null
+   },
+   {
+    "serviceItemNameEn": "Assembly remark",
+    "serviceItemCode": "S07",
+    "childNameEn": "No",
+    "childCode": "O1",
+    "fileName": "",
+    "personalRemark": null
+   }
   ]
  }
 }

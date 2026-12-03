@@ -6,10 +6,12 @@ import pytest
 
 from jlcpcb_cli.core.form_options import (
     ADVANCED,
+    ADVANCED_KEYS,
     OPTIONS,
     READBACK,
     REMARKS,
     SERVICES,
+    STORED_ADVANCED,
     AssemblyQuantity,
     AssemblyRemark,
     Choices,
@@ -202,6 +204,44 @@ _STORED_SERVICES = {
 
 def _stored_services(*entries: dict) -> dict:
     return {**_STORED, SERVICES: list(entries)}
+
+
+def _element(code: str, child: str, label: str, **remark: str) -> dict:
+    """A PCBA advanced element as the draft sends it, trimmed."""
+    return {
+        "serviceItemCode": code,
+        "serviceItemNameEn": "",
+        "childNames": [],
+        "childCode": child,
+        "childNameEn": label,
+        "illustrationFlag": bool(remark),
+        **remark,
+    }
+
+
+def _kept(element: dict, **fields) -> dict:
+    """The read-back's entry of an element, as JLCPCB stores it."""
+    return {
+        "serviceItemCode": element["serviceItemCode"],
+        "serviceItemNameEn": element["serviceItemNameEn"],
+        "childCode": element["childCode"],
+        "childNameEn": element["childNameEn"],
+        "personalRemark": element.get("personalRemark"),
+        "fileName": "",
+    } | fields
+
+
+_CLEANING = _element("S02", "O1", "No")
+_ASSEMBLY = _element("S07", "O2", "Yes", personalRemark="Hand-solder J1 last")
+_SENT_ADVANCED = {**_SENT, ADVANCED: {"S02": _CLEANING, "S07": _ASSEMBLY}}
+
+
+def _stored_advanced(*entries: dict) -> dict:
+    return {**_STORED, STORED_ADVANCED: list(entries)}
+
+
+def _choice(child: str, label: str, remark: str | None = None) -> dict:
+    return {"childNameEn": label, "childCode": child, "personalRemark": remark}
 
 
 class TestCompareReadback:
@@ -496,6 +536,96 @@ class TestCompareReadback:
 
         assert (check.absent_sections, check.unsent, check.unknown) == ((), (), ())
 
+    def test_advanced_items_stored_as_sent_match(self):
+        check = compare_readback(
+            _SENT_ADVANCED, _stored_advanced(_kept(_CLEANING), _kept(_ASSEMBLY))
+        )
+
+        assert check.mismatches == ()
+        assert check.unknown == ()
+        assert check.unverified == ()
+        assert check.absent_sections == ()
+        assert check.unsent == ()
+
+    def test_advanced_item_stored_at_another_child_is_a_mismatch(self):
+        dry_ice = _kept(_CLEANING, childCode="O2", childNameEn="Dry-ice cleaning")
+
+        check = compare_readback(
+            _SENT_ADVANCED, _stored_advanced(dry_ice, _kept(_ASSEMBLY))
+        )
+
+        assert check.mismatches == (
+            Mismatch(
+                "smtPersonalService.S02",
+                _choice("O1", "No"),
+                _choice("O1", "No"),
+                _choice("O2", "Dry-ice cleaning"),
+            ),
+        )
+
+    def test_advanced_item_stored_with_another_remark_is_a_mismatch(self):
+        other = _kept(_ASSEMBLY, personalRemark="Hand-solder J1")
+
+        check = compare_readback(
+            _SENT_ADVANCED, _stored_advanced(_kept(_CLEANING), other)
+        )
+
+        assert [m.field for m in check.mismatches] == ["smtPersonalService.S07"]
+        assert check.mismatches[0].stored == _choice("O2", "Yes", "Hand-solder J1")
+
+    def test_advanced_item_is_compared_on_its_child_code(self):
+        relabelled = _kept(_CLEANING, childNameEn="None")
+
+        check = compare_readback(
+            _SENT_ADVANCED, _stored_advanced(relabelled, _kept(_ASSEMBLY))
+        )
+
+        assert check.mismatches == ()
+
+    def test_empty_stored_remark_is_no_remark(self):
+        blank = _kept(_CLEANING, personalRemark="")
+
+        check = compare_readback(
+            _SENT_ADVANCED, _stored_advanced(blank, _kept(_ASSEMBLY))
+        )
+
+        assert check.mismatches == ()
+
+    def test_advanced_item_missing_from_the_read_back_is_unverified(self):
+        check = compare_readback(_SENT_ADVANCED, _stored_advanced(_kept(_ASSEMBLY)))
+
+        assert check.unverified == ("smtPersonalService.S02",)
+        assert check.mismatches == ()
+
+    def test_stored_advanced_item_that_was_not_sent_is_unsent(self):
+        nitrogen = _kept(_element("S19", "01", "No"))
+
+        check = compare_readback(
+            _SENT_ADVANCED,
+            _stored_advanced(_kept(_CLEANING), _kept(_ASSEMBLY), nitrogen),
+        )
+
+        assert check.unsent == ("smtPersonalService.S19",)
+        assert check.unknown == ()
+
+    @pytest.mark.parametrize("stored", [None, "missing"])
+    def test_absent_or_null_advanced_items_count_as_an_absent_section(
+        self, stored
+    ):
+        read_back = _stored()
+        if stored is None:
+            read_back[STORED_ADVANCED] = None
+
+        check = compare_readback(_SENT_ADVANCED, read_back)
+
+        assert check.absent_sections == (STORED_ADVANCED,)
+        assert check.unverified == ()
+
+    def test_advanced_items_that_were_not_sent_are_not_compared(self):
+        check = compare_readback(_SENT, _stored_advanced(_kept(_CLEANING)))
+
+        assert (check.absent_sections, check.unsent, check.unknown) == ((), (), ())
+
     def test_layer_sequence_missing_from_the_read_back_is_not_compared(self):
         sent = copy.deepcopy(_SENT)
         sent["pcbGoods"]["laminationLevels"] = ["gerber\\a.gtl", "gerber\\b.gbl"]
@@ -633,6 +763,16 @@ def test_every_service_an_option_sends_is_checked_by_the_read_back():
             ], option.key
 
 
+def test_every_advanced_item_an_option_sends_is_checked_by_the_read_back():
+    for code, key in ADVANCED_KEYS.items():
+        sent = {ADVANCED: {code: _element(code, "O1", "No")}}
+        stored = {STORED_ADVANCED: [_kept(_element(code, "O2", "Yes"))]}
+
+        assert [m.field for m in compare_readback(sent, stored).mismatches] == [
+            f"{STORED_ADVANCED}.{code}"
+        ], key
+
+
 def test_every_recoded_value_an_option_sends_has_a_code():
     for path, readback in READBACK.items():
         if readback.stored is not Stored.RECODED or readback.sent is None:
@@ -668,6 +808,13 @@ def test_flatten_readback_groups_the_services_by_code_in_capitals():
 
     assert fields["orderServiceAddCartVos.MVHC"] == [mvhc]
     assert fields["orderServiceAddCartVos.IR"] == [_FINAL, _ROHS]
+
+
+def test_flatten_readback_names_the_advanced_items_by_code():
+    fields = flatten_readback(_stored_advanced(_kept(_CLEANING), _kept(_ASSEMBLY)))
+
+    assert fields["smtPersonalService.S02"] == _kept(_CLEANING)
+    assert fields["smtPersonalService.S07"] == _kept(_ASSEMBLY)
 
 
 def test_flatten_readback_keeps_an_object_the_table_lists_whole():
