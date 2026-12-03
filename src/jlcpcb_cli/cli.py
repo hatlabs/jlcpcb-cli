@@ -105,7 +105,11 @@ def _submit_failed(error: Exception) -> NoReturn:
     message = f"Error: {error}"
     if isinstance(cause, JlcpcbRefusedError):
         message += (
-            " Finish the submission in the browser instead of running submit again."
+            " Start the order again, in the browser or with submit, instead of "
+            "finishing this draft."
+            if isinstance(error, SubmitError) and error.lost
+            else " Finish the submission in the browser instead of running submit "
+            "again."
         )
     click.echo(message, err=True)
     sys.exit(1)
