@@ -369,12 +369,27 @@ _PLATE_SIZE = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
 _ORDER_LIMIT_CHECK = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
 _SERVICES = f"{_CORE}/shoppingCart/quereyOrderService"
 _QUOTE = f"{_CORE}/shoppingCart/calculationGoodsCostsNew"
+_UL_GATE = f"{_CORE}/order/queryPcbOrderServiceExtConfig"
+_REPORT_GATE = f"{_CORE}/shoppingCart/checkInspectionReportWhiteUser"
 _RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
+_CONFIRM_MONEY_KEY = "SYSTEM.sys_common_set.pcb_confirm_file_money"
+_REPORT_MINIMUM_KEY = "SYSTEM.sys_common_set.inspection_report_support_min_num"
+_TEST_RACK_SWITCH = "SYSTEM.open_common_set.pcb_testrack_switch"
+_TEST_RACK_AREA = "SYSTEM.sys_common_set.pcb_testrack_area_config"
+# The server config values the CLI reads, in the order efabb ra() asks for
+# them (~27157-27170).
+_SERVER_KEYS = [
+    _CONFIRM_MONEY_KEY,
+    _TEST_RACK_SWITCH,
+    _TEST_RACK_AREA,
+    _REPORT_MINIMUM_KEY,
+    _RESTRICTION_KEY,
+]
 
 # A HALSPA run's calls up to the gerber upload: the session check, the
 # service list, whose defaults the limits judge, then the limit calls the
 # order form makes for HALSPA's options, Plugged vias among them, and
-# Standard PCBA on both sides.
+# Standard PCBA on both sides, and the server config.
 _BEFORE_UPLOAD = [
     _SESSION,
     _SERVICES,
@@ -385,6 +400,7 @@ _BEFORE_UPLOAD = [
     _VIA_GATE,
     _STANDARD_GATE,
     _BOTH_SIDES_GATE,
+    _SERVER_CONFIG,
 ]
 # A HALSPA run's calls: those of the recorded browser submission, up to the
 # draft and its price, with the limit calls before the upload and the
@@ -576,8 +592,10 @@ def _responses(analysis: dict) -> dict:
         _BOTH_SIDES_GATE: _fixture("gate_both_sides"),
         _CONFIRM_GATE: _fixture("gate_confirm_placement"),
         _STORAGE_GATE: _fixture("gate_storage"),
-        _PERMISSIONS: _fixture("gate_heavy_copper"),
-        _SERVER_CONFIG: _fixture("copper_restriction"),
+        _PERMISSIONS: _fixture("permissions"),
+        _UL_GATE: _fixture("service_ext_config"),
+        _REPORT_GATE: _fixture("gate_inspection_report"),
+        _SERVER_CONFIG: _fixture("server_config"),
         _ECONOMIC_LIST: _fixture("smt_order_config"),
         _COPPER_SIZE: _fixture("copper_size_limits"),
         _PLATE_SIZE: [
@@ -1809,7 +1827,9 @@ class TestLimitsBeforeUpload:
         assert paths[: paths.index(_UPLOAD_GERBER)] == _BEFORE_UPLOAD
         assert all(paths.count(path) == 1 for path in _BEFORE_UPLOAD)
         gets = [call for call in client.calls[: len(_BEFORE_UPLOAD)] if call.method == "GET"]
-        assert [call.path for call in gets] == [p for p in _BEFORE_UPLOAD if p != _SERVICES]
+        assert [call.path for call in gets] == [
+            p for p in _BEFORE_UPLOAD if p not in (_SERVICES, _SERVER_CONFIG)
+        ]
         assert all(call.body.keys() == {"_t"} for call in gets)
 
     def test_thickness_the_list_does_not_offer_names_the_offered_ones(
@@ -2598,6 +2618,17 @@ def _heavy_copper_run(
     return client, config
 
 
+_NO_PAPER = "edge_plating = false\n"
+_PAPER = "edge_plating = false\npaper_between_pcbs = true\n"
+_SUPERB = _CONFIG.replace(
+    _NO_PAPER, _PAPER + 'appearance_quality = "Superb Quality"\n'
+)
+_UL_MARKED = _CONFIG.replace('ul_marking = "No"', 'ul_marking = "Yes (Any Position)"')
+_REPORTED = _CONFIG.replace(
+    _NO_PAPER, _NO_PAPER + 'inspection_report = ["Final Inspection Report"]\n'
+)
+
+
 def _not_permitted(key: str, value: str, permission: str, instead: str) -> str:
     return (
         f"{key}: {value} needs JLCPCB's {permission} permission, which this "
@@ -2641,12 +2672,19 @@ class TestAccountGates:
         assert problem in _refused_before_upload(client, config)
 
     def test_values_that_need_no_gate_make_no_gate_call(self, tmp_path):
-        # 1 oz copper, Confirm Parts Placement false and no storage.
+        # 1 oz copper, Confirm Parts Placement false, no storage, no UL
+        # marking, the services' defaults and no inspection report.
         client, config = _clean_run(tmp_path)
 
         submit.submit(client, config)
 
-        for path in (_PERMISSIONS, _SERVER_CONFIG, _CONFIRM_GATE, _STORAGE_GATE):
+        for path in (
+            _PERMISSIONS,
+            _CONFIRM_GATE,
+            _STORAGE_GATE,
+            _UL_GATE,
+            _REPORT_GATE,
+        ):
             assert path not in client.paths()
 
     def test_tented_vias_make_no_via_covering_call(self, tmp_path):
@@ -2756,6 +2794,107 @@ class TestAccountGates:
         client.responses[path]["data"] = data
 
         with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+    def test_ul_marking_needs_its_whitelist(self, tmp_path):
+        client, config = _limited_run(tmp_path, _UL_MARKED)
+        client.responses[_UL_GATE]["data"]["ulConfigInfo"]["whiteListFlag"] = False
+
+        assert _not_permitted(
+            "pcb.ul_marking", '"Yes (Any Position)"', "UL marking", 'set "No"'
+        ) in _refused_before_upload(client, config)
+
+    def test_ul_marking_on_the_whitelist_is_sent(self, tmp_path):
+        client, config = _limited_run(tmp_path, _UL_MARKED)
+        _store(client, "UL", "Yes (Any Position)")
+
+        assert submit.submit(client, config).ready
+        assert client.paths().count(_UL_GATE) == 1
+        assert ("UL", "无要求", "Yes (Any Position)") in _sent(client)
+
+    def test_ul_answer_without_its_flag_is_an_error(self, tmp_path):
+        client, config = _limited_run(tmp_path, _UL_MARKED)
+        del client.responses[_UL_GATE]["data"]["ulConfigInfo"]
+
+        with pytest.raises(JlcpcbAPIError, match="UL marking permission"):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+    def test_superb_quality_and_paper_between_pcbs_need_their_permission(
+        self, tmp_path
+    ):
+        client, config = _limited_run(tmp_path, _SUPERB)
+        client.responses[_PERMISSIONS]["data"]["smt_paper_limit"] = False
+
+        message = _refused_before_upload(client, config)
+
+        assert _not_permitted(
+            "pcb.paper_between_pcbs", "true", "Paper between PCBs", "set false"
+        ) in message
+        assert _not_permitted(
+            "pcb.appearance_quality",
+            '"Superb Quality"',
+            "Paper between PCBs",
+            'set "IPC Class 2 Standard"',
+        ) in message
+        assert client.bodies(_PERMISSIONS) == [["smt_paper_limit"]]
+
+    def test_permissions_are_asked_by_their_codes_in_one_call(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+        config.path.write_text(config.path.read_text().replace(_NO_PAPER, _PAPER))
+        client.responses[_PERMISSIONS]["data"]["smt_paper_limit"] = False
+
+        _refused_before_upload(client, load_project_config(config.path))
+
+        assert client.bodies(_PERMISSIONS) == [
+            ["cuprum_thickness_limit", "smt_paper_limit"]
+        ]
+
+    def test_changed_default_needs_its_permission(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "PPBP", "Yes")
+        client.responses[_PERMISSIONS]["data"]["smt_paper_limit"] = False
+
+        assert _not_permitted(
+            "pcb.paper_between_pcbs", "true", "Paper between PCBs", "set false"
+        ) in _refused_before_upload(client, config)
+
+    def test_inspection_report_needs_its_whitelist(self, tmp_path):
+        client, config = _limited_run(tmp_path, _REPORTED)
+        client.responses[_REPORT_GATE]["data"] = False
+
+        assert _not_permitted(
+            "pcb.inspection_report",
+            '["Final Inspection Report"]',
+            "inspection report",
+            "set []",
+        ) in _refused_before_upload(client, config)
+
+    def test_inspection_report_on_the_whitelist_is_sent(self, tmp_path):
+        client, config = _limited_run(tmp_path, _REPORTED)
+        _store(client, "IR", "Final Inspection Report")
+
+        assert submit.submit(client, config).ready
+        assert client.paths().count(_REPORT_GATE) == 1
+
+
+class TestServerConfig:
+    def test_values_are_asked_in_one_call_before_upload(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert client.bodies(_SERVER_CONFIG) == [_SERVER_KEYS]
+
+    @pytest.mark.parametrize("key", [_CONFIRM_MONEY_KEY, _REPORT_MINIMUM_KEY])
+    def test_value_that_is_not_a_number_is_an_error(self, tmp_path, key):
+        client, config = _clean_run(tmp_path)
+        client.responses[_SERVER_CONFIG]["data"][key] = "many"
+
+        with pytest.raises(JlcpcbAPIError, match=f"server config carries no number in {key}"):
             submit.submit(client, config)
 
         assert _UPLOAD_GERBER not in client.paths()
@@ -3362,14 +3501,13 @@ class TestHeavyCopperRestriction:
         client, config = _heavy_copper_run(tmp_path)
 
         assert submit.submit(client, config).ready
-        assert client.bodies(_SERVER_CONFIG) == [[_RESTRICTION_KEY]]
+        assert client.bodies(_SERVER_CONFIG) == [_SERVER_KEYS]
 
-    def test_weight_the_restriction_does_not_hide_makes_no_call(self, tmp_path):
+    def test_restriction_does_not_judge_a_weight_it_does_not_hide(self, tmp_path):
         client, config = _heavy_copper_run(tmp_path, 3.5)
         client.responses[_SERVER_CONFIG]["data"][_RESTRICTION_KEY] = "yes"
 
         assert submit.submit(client, config).ready
-        assert _SERVER_CONFIG not in client.paths()
 
     def test_answer_other_than_code_200_is_an_error(self, tmp_path):
         client, config = _heavy_copper_run(tmp_path)
@@ -4200,8 +4338,6 @@ class TestEconomicByOrderType:
         assert submit.submit(client, config).ready
 
 
-_TEST_RACK_SWITCH = "SYSTEM.open_common_set.pcb_testrack_switch"
-_TEST_RACK_AREA = "SYSTEM.sys_common_set.pcb_testrack_area_config"
 _STATING_FIXTURE = 'gold_fingers = false\nelectrical_test = "E-Test Fixture"\n'
 _TEST_FIXTURE = _CONFIG.replace("gold_fingers = false\n", _STATING_FIXTURE)
 
@@ -4209,11 +4345,9 @@ _TEST_FIXTURE = _CONFIG.replace("gold_fingers = false\n", _STATING_FIXTURE)
 def _test_rack(client: FakeClient, **values: str | None) -> None:
     """The server's E-Test Fixture values: the fixture's, open with a test
     rack area of 0.2 m², and ``switch`` and ``area`` besides."""
-    answer = _fixture("test_rack")
     keys = {"switch": _TEST_RACK_SWITCH, "area": _TEST_RACK_AREA}
     for name, value in values.items():
-        answer["data"][keys[name]] = value
-    client.responses[_SERVER_CONFIG] = answer
+        client.responses[_SERVER_CONFIG]["data"][keys[name]] = value
 
 
 def _test_fixture_run(tmp_path: Path, **rack: str | None):
@@ -4249,7 +4383,7 @@ class TestTestFixture:
 
         submit.submit(client, config)
 
-        assert client.bodies(_SERVER_CONFIG) == [[_TEST_RACK_SWITCH, _TEST_RACK_AREA]]
+        assert client.bodies(_SERVER_CONFIG) == [_SERVER_KEYS]
         paths = client.paths()
         assert paths.index(_SERVER_CONFIG) < paths.index(_UPLOAD_GERBER)
 

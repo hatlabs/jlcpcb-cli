@@ -75,7 +75,12 @@ _GATE_PATHS = {
     limits.Gate.STORAGE: (
         f"{_CORE}/bomMatchRecordController/checkWhiteList/smt_fixture_storage"
     ),
+    limits.Gate.INSPECTION_REPORT: (
+        f"{_CORE}/shoppingCart/checkInspectionReportWhiteUser"
+    ),
 }
+# efabb ws() (~31237-31262) reads the UL whitelist from this answer.
+_SERVICE_EXT_CONFIG_PATH = f"{_CORE}/order/queryPcbOrderServiceExtConfig"
 _ECONOMIC_LIST_PATH = f"{_CORE}/order/getSmtOrderConfig"
 _COPPER_SIZE_PATH = f"{_CORE}/order/queryPcbConfigProcessLimit"
 _PLATE_SIZE_PATH = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
@@ -83,14 +88,28 @@ _ORDER_LIMIT_CHECK_PATH = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
 _SERVICE_LIST_PATH = f"{_CORE}/shoppingCart/quereyOrderService"
 _QUOTE_PATH = f"{_CORE}/shoppingCart/calculationGoodsCostsNew"
 _SERVER_CONFIG_PATH = "/overseas-basic-data/v1/config/getConfigValueList"
-# efabb (~29813): the permission code of heavy copper.
-_HEAVY_COPPER_CODE = "cuprum_thickness_limit"
-# efabb (~27170): the server config key of the heavy copper restriction.
-_COPPER_RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
-# efabb (~27161-27189): the server config keys of E-Test Fixture, which the
-# form offers while the switch is "true", above the test rack area in m².
+# The gates efabb asks checkWhiteByCodeList for in one call
+# (~29806-29836), by their permission codes.
+_PERMISSION_CODES = {
+    limits.Gate.HEAVY_COPPER: "cuprum_thickness_limit",
+    limits.Gate.PAPER: "smt_paper_limit",
+}
+# efabb ra() (~27157-27195) reads these server config values in one call:
+# the total from which the order confirms its production file, the test
+# rack's switch and area in m², which E-Test Fixture needs, the fewest
+# boards some inspection reports need, and the heavy copper restriction.
+_CONFIRM_MONEY_KEY = "SYSTEM.sys_common_set.pcb_confirm_file_money"
 _TEST_RACK_SWITCH_KEY = "SYSTEM.open_common_set.pcb_testrack_switch"
 _TEST_RACK_AREA_KEY = "SYSTEM.sys_common_set.pcb_testrack_area_config"
+_REPORT_MINIMUM_KEY = "SYSTEM.sys_common_set.inspection_report_support_min_num"
+_COPPER_RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
+_SERVER_CONFIG_KEYS = (
+    _CONFIRM_MONEY_KEY,
+    _TEST_RACK_SWITCH_KEY,
+    _TEST_RACK_AREA_KEY,
+    _REPORT_MINIMUM_KEY,
+    _COPPER_RESTRICTION_KEY,
+)
 
 _DRAFT_TEMPLATE = "pcb_goods_add_request.json"
 _ANALYSIS_TEMPLATE = "bom_analyze_result_request.json"
@@ -595,6 +614,11 @@ class _Answers:
     # The server's test rack area in m², read only for E-Test Fixture and
     # None while its switch is off.
     rack_area: float | None
+    # The quote total from which the order confirms its production file,
+    # and the fewest boards some inspection reports need; None where the
+    # server config sets none.
+    confirm_threshold: float | None
+    report_minimum: float | None
     # JLCPCB's service list.
     services: tuple[_Service, ...]
     warnings: tuple[str, ...]
@@ -625,10 +649,11 @@ def _check_before_upload(
         if s["pcb.delivery_format"] == "Panel by Customer"
         else ()
     )
-    open_gates = {gate: _gate_open(client, gate) for gate in limits.gates_needed(s)}
-    restricted = limits.copper_restriction_applies(s) and _copper_restricted(client)
+    open_gates = _open_gates(client, limits.gates_needed(s))
+    server = _server_config(client, _SERVER_CONFIG_KEYS)
+    restricted = limits.copper_restriction_applies(s) and _copper_restricted(server)
     economic = _economic_list(client) if s["pcba.type"] == "Economic" else ()
-    rack_area = _test_rack_area(client) if limits.fixture_chosen(s) else None
+    rack_area = _test_rack_area(server) if limits.fixture_chosen(s) else None
     template = _template(_DRAFT_TEMPLATE)
     kept = _items(template, SERVICES, _DRAFT_TEMPLATE)
     sent, warnings, unmatched = _sent_services(
@@ -664,6 +689,8 @@ def _check_before_upload(
         economic=economic,
         thicknesses=thicknesses,
         rack_area=rack_area,
+        confirm_threshold=_server_number(server, _CONFIRM_MONEY_KEY),
+        report_minimum=_server_number(server, _REPORT_MINIMUM_KEY),
         services=services,
         warnings=tuple(warnings),
     )
@@ -979,12 +1006,29 @@ def _economic_list(client: WebClient) -> tuple[limits.EconomicEntry, ...]:
     return tuple(parsed)
 
 
-def _gate_open(client: WebClient, gate: limits.Gate) -> bool:
-    what = f"the {gate} permission"
-    if gate is limits.Gate.HEAVY_COPPER:
-        answer = client.api_post(_PERMISSIONS_PATH, [_HEAVY_COPPER_CODE], host=CART_HOST)
-        return _flag(_object(answer, "data", what), _HEAVY_COPPER_CODE, what)
-    return _flag(_limit(client, _GATE_PATHS[gate]), "data", what)
+def _open_gates(
+    client: WebClient, gates: Sequence[limits.Gate]
+) -> dict[limits.Gate, bool]:
+    """Whether each gate is open, asked as efabb asks: the permissions by
+    their codes in one call, UL Marking's whitelist in the service ext
+    config, and each other gate by its own call."""
+    coded = [gate for gate in gates if gate in _PERMISSION_CODES]
+    open_gates: dict[limits.Gate, bool] = {}
+    if coded:
+        codes = [_PERMISSION_CODES[gate] for gate in coded]
+        answer = client.api_post(_PERMISSIONS_PATH, codes, host=CART_HOST)
+        data = _object(answer, "data", "permissions")
+        for gate, code in zip(coded, codes, strict=True):
+            open_gates[gate] = _flag(data, code, f"the {gate} permission")
+    for gate in gates:
+        what = f"the {gate} permission"
+        if gate is limits.Gate.UL_MARKING:
+            data = _object(_limit(client, _SERVICE_EXT_CONFIG_PATH), "data", what)
+            ul = _object(data, "ulConfigInfo", what)
+            open_gates[gate] = _flag(ul, "whiteListFlag", what)
+        elif gate not in open_gates:
+            open_gates[gate] = _flag(_limit(client, _GATE_PATHS[gate]), "data", what)
+    return open_gates
 
 
 _SERVER_CONFIG = "server config"
@@ -1002,14 +1046,12 @@ def _server_config(client: WebClient, keys: Sequence[str]) -> Json:
     return _object(answer, "data", _SERVER_CONFIG)
 
 
-def _copper_restricted(client: WebClient) -> bool:
+def _copper_restricted(server: Json) -> bool:
     """Whether the server config restricts heavy copper.
 
     efabb Fl (~24305) takes any value but "no" as on, a missing one included.
     """
-    value = _server_config(client, [_COPPER_RESTRICTION_KEY]).get(
-        _COPPER_RESTRICTION_KEY
-    )
+    value = server.get(_COPPER_RESTRICTION_KEY)
     if value is not None and not isinstance(value, str):
         raise JlcpcbAPIError(
             f"{_SERVER_CONFIG} carries no text in {_COPPER_RESTRICTION_KEY}"
@@ -1017,14 +1059,23 @@ def _copper_restricted(client: WebClient) -> bool:
     return (value or "").lower() != "no"
 
 
-def _test_rack_area(client: WebClient) -> float | None:
+def _test_rack_area(server: Json) -> float | None:
     """The server's test rack area in m², or None while its E-Test Fixture
     switch is off: efabb (~27188) takes the switch as on only when it is
     "true"."""
-    data = _server_config(client, [_TEST_RACK_SWITCH_KEY, _TEST_RACK_AREA_KEY])
-    if data.get(_TEST_RACK_SWITCH_KEY) != "true":
+    if server.get(_TEST_RACK_SWITCH_KEY) != "true":
         return None
-    return _number(data, _TEST_RACK_AREA_KEY, _SERVER_CONFIG)
+    return _number(server, _TEST_RACK_AREA_KEY, _SERVER_CONFIG)
+
+
+def _server_number(server: Json, key: str) -> float | None:
+    """A number the server config gives as text, or None where it gives
+    none, with which efabb applies no rule: it compares the production
+    file threshold only when it is set and not empty (~34931) and the
+    inspection report minimum only when it is not 0 (~26977-26982)."""
+    if server.get(key) in (None, ""):
+        return None
+    return _number(server, key, _SERVER_CONFIG)
 
 
 def _order_limits(client: WebClient) -> limits.OrderLimits:
