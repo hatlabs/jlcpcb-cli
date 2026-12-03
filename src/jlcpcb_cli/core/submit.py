@@ -97,6 +97,7 @@ _SERVER_CONFIG_PATH = "/overseas-basic-data/v1/config/getConfigValueList"
 # (~29806-29836), by their permission codes.
 _PERMISSION_CODES = {
     limits.Gate.HEAVY_COPPER: "cuprum_thickness_limit",
+    limits.Gate.IMPEDANCE: "impedance_tolerance_white_list",
     limits.Gate.PAPER: "smt_paper_limit",
 }
 # efabb ra() (~27157-27195) reads these server config values in one call:

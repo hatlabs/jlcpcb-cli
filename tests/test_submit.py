@@ -3604,7 +3604,45 @@ def _quoted_options(client: FakeClient) -> set[str]:
     }
 
 
+_TEN_PERCENT = "±10% (±5Ω if value≤50Ω)"
+_IMPEDANCE_10 = _SPECIFIED.replace('"No requirement"', f'"{_TEN_PERCENT}"')
+_IMPEDANCE_GATE = "impedance_tolerance_white_list"
+
+
 class TestImpedanceControl:
+    @pytest.mark.parametrize(
+        ("config_text", "choice"),
+        [(_SPECIFIED, "No requirement"), (_IMPEDANCE_10, _TEN_PERCENT)],
+    )
+    def test_needs_its_permission_at_either_choice(
+        self, tmp_path, config_text, choice
+    ):
+        # efabb ~39785: closed, the form hides the whole Impedance Control row.
+        client, config = _stackup_run(tmp_path, config_text)
+        client.responses[_PERMISSIONS]["data"][_IMPEDANCE_GATE] = False
+
+        assert _not_permitted(
+            "pcb.impedance_control",
+            f'"{choice}"',
+            "impedance tolerance",
+            "order this board in the browser",
+        ) in _refused_before_upload(client, config)
+
+    def test_permission_is_asked_by_its_code(self, tmp_path):
+        client, config = _stackup_run(tmp_path)
+
+        assert submit.submit(client, config).ready
+        assert client.bodies(_PERMISSIONS) == [[_IMPEDANCE_GATE]]
+
+    def test_permission_is_asked_in_the_forms_order(self, tmp_path):
+        # efabb ~29813-29815 asks it between the copper and paper codes.
+        client, config = _stackup_run(tmp_path, _SPECIFIED.replace(_NO_PAPER, _PAPER))
+        client.responses[_PERMISSIONS]["data"]["smt_paper_limit"] = False
+
+        _refused_before_upload(client, config)
+
+        assert client.bodies(_PERMISSIONS) == [[_IMPEDANCE_GATE, "smt_paper_limit"]]
+
     def test_no_requirement_is_sent_quoted_and_read_back(self, tmp_path):
         # efabb's add (~32760-32761) and fr() (~28929) send IM_TR and ITR at
         # their chosen options once the stackup is specified.
