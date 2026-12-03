@@ -15,7 +15,7 @@ import pytest
 from jlcpcb_cli.core import form_options
 from jlcpcb_cli.core.project_config import ConfigError, load_project_config
 
-type Table = dict[str, str | int | float | bool]
+type Table = dict[str, str | int | float | bool | list[str]]
 
 _HALSPA: dict[str, Table] = {
     "board": {"kicad_pcb": "HALSPA.kicad_pcb"},
@@ -42,6 +42,13 @@ _HALSPA: dict[str, Table] = {
         "castellated_holes": False,
         "specify_stackup": False,
         "gold_fingers": False,
+        "via_plating_method": "Not Specified",
+        "min_via_hole": "0.3mm/(0.4/0.45mm)",
+        "board_outline_tolerance": "±0.2mm(Regular)",
+        "press_fit_holes": "No",
+        "edge_plating": False,
+        "ul_marking": "No",
+        "silkscreen_technology": "Ink-jet Printing Silkscreen",
     },
     "pcba": {
         "type": "Standard",
@@ -98,6 +105,7 @@ _HALSPA_PCB_GOODS = {
     "autoConfirmDfmFlag": True,
     "steelBackOrderFlag": False,
     "fixtureBackOrderFlag": False,
+    "autoConfirmProductionFile": None,
 }
 _HALSPA_SMT_GOODS = {
     "pcbAType": 0,
@@ -109,6 +117,28 @@ _HALSPA_SMT_GOODS = {
     "confirmFile": False,
     "steelBackOrderFlag": False,
     "fixtureBackOrderFlag": False,
+}
+_SERVICES = "orderServiceAddCartVos"
+# The services the browser sent in the same submission, by code and English
+# label (configOptionShow), but for FT155 and OR_BR, which the draft template
+# holds, and N2B, which the form adds by its Chinese name.
+_HALSPA_SERVICES = {
+    "VAPG": ["Not Specified"],
+    "MVHC": ["0.3mm/(0.4/0.45mm)"],
+    "BOT": ["±0.2mm(Regular)"],
+    "PTH": ["No"],
+    "ME_TR": ["No"],
+    "UL": ["No"],
+    "SI_TE": ["Ink-jet Printing Silkscreen"],
+    "CPF": ["No"],
+    "4WKT": ["No"],
+    "PPBP": ["No"],
+    "AQ": ["IPC Class 2 Standard"],
+    "PK_BOX": ["With JLCPCB logo"],
+    "IR": ["No"],
+    "BVH": ["No"],
+    "CKHE": ["No"],
+    "BKDG": ["No"],
 }
 
 # The shared module's getPcbQty for FR-4: the list for 1 to 4 layers, which is
@@ -272,8 +302,14 @@ def _board(
     if layers < 4:
         del config["pcb"]["inner_copper_weight"]
         del config["pcb"]["specify_stackup"]
+    if layers <= 2:
+        del config["pcb"]["press_fit_holes"]
+    if layers not in (2, 4):
+        del config["pcb"]["via_plating_method"]
     if layers == 1:
         config["pcb"]["via_covering"] = "Untented"
+        del config["pcb"]["min_via_hole"]
+        del config["pcb"]["board_outline_tolerance"]
     if layers >= 6:
         config["pcb"].update(
             surface_finish="ENIG", via_covering="Epoxy Filled & Capped"
@@ -296,9 +332,10 @@ class TestHalspa:
     def test_payload_holds_only_mapped_fields(self, tmp_path):
         loaded = load_project_config(_project(tmp_path))
 
-        assert set(loaded.payload) == {"pcbGoods", "smtGoodsParam"}
+        assert set(loaded.payload) == {"pcbGoods", "smtGoodsParam", _SERVICES}
         assert set(loaded.payload["pcbGoods"]) == set(_HALSPA_PCB_GOODS)
         assert set(loaded.payload["smtGoodsParam"]) == set(_HALSPA_SMT_GOODS)
+        assert loaded.payload[_SERVICES] == _HALSPA_SERVICES
 
     def test_paths_resolve_next_to_the_config(self, tmp_path):
         loaded = load_project_config(_project(tmp_path))
@@ -323,6 +360,12 @@ class TestHalspa:
 
         assert loaded.defaulted == (
             "pcb.electrical_test",
+            "pcb.confirm_production_file",
+            "pcb.kelvin_test",
+            "pcb.paper_between_pcbs",
+            "pcb.appearance_quality",
+            "pcb.package_box",
+            "pcb.inspection_report",
             "pcb.remark",
             "pcba.stencil_storage",
             "pcba.fixture_storage",
@@ -435,9 +478,9 @@ class TestOptionKeys:
 
     def test_stray_key_with_no_close_match_is_rejected(self, tmp_path):
         config = _halspa()
-        config["pcb"]["x_ray_inspection"] = True
+        config["pcb"]["hovercraft"] = True
 
-        assert _problems(tmp_path, config) == ["pcb.x_ray_inspection: unknown option"]
+        assert _problems(tmp_path, config) == ["pcb.hovercraft: unknown option"]
 
     def test_impedance_control_is_not_a_key(self, tmp_path):
         config = _halspa()
@@ -689,6 +732,7 @@ class TestConditionalOptions:
         config["pcb"]["delivery_format"] = "Panel by Customer"
         config["pcb"]["panel_columns"] = 3
         config["pcb"]["panel_rows"] = 2
+        config["pcb"]["x_out"] = "Accept"
 
         goods = load_project_config(_project(tmp_path, config)).payload["pcbGoods"]
 
@@ -1109,6 +1153,7 @@ def _designs(count: int, columns: int = 1, rows: int = 1) -> dict[str, Table]:
         delivery_format="Panel by Customer",
         panel_columns=columns,
         panel_rows=rows,
+        x_out="Accept",
     )
     return config
 
@@ -1161,6 +1206,7 @@ class TestDifferentDesign:
                     "delivery_format": "Panel by Customer",
                     "panel_columns": 2,
                     "panel_rows": 1,
+                    "x_out": "Accept",
                 },
                 id="2x1 panel",
             ),
@@ -1365,6 +1411,273 @@ class TestPartsPlacement:
         assert _problems(tmp_path, config) == [
             "pcba.parts_placement_auto_confirm: applies only when "
             "pcba.confirm_parts_placement is true"
+        ]
+
+
+_MIN_VIA_HOLES = (
+    '"0.3mm/(0.4/0.45mm)", "0.25mm/(0.35/0.4mm)", "0.2mm/(0.3/0.35mm)", '
+    '"0.15mm/(0.25/0.3mm)", "0.1mm/(0.2/0.25mm)"'
+)
+_REPORTS = (
+    '"Final Inspection Report", "Reliability Test Report", "Electrical Test '
+    'Report", "Microsection Analysis Report", "ROHS Test Report", "Nickel '
+    'Corrosion Test Report", "SEM Inspection Report", "Ionic Contamination '
+    'Test Report"'
+)
+
+
+def _services(tmp_path: Path, config: dict[str, Table]) -> dict:
+    return load_project_config(_project(tmp_path, config)).payload[_SERVICES]
+
+
+class TestServiceOptions:
+    @pytest.mark.parametrize(
+        ("key", "value", "code", "label"),
+        [
+            ("via_plating_method", "Conductive Adhesive", "VAPG", None),
+            ("min_via_hole", "0.2mm/(0.3/0.35mm)", "MVHC", None),
+            ("board_outline_tolerance", "±0.1mm(Precision)", "BOT", None),
+            ("press_fit_holes", "Yes (Tolerance +/-0.05mm)", "PTH", None),
+            ("edge_plating", True, "ME_TR", "Yes"),
+            ("ul_marking", "Yes (Any Position)", "UL", None),
+            (
+                "silkscreen_technology",
+                "High-precision Printing Silkscreen",
+                "SI_TE",
+                None,
+            ),
+            ("confirm_production_file", True, "CPF", "Yes"),
+            ("kelvin_test", True, "4WKT", "Yes"),
+            ("paper_between_pcbs", True, "PPBP", "Yes"),
+            ("appearance_quality", "Superb Quality", "AQ", None),
+            ("package_box", "Blank box", "PK_BOX", None),
+        ],
+    )
+    def test_value_sends_its_label(self, tmp_path, key, value, code, label):
+        config = _halspa()
+        config["pcb"][key] = value
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload[_SERVICES][code] == [label or value]
+        assert loaded.options[f"pcb.{key}"] == value
+        assert f"pcb.{key}" not in loaded.defaulted
+
+    def test_left_out_workflow_services_take_the_forms_defaults(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        left_out = ("pcb.electrical_test", "pcb.remark")
+        assert {
+            key: loaded.options[key]
+            for key in loaded.defaulted
+            if key.startswith("pcb.") and key not in left_out
+        } == {
+            "pcb.confirm_production_file": False,
+            "pcb.kelvin_test": False,
+            "pcb.paper_between_pcbs": False,
+            "pcb.appearance_quality": "IPC Class 2 Standard",
+            "pcb.package_box": "With JLCPCB logo",
+            "pcb.inspection_report": (),
+        }
+
+    def test_inspection_reports_are_sent_as_the_forms_options(self, tmp_path):
+        # efabb's add sends one entry per active option of a service
+        # (~32735-32769); Inspection Report takes several (multipleFlag).
+        config = _halspa()
+        reports = ["Final Inspection Report", "Microsection Analysis Report"]
+        config["pcb"]["inspection_report"] = reports
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload[_SERVICES]["IR"] == reports
+        assert loaded.options["pcb.inspection_report"] == tuple(reports)
+
+    def test_no_inspection_report_is_its_no_option(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["inspection_report"] = []
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload[_SERVICES]["IR"] == ["No"]
+        assert "pcb.inspection_report" not in loaded.defaulted
+
+    def test_label_typo_names_the_labels(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["min_via_hole"] = "0.2mm"
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.min_via_hole: "0.2mm" is not one of: {_MIN_VIA_HOLES}'
+        ]
+
+    def test_boolean_service_takes_no_label(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["edge_plating"] = "No"
+
+        assert _problems(tmp_path, config) == [
+            'pcb.edge_plating: "No" is not one of: false, true'
+        ]
+
+    def test_report_typo_names_the_reports(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["inspection_report"] = ["Final Inspection Reprot"]
+
+        assert _problems(tmp_path, config) == [
+            'pcb.inspection_report: "Final Inspection Reprot" is not one of: '
+            + _REPORTS
+        ]
+
+    def test_report_outside_a_list_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["inspection_report"] = "Final Inspection Report"
+
+        assert _problems(tmp_path, config) == [
+            'pcb.inspection_report: "Final Inspection Report" is not a list of: '
+            + _REPORTS
+        ]
+
+    def test_report_listed_twice_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["inspection_report"] = ["SEM Inspection Report"] * 2
+
+        assert _problems(tmp_path, config) == [
+            'pcb.inspection_report: "SEM Inspection Report" is listed twice'
+        ]
+
+    def test_required_service_left_out_names_its_labels(self, tmp_path):
+        config = _halspa()
+        del config["pcb"]["min_via_hole"]
+
+        assert _problems(tmp_path, config) == [
+            "pcb.min_via_hole: missing (required when pcb.layers is 2 or more); "
+            f"set one of: {_MIN_VIA_HOLES}"
+        ]
+
+    def test_x_out_is_rejected_for_a_single_pcb(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["x_out"] = "Accept"
+
+        assert _problems(tmp_path, config) == [
+            'pcb.x_out: applies only when pcb.delivery_format is "Panel by '
+            'Customer"'
+        ]
+
+    def test_x_out_is_required_for_a_customer_panel(self, tmp_path):
+        config = _designs(1)
+        del config["pcb"]["x_out"]
+
+        assert _problems(tmp_path, config) == [
+            "pcb.x_out: missing (required when pcb.delivery_format is "
+            '"Panel by Customer"); set one of: "Accept", "Not Accept"'
+        ]
+
+    def test_x_out_on_a_customer_panel_is_sent(self, tmp_path):
+        config = _designs(1)
+        config["pcb"]["x_out"] = "Not Accept"
+
+        assert _services(tmp_path, config)["OU_BO"] == ["Not Accept"]
+
+    def test_single_pcb_sends_no_x_out(self, tmp_path):
+        assert "OU_BO" not in _services(tmp_path, _halspa())
+
+    @pytest.mark.parametrize(
+        ("layers", "key", "applies"),
+        [
+            (1, "min_via_hole", "pcb.layers is 2 or more"),
+            (1, "board_outline_tolerance", "pcb.layers is 2 or more"),
+            (1, "kelvin_test", "pcb.layers is 2 or more"),
+            (1, "via_plating_method", "pcb.layers is 2 or 4"),
+            (6, "via_plating_method", "pcb.layers is 2 or 4"),
+            (2, "press_fit_holes", "pcb.layers is 3 or more"),
+        ],
+    )
+    def test_service_stated_where_it_does_not_apply_is_rejected(
+        self, tmp_path, layers, key, applies
+    ):
+        config = _board(layers, 1.6)
+        config["pcb"][key] = _halspa()["pcb"].get(key, False)
+
+        assert _problems(tmp_path, config) == [
+            f"pcb.{key}: applies only when {applies}"
+        ]
+
+    def test_one_layer_board_sends_no_via_outline_or_kelvin_services(
+        self, tmp_path
+    ):
+        # efabb fr() (~28921-28937) and the add's list (~32750-32770) leave
+        # these out at 1 layer, and VAPG outside 2 and 4 layers.
+        services = _services(tmp_path, _board(1, 1.6))
+
+        assert not {"MVHC", "BOT", "4WKT", "VAPG", "CKHE", "BKDG"} & set(services)
+        assert services["PTH"] == ["No"]
+
+    def test_two_layer_board_sends_press_fit_no(self, tmp_path):
+        # The form shows Press-Fit Hole above 2 layers (~42447-42451) but
+        # sends its option at every layer count.
+        services = _services(tmp_path, _board(2, 1.6))
+
+        assert services["PTH"] == ["No"]
+        assert services["VAPG"] == ["Not Specified"]
+
+    def test_six_layer_board_sends_no_via_plating_method(self, tmp_path):
+        assert "VAPG" not in _services(tmp_path, _board(6, 1.6))
+
+    @pytest.mark.parametrize(
+        ("layers", "thickness", "sent"),
+        [
+            (1, 1.6, {"BVH"}),
+            (2, 1.6, {"BVH", "CKHE"}),
+            (4, 0.6, {"BVH", "CKHE"}),
+            (4, 1.6, {"BVH", "CKHE", "BKDG"}),
+        ],
+    )
+    def test_services_without_a_key_are_sent_at_no_where_they_apply(
+        self, tmp_path, layers, thickness, sent
+    ):
+        config = _board(layers, thickness)
+        if (layers, thickness) == (4, 0.6):
+            config["pcb"].update(surface_finish="ENIG", gold_thickness='1 U"')
+
+        services = _services(tmp_path, config)
+
+        assert {
+            code for code in ("BVH", "CKHE", "BKDG") if code in services
+        } == sent
+        assert all(services[code] == ["No"] for code in sent)
+
+
+class TestConfirmProductionFile:
+    def test_confirming_confirms_automatically_by_default(self, tmp_path):
+        # efabb handleConfirmProductFile (~35526-35531): Yes sets 1.
+        config = _halspa()
+        config["pcb"]["confirm_production_file"] = True
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["autoConfirmProductionFile"] == 1
+        assert "pcb.production_file_auto_confirm" in loaded.defaulted
+
+    def test_ticked_box_sends_0(self, tmp_path):
+        config = _halspa()
+        config["pcb"].update(
+            confirm_production_file=True, production_file_auto_confirm=False
+        )
+
+        goods = load_project_config(_project(tmp_path, config)).payload["pcbGoods"]
+
+        assert goods["autoConfirmProductionFile"] == 0
+
+    def test_not_confirming_sends_null(self, tmp_path):
+        goods = load_project_config(_project(tmp_path)).payload["pcbGoods"]
+
+        assert goods["autoConfirmProductionFile"] is None
+
+    def test_box_is_rejected_without_confirming(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["production_file_auto_confirm"] = True
+
+        assert _problems(tmp_path, config) == [
+            "pcb.production_file_auto_confirm: applies only when "
+            "pcb.confirm_production_file is true"
         ]
 
 
