@@ -7,7 +7,7 @@ other field of the form state keeps the value of the form template.
 ``READBACK`` says how ``newShoppingCart/pcbGoods/temp/info`` reports each
 stored field of ``pcbGoods`` and ``smtGoodsCache``, and ``compare_readback``
 checks a read-back against what was sent; it compares the stored services
-by code.
+and PCBA advanced items by code.
 
 Allowed values come from the cart page's JavaScript bundles, cited by file
 and identifier, or from the form state of the HALSPA submission JLCPCB
@@ -52,6 +52,9 @@ SERVICES = "orderServiceAddCartVos"
 # the list gives it.
 ADVANCED = "smtPersonalConfigs"
 REMARKS = "personalRemark"
+# The read-back's list of the PCBA advanced items JLCPCB stores, each with
+# its item code, child and remark.
+STORED_ADVANCED = "smtPersonalService"
 
 
 class OptionsError(Exception):
@@ -2429,13 +2432,14 @@ class ReadbackCheck:
     # Read-back sections missing or null although their counterpart was
     # sent: nothing in them was compared.
     absent_sections: tuple[str, ...]
-    # Stored services that were not sent.
+    # Stored services and PCBA advanced items that were not sent.
     unsent: tuple[str, ...]
 
 
 # Each read-back section and the sent section it reports.
 _SECTIONS = {PCB_GOODS: PCB_GOODS, SMT_CACHE: SMT_GOODS}
 _SERVICE = f"{SERVICES}."
+_ADVANCED_ITEM = f"{STORED_ADVANCED}."
 
 
 class _Absent:
@@ -2451,9 +2455,11 @@ def compare_readback(
     """Compare a read-back's ``data`` with the form state that was sent.
 
     ``sent`` holds the ``pcbGoods`` and ``smtGoodsParam`` of the request,
-    and its ``SERVICES`` entries by code in capitals. A service is compared
-    on the set of its options' configOptionName, which JLCPCB stores as
-    sent; Inspection Report sends one entry per report.
+    its ``SERVICES`` entries by code in capitals, and its ``ADVANCED``
+    elements by item code. A service is compared on the set of its options'
+    configOptionName, which JLCPCB stores as sent; Inspection Report sends
+    one entry per report. A PCBA advanced item is compared on its child's
+    code and its remark, a null or empty remark being none.
     """
     fields = flatten_readback(stored)
     sections = [name for name in _SECTIONS if isinstance(stored.get(name), dict)]
@@ -2464,11 +2470,13 @@ def compare_readback(
     ]
     if SERVICES in sent and not isinstance(stored.get(SERVICES), list):
         absent.append(SERVICES)
+    if ADVANCED in sent and not isinstance(stored.get(STORED_ADVANCED), list):
+        absent.append(STORED_ADVANCED)
     mismatches: list[Mismatch] = []
     unknown: list[str] = []
     unverified: list[str] = []
     for path, value in fields.items():
-        if path.startswith(_SERVICE):
+        if path.startswith((_SERVICE, _ADVANCED_ITEM)):
             continue
         readback = READBACK.get(path)
         if readback is None:
@@ -2516,13 +2524,31 @@ def compare_readback(
             mismatches.append(
                 Mismatch(path, list(labels), list(names), list(stored_names))
             )
-    # Like a section, the services count only where the request sent them.
+    advanced = sent.get(ADVANCED, {})
+    for code, element in advanced.items():
+        path = f"{_ADVANCED_ITEM}{code}"
+        if path not in fields:
+            if STORED_ADVANCED not in absent:
+                unverified.append(path)
+            continue
+        chosen = _choice(element)
+        kept = _choice(fields[path])
+        if (chosen["childCode"], chosen[REMARKS]) != (kept["childCode"], kept[REMARKS]):
+            mismatches.append(Mismatch(path, chosen, chosen, kept))
+    # Like a section, the services and the PCBA advanced items count only
+    # where the request sent them.
     unsent = [
         path
         for path in fields
         if SERVICES in sent
         and path.startswith(_SERVICE)
         and path.removeprefix(_SERVICE) not in services
+    ] + [
+        path
+        for path in fields
+        if ADVANCED in sent
+        and path.startswith(_ADVANCED_ITEM)
+        and path.removeprefix(_ADVANCED_ITEM) not in advanced
     ]
     return ReadbackCheck(
         tuple(mismatches),
@@ -2531,6 +2557,16 @@ def compare_readback(
         tuple(absent),
         tuple(unsent),
     )
+
+
+def _choice(entry: JsonValue) -> dict[str, JsonValue]:
+    """A PCBA advanced element's or stored item's child and remark."""
+    fields = entry if isinstance(entry, dict) else {}
+    return {
+        "childNameEn": fields.get("childNameEn"),
+        "childCode": fields.get("childCode"),
+        REMARKS: fields.get(REMARKS) or None,
+    }
 
 
 def _option_names(entries: JsonValue, name: str) -> tuple[str, ...]:
@@ -2544,8 +2580,9 @@ def _option_names(entries: JsonValue, name: str) -> tuple[str, ...]:
 
 
 def flatten_readback(stored: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    """A read-back's stored fields by path, as READBACK names them, and its
-    services' entries as ``SERVICES.<code>``, the code in capitals.
+    """A read-back's stored fields by path, as READBACK names them, its
+    services' entries as ``SERVICES.<code>``, the code in capitals, and its
+    PCBA advanced items as ``STORED_ADVANCED.<code>``.
 
     Only the sections that report stored options count; a section that is
     missing or null holds no fields.
@@ -2562,6 +2599,11 @@ def flatten_readback(stored: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
         if isinstance(code, str):
             services.setdefault(f"{_SERVICE}{code.upper()}", []).append(entry)
     fields.update(services)
+    items = stored.get(STORED_ADVANCED)
+    for entry in items if isinstance(items, list) else []:
+        code = entry.get("serviceItemCode") if isinstance(entry, dict) else None
+        if isinstance(code, str):
+            fields[f"{_ADVANCED_ITEM}{code}"] = entry
     return fields
 
 
