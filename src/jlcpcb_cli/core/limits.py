@@ -278,6 +278,10 @@ class Stackup:
     # showName: the label the form shows.
     name: str
     code: str
+    # defaultFlag, and pricePanelFixedFeeVO's fixedFeeFlag: whether the
+    # stackup is a default and carries a fixed fee on example orders.
+    default: bool
+    fee_on_example: bool
     # laminationType: 2 and 3 are special stackups, which rule out Economic
     # PCBA (efabb ~28589, ~27975).
     lamination: int
@@ -1449,4 +1453,23 @@ def stackup_problems(stackups: Sequence[Stackup], s: Selection) -> list[str]:
             f'{_quoted(chosen.name)}, a special stackup; set "Standard"'
         ]
     return []
+
+
+def forced_stackup_problems(stackups: Sequence[Stackup], s: Selection) -> list[str]:
+    """Specify Stackup left off against the stackup list: efabb
+    (~28510-28545) turns it on and picks a stackup when the list has no
+    default stackup free for the order type. The form judges the list when
+    it fetches it, on a board parameter's change and so before the first
+    quote, on an example order; a quote's order type does not fetch it
+    again (~35206-35212)."""
+    if s.get("pcb.specify_stackup") is not False or not stackups:
+        return []
+    if any(t.default and not t.fee_on_example for t in stackups):
+        return []
+    offered = ", ".join(_quoted(t.name) for t in stackups)
+    return [
+        "pcb.specify_stackup: JLCPCB's stackup list has no default stackup free "
+        "for example orders, so the form specifies one; set true and choose "
+        f"pcb.layer_stackup from: {offered}"
+    ]
 
