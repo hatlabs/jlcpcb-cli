@@ -1633,16 +1633,23 @@ class EncodedOptions:
     defaulted: tuple[str, ...]
 
 
-def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptions:
+def encode_options(
+    sections: Mapping[str, Mapping[str, object]], defaults: Selection | None = None
+) -> EncodedOptions:
     """Validate the ``pcb`` and ``pcba`` sections and encode them.
 
-    A left-out option that applies takes its default, and the rules judge
-    the options with the defaults filled in. Raises OptionsError naming
-    every unknown, missing or invalid option.
+    A left-out option that applies takes its default, or its value in
+    ``defaults``: JLCPCB's default where its service list's differs. The
+    rules judge the options with the defaults filled in, and a rule broken
+    by one of ``defaults`` says that JLCPCB's default has changed. Raises
+    OptionsError naming every unknown, missing or invalid option.
     """
+    changed = defaults or {}
     problems = _unknown_keys(sections)
     selection: dict[str, ConfigValue] = {}
     defaulted: list[str] = []
+    # The CLI's default of each option that took one of ``defaults``.
+    replaced: dict[str, ConfigValue | None] = {}
     fields: dict[str, JsonValue] = {}
     for option in OPTIONS:
         condition = option.when
@@ -1657,8 +1664,11 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
                 )
             fields.update(condition.otherwise)
             continue
-        if name not in table and option.default is not None:
-            selection[option.key] = option.default
+        default = changed.get(option.key, option.default)
+        if name not in table and default is not None:
+            if option.key in changed:
+                replaced[option.key] = option.default
+            selection[option.key] = default
             defaulted.append(option.key)
             continue
         if name not in table:
@@ -1678,7 +1688,16 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
         if all(k in selection for k in rule.depends_on):
             problem = rule.problem(selection)
             if problem:
-                problems.append(problem)
+                problems.append(
+                    problem
+                    + "".join(
+                        f"; JLCPCB's default for {key} has changed from "
+                        f"{_show(replaced[key])} to {_show(selection[key])}, so "
+                        "state a value for it"
+                        for key in rule.depends_on
+                        if key in replaced
+                    )
+                )
     if problems:
         raise OptionsError(problems)
     options: dict[str, ConfigValue] = {}
