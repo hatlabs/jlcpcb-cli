@@ -101,6 +101,11 @@ class TestTemplates:
             "FT155",
         ]
 
+    def test_draft_template_leaves_the_active_options_to_the_service_list(self):
+        template = submit._template("pcb_goods_add_request.json")
+
+        assert "advancedOptionsActive" not in template["pcbGoods"]
+
     def test_draft_template_leaves_the_quotes_values_to_the_quote(self):
         template = submit._template("pcb_goods_add_request.json")
 
@@ -2011,6 +2016,57 @@ _HALSPA_SENT = [
     ("CKHE", "不需要", "No"),
     ("BKDG", "不需要", "No"),
 ]
+# The browser's accepted HALSPA draft's advancedOptionsActive: each listed
+# service's default option, but the chosen ones for the services sent, and
+# none for N2B, QRCPT and 2DBS.
+_HALSPA_ACTIVE = [
+    ("MVHC", "0.3mm/(0.4/0.45mm)"),
+    ("OR_BR", "No"),
+    ("BVH", "No"),
+    ("STACKUP", "Bonded"),
+    ("IM_TR", "No requirement"),
+    ("VAPG", "Not Specified"),
+    ("PTH", "No"),
+    ("4WKT", "No"),
+    ("FT155", "FR4-Standard TG 135-140"),
+    ("OT", "±0.1mm"),
+    ("PPBP", "No"),
+    ("AQ", "IPC Class 2 Standard"),
+    ("CPF", "No"),
+    ("CS", "Direct Heatsink"),
+    ("TH_CO", "1W"),
+    ("TH_CO", "380W"),
+    ("BR_VO", "3000V"),
+    ("SI_TE", "Ink-jet Printing Silkscreen"),
+    ("HFMT", "RO4350B(Dk=3.48,Df=0.0037)"),
+    ("OU_BO", "Accept"),
+    ("PK_BOX", "With JLCPCB logo"),
+    ("CT", "Electro-deposited"),
+    ("CTC", "PI:12.5um/AD:15um"),
+    ("PCYB", "Yellow"),
+    ("PIT", "No"),
+    ("FRT", "No"),
+    ("STT", "No"),
+    ("3MT", "No"),
+    ("ESF", "Without"),
+    ("IR", "No"),
+    ("CM", "Laser Cutting"),
+    ("ST", "25µm dielectric thickness"),
+    ("BOT", "±0.2mm(Regular)"),
+    ("SC_PR", "No"),
+    ("GF_CT", "No"),
+    ("ITR", "No"),
+    ("ME_TR", "No"),
+    ("UL", "No"),
+    ("CKHE", "No"),
+    ("BKDG", "No"),
+    ("HIC", "No"),
+    ("FRT_HTP", "No"),
+    ("THREE_MT_HTP", "No"),
+    ("PIT_HTP", "No"),
+    ("PBM", "25um"),
+    ("STT_HTP", "No"),
+]
 # A service JLCPCB might add to the FR-4 list.
 _NEW_SERVICE = {
     "serviceConfigCode": "NEW",
@@ -2060,6 +2116,46 @@ class TestServiceList:
             "serviceFee": 2.5,
         }
         assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
+
+    def test_halspa_draft_marks_the_browsers_active_options(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["advancedOptionsActive"] == [
+            {"serviceConfigCode": code, "configOptionShow": label}
+            for code, label in _HALSPA_ACTIVE
+        ]
+
+    def test_active_options_are_the_chosen_ones_of_the_services_sent(
+        self, tmp_path
+    ):
+        client, config = _board_run(
+            tmp_path,
+            2,
+            _TWO_LAYERS.replace('"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"').replace(
+                "edge_plating = false\n",
+                "edge_plating = false\ninspection_report = "
+                '["Final Inspection Report", "ROHS Test Report"]\n',
+            ),
+            insideCuprumThickness=None,
+        )
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        active = [
+            (entry["serviceConfigCode"], entry["configOptionShow"])
+            for entry in form["pcbGoods"]["advancedOptionsActive"]
+        ]
+        assert [entry for entry in active if entry[0] in ("MVHC", "IR", "BKDG")] == [
+            ("MVHC", "0.2mm/(0.3/0.35mm)"),
+            ("IR", "Final Inspection Report"),
+            ("IR", "ROHS Test Report"),
+            ("BKDG", "No"),
+        ]
+        assert not {"N2B", "QRCPT", "2DBS"} & {code for code, _ in active}
 
     def test_two_layer_board_sends_its_via_hole_and_kelvin_test(self, tmp_path):
         client, config = _board_run(
@@ -2557,8 +2653,8 @@ class TestAccountGates:
         assert _UPLOAD_GERBER not in client.paths()
 
 
-def _economic_run(tmp_path: Path):
-    return _assembly_run(tmp_path, _ECONOMIC, cpl=_TOP_CPL, **_ECONOMIC_CACHE)
+def _economic_run(tmp_path: Path, config_text: str = _ECONOMIC):
+    return _assembly_run(tmp_path, config_text, cpl=_TOP_CPL, **_ECONOMIC_CACHE)
 
 
 def _four_layer_economic(client: FakeClient) -> dict:
@@ -2587,6 +2683,14 @@ class TestEconomicList:
         paths = client.paths()
         assert paths.count(_ECONOMIC_LIST) == 1
         assert paths.index(_ECONOMIC_LIST) < paths.index(_UPLOAD_GERBER)
+
+    def test_entry_judges_the_configs_min_via_hole(self, tmp_path):
+        client, config = _economic_run(
+            tmp_path,
+            _ECONOMIC.replace('"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"'),
+        )
+
+        assert _NO_ECONOMIC in _refused_before_upload(client, config)
 
     def test_standard_makes_no_economic_list_call(self, tmp_path):
         client, config = _clean_run(tmp_path)
