@@ -2661,6 +2661,31 @@ def _advanced_child(client: FakeClient, code: str, label: str) -> dict:
     return child
 
 
+def _stored_advanced(client: FakeClient) -> list[dict]:
+    return client.responses[_READ_BACK]["data"]["smtPersonalService"]
+
+
+def _store_advanced(
+    client: FakeClient, code: str, label: str | None = None, remark=None
+) -> None:
+    """Have JLCPCB store PCBA advanced item ``code`` at the child of this
+    label with this remark, or not at all."""
+    stored = _stored_advanced(client)
+    stored[:] = [e for e in stored if e["serviceItemCode"] != code]
+    if label is None:
+        return
+    stored.append(
+        {
+            "serviceItemNameEn": _advanced_item(client, code)["serviceItemNameEn"],
+            "serviceItemCode": code,
+            "childNameEn": label,
+            "childCode": _advanced_child(client, code, label)["childCode"],
+            "fileName": "",
+            "personalRemark": remark,
+        }
+    )
+
+
 def _elements(body: dict, section: str = "smtGoodsParam") -> list[dict]:
     return body[section]["smtPersonalConfigs"]
 
@@ -2777,6 +2802,7 @@ class TestAdvancedList:
         client, config = _limited_run(
             tmp_path, _CONFIG + 'board_cleaning = "Dry-ice cleaning"\n'
         )
+        _store_advanced(client, "S02", "Dry-ice cleaning")
 
         submit.submit(client, config)
 
@@ -2865,6 +2891,7 @@ class TestAdvancedList:
         client, config = _limited_run(
             tmp_path, _CONFIG + 'board_cleaning = "Dry-ice cleaning"\n'
         )
+        _store_advanced(client, "S02", "Dry-ice cleaning")
 
         submit.submit(client, config)
 
@@ -2876,6 +2903,7 @@ class TestAdvancedList:
         client, config = _clean_run(tmp_path)
         for child in _advanced_item(client, "S03")["childNames"]:
             child["defaultCheckedFlag"] = child["childNameEn"] == "ESD+Cardboard"
+        _store_advanced(client, "S03", "ESD+Cardboard")
 
         result = submit.submit(client, config)
 
@@ -2893,12 +2921,14 @@ class TestAdvancedList:
             "Yes (for Economic)"
         )
         assert [w for w in report["warnings"] if "nitrogen" in w] == []
+        assert "has changed" not in json.dumps(report)
 
     def test_plate_type_default_comes_before_the_pcba_types(self, tmp_path):
         client, config = _clean_run(tmp_path)
         _advanced_item(client, "S03")["plateTypePersonalLimits"] = [
             {"plateType": "1", "disabledChildCodes": [], "defaultChildCode": "03"}
         ]
+        _store_advanced(client, "S03", "Cardboard packaging")
 
         result = submit.submit(client, config)
 
@@ -3060,6 +3090,7 @@ class TestAdvancedList:
         _advanced_item(client, "S20")["plateTypePersonalLimits"] = [
             {"plateType": 7, "disabledChildCodes": ["O2"], "defaultChildCode": "O1"}
         ]
+        _store_advanced(client, "S20", "Yes(Other Design)")
 
         submit.submit(client, config)
 
@@ -3111,6 +3142,7 @@ class TestAdvancedList:
         client, config = _limited_run(
             tmp_path, _CONFIG + _SPECIAL_PARTS + 'board_cleaning_remark = "Mind J1"\n'
         )
+        _store_advanced(client, "S02", "Caution for Special Parts", "Mind J1")
 
         submit.submit(client, config)
 
@@ -3180,6 +3212,7 @@ class TestAdvancedList:
         )
         for child in _advanced_item(client, "S15")["childNames"]:
             child["defaultCheckedFlag"] = child["childNameEn"] == "Yes"
+        _store_advanced(client, "S15", "Yes", "Bake 4 h")
 
         result = submit.submit(client, config)
 
@@ -3192,6 +3225,7 @@ class TestAdvancedList:
         client, config = _limited_run(
             tmp_path, _CONFIG + 'remark = "Hand-solder J1 last"\n'
         )
+        _store_advanced(client, "S07", "Yes", "Hand-solder J1 last")
 
         result = submit.submit(client, config)
 
@@ -3200,6 +3234,140 @@ class TestAdvancedList:
         assert (element["childCode"], element["childNameEn"]) == ("O2", "Yes")
         assert element["personalRemark"] == "Hand-solder J1 last"
         assert "pcba.remark" not in result.report["defaultedOptions"]
+
+
+def _stored_entry(client: FakeClient, code: str) -> dict:
+    (entry,) = [e for e in _stored_advanced(client) if e["serviceItemCode"] == code]
+    return entry
+
+
+class TestAdvancedReadBack:
+    def test_report_gives_each_items_stored_entry(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + _SPECIAL_PARTS + 'board_cleaning_remark = "Mind J1"\n'
+        )
+        _store_advanced(client, "S02", "Caution for Special Parts", "Mind J1")
+
+        result = submit.submit(client, config)
+
+        stored = result.report["storedOptions"]
+        assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
+        assert stored["pcba.solder_paste"] == {
+            "smtPersonalService.S010": _stored_entry(client, "S010")
+        }
+        cleaning = {"smtPersonalService.S02": _stored_entry(client, "S02")}
+        assert stored["pcba.board_cleaning"] == cleaning
+        assert stored["pcba.board_cleaning_remark"] == cleaning
+        assert stored["pcba.remark"] == {
+            "smtPersonalService.S07": _stored_entry(client, "S07")
+        }
+
+    def test_item_stored_at_another_child_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _store_advanced(client, "S02", "Dry-ice cleaning")
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            '  pcba.board_cleaning (smtPersonalService.S02): sent {"childNameEn": '
+            '"No", "childCode": "O1", "personalRemark": null}; JLCPCB stored '
+            '{"childNameEn": "Dry-ice cleaning", "childCode": "O2", '
+            '"personalRemark": null}'
+        ) in str(error)
+        assert _STOCK not in client.paths()
+
+    def test_item_stored_with_another_remark_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + 'remark = "Hand-solder J1 last"\n'
+        )
+        _store_advanced(client, "S07", "Yes", "Hand-solder J1")
+
+        error = _submit_error(client, config)
+
+        assert (
+            '  pcba.remark (smtPersonalService.S07): sent {"childNameEn": "Yes", '
+            '"childCode": "O2", "personalRemark": "Hand-solder J1 last"}; JLCPCB '
+            'stored {"childNameEn": "Yes", "childCode": "O2", "personalRemark": '
+            '"Hand-solder J1"}'
+        ) in str(error)
+
+    def test_remark_stored_for_an_item_sent_without_one_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _store_advanced(client, "S07", "No", "Hand-solder J1")
+
+        error = _submit_error(client, config)
+
+        assert "  pcba.remark (smtPersonalService.S07): sent" in str(error)
+
+    def test_required_item_missing_from_the_read_back_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _store_advanced(client, "S010")
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "  pcba.solder_paste (smtPersonalService.S010): could not be checked "
+            "against what was sent"
+        ) in str(error)
+        assert error.report["storedOptions"]["pcba.solder_paste"] == {}
+
+    def test_defaulted_item_missing_from_the_read_back_warns(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _store_advanced(client, "S06")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["warnings"] == [
+            "smtPersonalService.S06: could not be checked against what was sent",
+            _SEQUENCE_UNCHECKED,
+        ]
+
+    def test_item_the_cli_does_not_know_missing_from_the_read_back_warns(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ADVANCED_LIST]["data"].append(copy.deepcopy(_NEW_ITEM))
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert (
+            "smtPersonalService.S99: could not be checked against what was sent"
+        ) in result.report["warnings"]
+
+    def test_stored_item_the_draft_left_out_warns(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _advanced_child(client, "S19", "No")["doubleFaceFlag"] = False
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert (
+            "smtPersonalService.S19: JLCPCB stores a service the draft did not send"
+        ) in result.report["warnings"]
+
+    @pytest.mark.parametrize("stored", [None, "missing"])
+    def test_read_back_without_the_items_fails(self, tmp_path, stored):
+        client, config = _clean_run(tmp_path)
+        if stored is None:
+            client.responses[_READ_BACK]["data"]["smtPersonalService"] = None
+        else:
+            del client.responses[_READ_BACK]["data"]["smtPersonalService"]
+
+        error = _submit_error(client, config)
+
+        assert "the read-back has no smtPersonalService" in str(error)
+
+    def test_stored_item_without_its_code_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        del _stored_entry(client, "S06")["serviceItemCode"]
+
+        error = _submit_error(client, config)
+
+        assert "read-back carries no serviceItemCode" in str(error)
 
 
 _TWO_LAYERS = (
@@ -3358,9 +3526,7 @@ class TestAccountGates:
         assert _BOTH_SIDES_GATE not in client.paths()
 
     def test_economic_makes_no_standard_call(self, tmp_path):
-        client, config = _assembly_run(
-            tmp_path, _ECONOMIC, cpl=_TOP_CPL, **_ECONOMIC_CACHE
-        )
+        client, config = _economic_run(tmp_path)
         client.responses[_STANDARD_GATE]["data"] = False
 
         assert submit.submit(client, config).ready
@@ -4480,7 +4646,12 @@ def _store(client: FakeClient, code: str, *labels: str) -> None:
 
 
 def _economic_run(tmp_path: Path, config_text: str = _ECONOMIC):
-    return _assembly_run(tmp_path, config_text, cpl=_TOP_CPL, **_ECONOMIC_CACHE)
+    client, config = _assembly_run(
+        tmp_path, config_text, cpl=_TOP_CPL, **_ECONOMIC_CACHE
+    )
+    # The list's default for Economic PCBA.
+    _store_advanced(client, "S19", "Yes (for Economic)")
+    return client, config
 
 
 def _four_layer_economic(client: FakeClient) -> dict:

@@ -38,6 +38,7 @@ from jlcpcb_cli.core.form_options import (
     REMARKS,
     SERVICES,
     SMT_CACHE,
+    STORED_ADVANCED,
     SMT_GOODS,
     UNKEYED_SERVICES,
     ConfigValue,
@@ -501,11 +502,20 @@ def submit(
                 _text(e, "serviceConfigCode", _DRAFT_TEMPLATE) for e in entries
             )
         }
+        elements: Json = {
+            _text(e, "serviceItemCode", _DRAFT_TEMPLATE): e
+            for e in _items(smt, ADVANCED, _DRAFT_TEMPLATE)
+        }
         stored = _read_back(
             client,
             options,
             file_id,
-            {PCB_GOODS: goods, SMT_GOODS: smt, SERVICES: services},
+            {
+                PCB_GOODS: goods,
+                SMT_GOODS: smt,
+                SERVICES: services,
+                ADVANCED: elements,
+            },
             report,
         )
     with draft.step("BOM check"):
@@ -2334,9 +2344,10 @@ def _read_back(
     """Read the draft's stored options and check them against those sent.
 
     Adds the stored options and the warnings to the report, then raises if
-    a stored value or service option differs from the sent one, a section
-    or the services are missing, or a field or service of an option that
-    changes the board could not be checked.
+    a stored value, service option or PCBA advanced child or remark differs
+    from the sent one, a section, the services or the PCBA advanced items
+    are missing, or a field, service or PCBA advanced item of an option
+    that changes the board could not be checked.
     """
     response = client.api_get(
         _READ_BACK_PATH, _stamped({"fileAccessId": file_id}), host=CART_HOST
@@ -2346,6 +2357,10 @@ def _read_back(
         for entry in _items(stored, SERVICES, "read-back"):
             _text(entry, "serviceConfigCode", "read-back")
             _text(entry, "configOptionName", "read-back")
+    if stored.get(STORED_ADVANCED) is not None:
+        for entry in _items(stored, STORED_ADVANCED, "read-back"):
+            _text(entry, "serviceItemCode", "read-back")
+            _text(entry, "childCode", "read-back")
     check = compare_readback(sent, stored)
     reads = _option_reads(options)
     fields = flatten_readback(stored)
@@ -2419,6 +2434,11 @@ def _option_reads(options: Selection) -> dict[str, list[str]]:
         ]
     for code, key in _service_keys(options).items():
         reads[key].append(f"{SERVICES}.{code}")
+    for keys in (ADVANCED_KEYS, REMARK_KEYS):
+        for code, key in keys.items():
+            path = f"{STORED_ADVANCED}.{code}"
+            if key in options and path not in reads[key]:
+                reads[key].append(path)
     # The submission writes the stackup's code.
     if "pcb.layer_stackup" in options:
         reads["pcb.layer_stackup"].append(f"{PCB_GOODS}.{_STACKUP_CODE}")
