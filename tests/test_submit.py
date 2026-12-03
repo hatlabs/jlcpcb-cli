@@ -91,6 +91,16 @@ class TestTemplates:
     def test_template_holds_no_customer_identifier(self, name):
         assert _customer_ids(submit._template(name)) == []
 
+    def test_draft_template_holds_only_the_services_the_config_cannot_choose(
+        self,
+    ):
+        template = submit._template("pcb_goods_add_request.json")
+
+        assert [e["serviceConfigCode"] for e in template["orderServiceAddCartVos"]] == [
+            "OR_BR",
+            "FT155",
+        ]
+
     def test_draft_template_leaves_the_quotes_values_to_the_quote(self):
         template = submit._template("pcb_goods_add_request.json")
 
@@ -1944,11 +1954,85 @@ def _listed_service(client: FakeClient, code: str) -> dict:
     return service
 
 
+def _listed_option(client: FakeClient, code: str, label: str) -> dict:
+    (option,) = [
+        o
+        for o in _listed_service(client, code)["configOptionListVos"]
+        if o["configOptionShow"] == label
+    ]
+    return option
+
+
+def _make_default(client: FakeClient, code: str, label: str) -> None:
+    for option in _listed_service(client, code)["configOptionListVos"]:
+        option["defaultOption"] = option["configOptionShow"] == label
+
+
 def _out_of_date_before_upload(client: FakeClient, config) -> str:
     with pytest.raises(JlcpcbAPIError) as raised:
         submit.submit(client, config)
     assert _UPLOAD_GERBER not in client.paths()
     return str(raised.value)
+
+
+def _sent(client: FakeClient) -> list[tuple[str, str, str]]:
+    """The draft's services: code, Chinese option name and English label."""
+    (form,) = client.bodies(_ADD)
+    return [
+        (e["serviceConfigCode"], e["configOptionName"], e["configOptionShow"])
+        for e in form["orderServiceAddCartVos"]
+    ]
+
+
+def _sent_codes(client: FakeClient) -> set[str]:
+    return {code for code, _, _ in _sent(client)}
+
+
+# The services the browser's accepted HALSPA draft sent, in the service
+# list's order.
+_HALSPA_SENT = [
+    ("MVHC", "0.3mm(免费)(外径0.4/0.45)", "0.3mm/(0.4/0.45mm)"),
+    ("OR_BR", "无要求", "No"),
+    ("BVH", "不需要", "No"),
+    ("VAPG", "不指定", "Not Specified"),
+    ("PTH", "没有", "No"),
+    ("4WKT", "不需要", "No"),
+    ("FT155", "无要求", "FR4-Standard TG 135-140"),
+    ("PPBP", "不隔纸", "No"),
+    ("AQ", "按IPC二级标准", "IPC Class 2 Standard"),
+    ("CPF", "不需要", "No"),
+    ("SI_TE", "字符打印或网版印刷", "Ink-jet Printing Silkscreen"),
+    ("PK_BOX", "JLCPCB盒子", "With JLCPCB logo"),
+    ("IR", "不需要", "No"),
+    ("BOT", "普锣±0.2mm", "±0.2mm(Regular)"),
+    ("ME_TR", "不需要", "No"),
+    ("N2B", "不增加", "Don't Add"),
+    ("UL", "不需要", "No"),
+    ("CKHE", "不需要", "No"),
+    ("BKDG", "不需要", "No"),
+]
+# A service JLCPCB might add to the FR-4 list.
+_NEW_SERVICE = {
+    "serviceConfigCode": "NEW",
+    "serviceConfigAccessId": "svc-new",
+    "serviceConfigName": "新服务",
+    "serviceConfigShow": "New Service",
+    "plateType": "1,8",
+    "configOptionListVos": [
+        {
+            "configOptionAccessId": "opt-new-01",
+            "configOptionName": "不需要",
+            "configOptionShow": "No",
+            "defaultOption": False,
+        },
+        {
+            "configOptionAccessId": "opt-new-02",
+            "configOptionName": "需要",
+            "configOptionShow": "Yes",
+            "defaultOption": True,
+        },
+    ],
+}
 
 
 class TestServiceList:
@@ -1961,36 +2045,269 @@ class TestServiceList:
         assert calls == [Call("POST", _SERVICES, {}, CART_HOST)]
         assert client.paths().index(_SERVICES) < client.paths().index(_UPLOAD_GERBER)
 
-    def test_service_the_list_lacks_fails_before_upload(self, tmp_path):
+    def test_halspa_draft_sends_the_browsers_services(self, tmp_path):
         client, config = _clean_run(tmp_path)
-        client.responses[_SERVICES]["data"].remove(_listed_service(client, "BOT"))
 
-        message = _out_of_date_before_upload(client, config)
+        result = submit.submit(client, config)
 
-        assert "the CLI's service table is out of date" in message
-        assert (
-            '\n  BOT (Board Outline Tolerance), option "±0.2mm(Regular)": '
-            "JLCPCB's service list has no such service"
-        ) in message
+        assert _sent(client) == _HALSPA_SENT
+        assert _sent_services(client)["MVHC"] == {
+            "serviceConfigCode": "MVHC",
+            "serviceConfigName": "最小孔径/外径",
+            "serviceConfigShow": "Min via hole size/diameter",
+            "configOptionName": "0.3mm(免费)(外径0.4/0.45)",
+            "configOptionShow": "0.3mm/(0.4/0.45mm)",
+            "serviceFee": 2.5,
+        }
+        assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
 
-    def test_option_the_list_does_not_offer_fails_naming_the_offered_ones(
+    def test_two_layer_board_sends_its_via_hole_and_kelvin_test(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            2,
+            _TWO_LAYERS.replace('"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"').replace(
+                "edge_plating = false\n", "edge_plating = false\nkelvin_test = true\n"
+            ),
+            insideCuprumThickness=None,
+        )
+
+        submit.submit(client, config)
+
+        sent = _sent(client)
+        assert ("MVHC", "0.2mm(外径0.3/0.35)", "0.2mm/(0.3/0.35mm)") in sent
+        assert ("4WKT", "需要", "Yes") in sent
+        assert ("CKHE", "不需要", "No") in sent
+        assert "BKDG" not in _sent_codes(client)
+
+    def test_one_layer_board_sends_no_via_hole_outline_or_kelvin_test(
+        self, tmp_path
+    ):
+        client, config = _one_layer_run(tmp_path, _HALSPA_SIZE)
+
+        submit.submit(client, config)
+
+        assert not {"MVHC", "BOT", "4WKT", "VAPG", "CKHE", "BKDG"} & _sent_codes(
+            client
+        )
+        assert ("PTH", "没有", "No") in _sent(client)
+
+    def test_six_layer_board_sends_no_via_plating_method(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            6,
+            _SIX_LAYERS,
+            adornPut="ENIG-RoHS",
+            adornBestrow="过孔开窗",
+            goldThickness=2.0,
+        )
+
+        submit.submit(client, config)
+
+        assert "VAPG" not in _sent_codes(client)
+        assert {"MVHC", "BOT", "PTH", "BKDG"} <= _sent_codes(client)
+
+    def test_single_pcb_sends_no_x_out(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert "OU_BO" not in _sent_codes(client)
+
+    def test_customer_panel_sends_its_x_out(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            4,
+            _CONFIG.replace(
+                'delivery_format = "Single PCB"',
+                'delivery_format = "Panel by Customer"\npanel_columns = 1\n'
+                'panel_rows = 1\nx_out = "Not Accept"',
+            ),
+            customerSestencilType=2,
+        )
+
+        submit.submit(client, config)
+
+        assert ("OU_BO", "不接受打叉板", "Not Accept") in _sent(client)
+
+    def test_inspection_reports_are_sent_as_one_entry_each(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "edge_plating = false\n",
+                "edge_plating = false\ninspection_report = "
+                '["Microsection Analysis Report", "Final Inspection Report"]\n',
+            ),
+        )
+
+        submit.submit(client, config)
+
+        assert [entry for entry in _sent(client) if entry[0] == "IR"] == [
+            ("IR", "成品检验报告", "Final Inspection Report"),
+            ("IR", "微切片检测报告", "Microsection Analysis Report"),
+        ]
+
+    def test_label_the_list_does_not_offer_fails_naming_the_offered_ones(
         self, tmp_path
     ):
         client, config = _clean_run(tmp_path)
-        (option,) = _listed_service(client, "BOT")["configOptionListVos"]
-        option["configOptionShow"] = "±0.1mm(Precision)"
+        _listed_service(client, "BOT")["configOptionListVos"].remove(
+            _listed_option(client, "BOT", "±0.2mm(Regular)")
+        )
 
         message = _out_of_date_before_upload(client, config)
 
-        assert "the CLI's service table is out of date" in message
         assert (
-            '\n  BOT (Board Outline Tolerance), option "±0.2mm(Regular)": '
-            'JLCPCB offers only "±0.1mm(Precision)"'
+            "\n  pcb.board_outline_tolerance: JLCPCB's Board Outline Tolerance "
+            'offers no "±0.2mm(Regular)", so the CLI\'s label table is out of '
+            'date; it offers "±0.1mm(Precision)"'
         ) in message
 
-    def test_service_the_form_never_quotes_may_be_missing(self, tmp_path):
+    def test_template_label_the_list_does_not_offer_fails(self, tmp_path):
         client, config = _clean_run(tmp_path)
-        client.responses[_SERVICES]["data"].remove(_listed_service(client, "N2B"))
+        _listed_option(client, "FT155", "FR4-Standard TG 135-140")[
+            "configOptionShow"
+        ] = "FR4 TG 135-140"
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "\n  FT155: JLCPCB's Material Type offers no "
+            '"FR4-Standard TG 135-140", so the CLI\'s label table is out of '
+            'date; it offers "FR4 TG 135-140", "FR-4 TG140"'
+        ) in message
+
+    @pytest.mark.parametrize(
+        ("code", "named"),
+        [("BOT", "pcb.board_outline_tolerance: "), ("FT155", "FT155: ")],
+    )
+    def test_service_the_cli_chooses_that_the_list_lacks_fails(
+        self, tmp_path, code, named
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_SERVICES]["data"].remove(_listed_service(client, code))
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            f"\n  {named}JLCPCB's service list has no FR-4 service {code}, so "
+            "the CLI's service table is out of date"
+        ) in message
+
+    @pytest.mark.parametrize("code", ["BVH", "CKHE", "BKDG", "N2B"])
+    def test_service_sent_at_no_may_be_missing(self, tmp_path, code):
+        client, config = _clean_run(tmp_path)
+        client.responses[_SERVICES]["data"].remove(_listed_service(client, code))
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert code not in _sent_codes(client)
+        assert (
+            f"{code}: JLCPCB's service list has no FR-4 service {code}, so the "
+            "draft leaves it out"
+        ) in result.report["warnings"]
+
+    def test_n2b_without_its_not_added_option_is_left_out(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _listed_option(client, "N2B", "Don't Add")["configOptionName"] = "不要"
+
+        result = submit.submit(client, config)
+
+        assert "N2B" not in _sent_codes(client)
+        assert (
+            'N2B: JLCPCB\'s Need 2D Barcode offers no option named "不增加", so '
+            "the draft leaves it out"
+        ) in result.report["warnings"]
+
+    def test_unknown_service_is_sent_at_its_default_with_a_warning(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_SERVICES]["data"].append(copy.deepcopy(_NEW_SERVICE))
+
+        result = submit.submit(client, config)
+
+        assert ("NEW", "需要", "Yes") in _sent(client)
+        assert {
+            "serviceConfigAccessId": "svc-new",
+            "serviceConfigShow": "New Service",
+            "configOptionAccessId": "opt-new-02",
+            "configOptionShow": "Yes",
+        } in _quote_request(client)["orderServiceConfigVos"]
+        assert (
+            "NEW (New Service): JLCPCB lists a service the CLI does not know; "
+            'the draft sends its default "Yes"'
+        ) in result.report["warnings"]
+
+    def test_unknown_service_of_another_material_is_not_sent(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        other = copy.deepcopy(_NEW_SERVICE)
+        other["plateType"] = "7"
+        client.responses[_SERVICES]["data"].append(other)
+
+        result = submit.submit(client, config)
+
+        assert "NEW" not in _sent_codes(client)
+        assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
+
+    @pytest.mark.parametrize("defaults", [0, 2])
+    def test_unknown_service_without_one_default_fails(self, tmp_path, defaults):
+        client, config = _clean_run(tmp_path)
+        new = copy.deepcopy(_NEW_SERVICE)
+        for n, option in enumerate(new["configOptionListVos"]):
+            option["defaultOption"] = n < defaults
+        client.responses[_SERVICES]["data"].append(new)
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            f"\n  NEW (New Service): JLCPCB's service list marks {defaults} of its "
+            "options as the default, where the CLI takes the one default"
+        ) in message
+
+    def test_left_out_option_takes_the_lists_default(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "PK_BOX", "Blank box")
+
+        result = submit.submit(client, config)
+
+        assert ("PK_BOX", "空白盒子", "Blank box") in _sent(client)
+        assert result.report["defaultedOptions"]["pcb.package_box"] == "Blank box"
+
+    def test_list_default_the_cli_has_no_value_for_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        option = _listed_option(client, "PK_BOX", "Blank box")
+        option["configOptionShow"] = "Gift box"
+        _make_default(client, "PK_BOX", "Gift box")
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "\n  pcb.package_box: JLCPCB's Package Box defaults to \"Gift box\", "
+            "which the CLI has no value for, so the CLI's label table is out of "
+            "date"
+        ) in message
+
+    def test_left_out_option_needs_one_list_default(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _listed_option(client, "PK_BOX", "Blank box")["defaultOption"] = True
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "\n  pcb.package_box: JLCPCB's service list marks 2 of its options as "
+            "the default, where the CLI takes the one default"
+        ) in message
+
+    def test_stated_option_needs_no_list_default(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "edge_plating = false\n",
+                'edge_plating = false\npackage_box = "With JLCPCB logo"\n',
+            ),
+        )
+        _listed_option(client, "PK_BOX", "Blank box")["defaultOption"] = True
 
         assert submit.submit(client, config).ready
 
@@ -2004,10 +2321,21 @@ class TestServiceList:
                 "serviceConfigAccessId",
             ),
             (
+                lambda services: services[0].pop("serviceConfigName"),
+                "serviceConfigName",
+            ),
+            (lambda services: services[0].pop("plateType"), "plateType"),
+            (
                 lambda services: services[0]["configOptionListVos"][0].pop(
                     "configOptionAccessId"
                 ),
                 "configOptionAccessId",
+            ),
+            (
+                lambda services: services[0]["configOptionListVos"][0].update(
+                    defaultOption="yes"
+                ),
+                "defaultOption",
             ),
         ],
     )
@@ -2985,29 +3313,27 @@ class TestQuote:
         assert (pcb["impedanceFlag"], pcb["impedanceTemplateCode"]) == (None, None)
         assert form["pcbGoods"]["impedanceFlag"] == "no"
 
-    def test_services_carry_the_lists_ids_for_the_drafts_services(self, tmp_path):
+    def test_services_are_the_drafts_but_n2b_with_the_lists_ids(self, tmp_path):
+        # efabb fr() (~28921-28937) drops N2B from the quote's services,
+        # which otherwise match the add's (~32700-32800).
         client, config = _clean_run(tmp_path)
 
         submit.submit(client, config)
 
-        (form,) = client.bodies(_ADD)
-        sent = [e["serviceConfigCode"] for e in form["orderServiceAddCartVos"]]
-        listed = {
-            s["serviceConfigCode"].upper(): s
-            for s in client.responses[_SERVICES]["data"]
-        }
         assert _quote_request(client)["orderServiceConfigVos"] == [
             {
-                "serviceConfigAccessId": listed[code]["serviceConfigAccessId"],
-                "serviceConfigShow": listed[code]["serviceConfigShow"],
-                "configOptionAccessId": option["configOptionAccessId"],
-                "configOptionShow": option["configOptionShow"],
+                "serviceConfigAccessId": _listed_service(client, code)[
+                    "serviceConfigAccessId"
+                ],
+                "serviceConfigShow": _listed_service(client, code)["serviceConfigShow"],
+                "configOptionAccessId": _listed_option(client, code, label)[
+                    "configOptionAccessId"
+                ],
+                "configOptionShow": label,
             }
-            for code in sent
+            for code, _, label in _HALSPA_SENT
             if code != "N2B"
-            for option in listed[code]["configOptionListVos"]
         ]
-        assert "N2B" in sent
 
     def test_more_than_four_designs_quote_their_count_as_the_form_does(
         self, tmp_path

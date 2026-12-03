@@ -19,18 +19,21 @@ import time
 import urllib.parse
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from importlib import resources
 from typing import NotRequired, TypedDict
 
 from jlcpcb_cli.core import limits
 from jlcpcb_cli.core.form_options import (
+    KNOWN_SERVICES,
     OPTIONS,
     PCB_GOODS,
     READBACK,
+    SERVICES,
     SMT_CACHE,
     SMT_GOODS,
+    UNKEYED_SERVICES,
     ConfigValue,
     JsonValue,
     Mismatch,
@@ -38,6 +41,7 @@ from jlcpcb_cli.core.form_options import (
     compare_readback,
     encode_values,
     flatten_readback,
+    service_value,
 )
 from jlcpcb_cli.core.project_config import ConfigError, OutputFile, ProjectConfig
 from jlcpcb_cli.core.smt import CURRENCY
@@ -110,12 +114,17 @@ _TAG = re.compile(r"<[^>]*>")
 # orderType 0 for a batch order. Stage B judges the thickness as for an
 # example order, and stage C again for the last quote's order type.
 _THICKNESS_ORDER_TYPES = {limits.EXAMPLE: 1, limits.BATCH: 0}
-# The draft's services the quote leaves out, as efabb fr() (~28926) does.
-# vl() (~34423) then adds N2B's "不增加" option back to the form's quote;
-# the CLI leaves it out, which JLCPCB's quote accepts, and the form's add
-# gives N2B a fee of 0 when the quote lists none (~32773). Unit 4b replaces
-# this with fr()'s choice of services by board.
-_NOT_QUOTED = ("QRCPT", "2DBS", "N2B")
+# efabb's add sends N2B's option named "不增加" for every order without a
+# 2D barcode mark, with the quoted fee or 0 (~32773-32795). fr() (~28926)
+# leaves N2B out of the quote and vl() (~34423) adds that option back to
+# the form's quote; the CLI leaves it out, which JLCPCB's quote accepts.
+_NO_BARCODE, _NOT_ADDED = "N2B", "不增加"
+# The services the draft leaves out with a warning when JLCPCB's list lacks
+# them: those it sends at "No", or "不增加".
+_SENT_AT_NO = UNKEYED_SERVICES | {_NO_BARCODE}
+# efabb's lists take a service whose plateType text contains the form's
+# plateType (~28977, ~32703), 1 for FR-4.
+_FR4 = "1"
 # The quote's top-level fields efabb gr() (~29115-29126) takes from the
 # form state, and the draft's pcbGoods keys that hold it.
 _QUOTE_FROM_FORM = {
@@ -333,6 +342,11 @@ def submit(
     client.api_get(_SESSION_PATH, _stamped({}), host=CART_HOST)
     progress("Checking the order against JLCPCB's limits")
     answers = _check_before_upload(client, config)
+    config = _with_defaults(config, answers.defaults)
+    report["defaultedOptions"].update(
+        {key: _reported(value) for key, value in answers.defaults.items()}
+    )
+    report["warnings"] += answers.warnings
     progress("Uploading gerbers")
     upload = _upload_gerbers(client, config.gerbers)
     file_id = _text(upload, "fileId", "gerber upload")
@@ -352,7 +366,9 @@ def submit(
     form, quote, forced = _settled_quote(
         client,
         config,
-        functools.partial(_draft_form, config, upload, detection, rails, sequence),
+        functools.partial(
+            _draft_form, config, answers.services, upload, detection, rails, sequence
+        ),
         answers.services,
         rails.ordered,
     )
@@ -567,8 +583,12 @@ class _Answers:
     # The server's test rack area in m², read only for E-Test Fixture and
     # None while its switch is off.
     rack_area: float | None
-    # The quote's entry for each service the draft sends.
-    services: tuple[Json, ...]
+    # JLCPCB's service list.
+    services: tuple[_Service, ...]
+    # The service list's default for each service option the config left
+    # out, where it is not the CLI's.
+    defaults: dict[str, ConfigValue]
+    warnings: tuple[str, ...]
 
 
 def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
@@ -576,7 +596,7 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     and the draft's services against JLCPCB's service list.
 
     Raises ConfigError naming every problem with the config, and
-    JlcpcbAPIError naming every service the list lacks.
+    JlcpcbAPIError naming every service or label the list lacks.
     """
     order = _order_limits(client)
     max_boards = _assembly_max(client)
@@ -610,9 +630,13 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     )
     if problems:
         raise _refused(config, problems)
-    services = _quoted_services(
-        client, _items(template, "orderServiceAddCartVos", _DRAFT_TEMPLATE)
-    )
+    services = _service_list(client)
+    defaults, problems = _listed_defaults(config, services)
+    chosen = _with_defaults(config, defaults).payload[SERVICES]
+    kept = _items(template, SERVICES, _DRAFT_TEMPLATE)
+    keys = _service_keys(config.options)
+    _, warnings, unmatched = _sent_services(services, chosen, kept, keys)
+    _check_services(problems + unmatched)
     return _Answers(
         form=form,
         order=order,
@@ -622,60 +646,212 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
         thicknesses=thicknesses,
         rack_area=rack_area,
         services=services,
+        defaults=defaults,
+        warnings=tuple(warnings),
     )
 
 
-def _quoted_services(client: WebClient, sent: Sequence[Json]) -> tuple[Json, ...]:
-    """The quote's entry for each of the draft's services, with the ids
-    JLCPCB's service list gives it and its option, as efabb fr()
-    (~28921-28937) builds it.
+@dataclass(frozen=True, slots=True)
+class _ServiceOption:
+    access_id: str
+    # configOptionName, Chinese.
+    name: str
+    # configOptionShow, the English label the form shows.
+    label: str
+    default: bool
 
-    The list is asked for as efabb jr() (~29516) asks. A service is matched
-    by its code in capitals, as jr() writes the list's codes (~29534), and
-    its option by the English label. Raises JlcpcbAPIError naming each service or
-    option the list lacks.
-    """
+
+@dataclass(frozen=True, slots=True)
+class _Service:
+    """A service of JLCPCB's service list."""
+
+    # In capitals, as efabb jr() (~29534) writes the list's codes.
+    code: str
+    access_id: str
+    name: str
+    label: str
+    # The materials it is offered for, as plateType text: "1,8".
+    plates: str
+    options: tuple[_ServiceOption, ...]
+
+
+def _service_list(client: WebClient) -> tuple[_Service, ...]:
+    """JLCPCB's service list, asked for as efabb jr() (~29516) asks."""
     what = "service list"
     response = client.api_post(_SERVICE_LIST_PATH, {}, host=CART_HOST)
-    listed = {
-        _text(service, "serviceConfigCode", what).upper(): service
+    return tuple(
+        _Service(
+            code=_text(service, "serviceConfigCode", what).upper(),
+            access_id=_text(service, "serviceConfigAccessId", what),
+            name=_text(service, "serviceConfigName", what),
+            label=_text(service, "serviceConfigShow", what),
+            plates=_text(service, "plateType", what),
+            options=tuple(
+                _ServiceOption(
+                    access_id=_text(option, "configOptionAccessId", what),
+                    name=_text(option, "configOptionName", what),
+                    label=_text(option, "configOptionShow", what),
+                    default=_flag(option, "defaultOption", what),
+                )
+                for option in _items(service, "configOptionListVos", what)
+            ),
+        )
         for service in _items(response, "data", what)
+    )
+
+
+def _fr4(services: Sequence[_Service]) -> dict[str, _Service]:
+    return {service.code: service for service in services if _FR4 in service.plates}
+
+
+def _service_keys(options: Selection) -> dict[str, str]:
+    """The config key that chooses each service, by code."""
+    prefix = f"{SERVICES}."
+    return {
+        path.removeprefix(prefix): option.key
+        for option in OPTIONS
+        if option.key in options
+        for path in option.values.encode(options[option.key], options)
+        if path.startswith(prefix)
     }
-    entries: list[Json] = []
+
+
+def _one_default(options: Sequence[_ServiceOption]) -> str:
+    return (
+        f"JLCPCB's service list marks {len(options)} of its options as the "
+        "default, where the CLI takes the one default"
+    )
+
+
+def _listed_defaults(
+    config: ProjectConfig, services: Sequence[_Service]
+) -> tuple[dict[str, ConfigValue], list[str]]:
+    """The value the service list's default option gives each service
+    option the config left out, where it is not the CLI's default, as the
+    form starts from the list's defaults (efabb jr() ~29535-29541); and the
+    problems with the list's defaults."""
+    listed = _fr4(services)
+    defaults: dict[str, ConfigValue] = {}
     problems: list[str] = []
-    for entry in sent:
-        code = _text(entry, "serviceConfigCode", _DRAFT_TEMPLATE)
-        if code.upper() in _NOT_QUOTED:
+    for code, key in _service_keys(config.options).items():
+        service = listed.get(code)
+        if key not in config.defaulted or service is None:
             continue
-        label = _text(entry, "configOptionShow", _DRAFT_TEMPLATE)
-        named = (
-            f"{code} ({_text(entry, 'serviceConfigShow', _DRAFT_TEMPLATE)}), "
-            f"option {_show(label)}"
-        )
-        service = listed.get(code.upper())
-        if service is None:
-            problems.append(f"{named}: JLCPCB's service list has no such service")
+        marked = [option for option in service.options if option.default]
+        if len(marked) != 1:
+            problems.append(f"{key}: {_one_default(marked)}")
             continue
-        options = _items(service, "configOptionListVos", what)
-        option = next((o for o in options if o.get("configOptionShow") == label), None)
-        if option is None:
-            offered = ", ".join(_show(o.get("configOptionShow")) for o in options)
-            problems.append(f"{named}: JLCPCB offers only {offered}")
+        label = marked[0].label
+        value = service_value(key, label)
+        if value is None:
+            problems.append(
+                f"{key}: JLCPCB's {service.label} defaults to {_show(label)}, "
+                "which the CLI has no value for, so the CLI's label table is "
+                "out of date"
+            )
+        elif value != config.options[key]:
+            defaults[key] = value
+    return defaults, problems
+
+
+def _with_defaults(
+    config: ProjectConfig, defaults: dict[str, ConfigValue]
+) -> ProjectConfig:
+    """The config with the service list's defaults in place of the CLI's."""
+    options = config.options | defaults
+    encoded = encode_values(defaults, options)
+    payload = {
+        section: fields | encoded[section] for section, fields in config.payload.items()
+    }
+    return replace(config, options=options, payload=payload)
+
+
+@dataclass(frozen=True, slots=True)
+class _Sent:
+    """A service the draft sends, and its options it sends."""
+
+    service: _Service
+    options: tuple[_ServiceOption, ...]
+
+
+def _sent_services(
+    services: Sequence[_Service],
+    chosen: Mapping[str, JsonValue],
+    kept: Sequence[Json],
+    keys: Mapping[str, str],
+) -> tuple[list[_Sent], list[str], list[str]]:
+    """The services the draft sends, in the list's order, as efabb's add
+    builds its list (~32700-32800): the options ``chosen`` names by label,
+    the options of the template's ``kept`` services, N2B's "不增加", and
+    the default of any FR-4 service the CLI does not know.
+
+    ``keys`` gives the config key that chooses a service. Returns the
+    services, the warnings and the problems.
+    """
+    listed = _fr4(services)
+    wanted = {
+        code: [label for label in value if isinstance(label, str)]
+        for code, value in chosen.items()
+        if isinstance(value, list)
+    }
+    for entry in kept:
+        code = _text(entry, "serviceConfigCode", _DRAFT_TEMPLATE).upper()
+        wanted[code] = [_text(entry, "configOptionShow", _DRAFT_TEMPLATE)]
+    warnings: list[str] = []
+    problems: list[str] = []
+    for code in sorted((wanted.keys() | {_NO_BARCODE}) - listed.keys()):
+        lacking = f"JLCPCB's service list has no FR-4 service {code}, so the"
+        if code in _SENT_AT_NO:
+            warnings.append(f"{code}: {lacking} draft leaves it out")
+        else:
+            problems.append(
+                f"{keys.get(code, code)}: {lacking} CLI's service table is out of "
+                "date"
+            )
+    sent: list[_Sent] = []
+    for service in listed.values():
+        named = keys.get(service.code, service.code)
+        if service.code == _NO_BARCODE:
+            options = [o for o in service.options if o.name == _NOT_ADDED]
+            if not options:
+                warnings.append(
+                    f"{_NO_BARCODE}: JLCPCB's {service.label} offers no option "
+                    f"named {_show(_NOT_ADDED)}, so the draft leaves it out"
+                )
+        elif service.code in wanted:
+            labels = wanted[service.code]
+            options = [o for o in service.options if o.label in labels]
+            for label in labels:
+                if label not in [o.label for o in options]:
+                    offered = ", ".join(_show(o.label) for o in service.options)
+                    problems.append(
+                        f"{named}: JLCPCB's {service.label} offers no "
+                        f"{_show(label)}, so the CLI's label table is out of "
+                        f"date; it offers {offered}"
+                    )
+        elif service.code not in KNOWN_SERVICES:
+            options = [o for o in service.options if o.default]
+            unknown = f"{service.code} ({service.label})"
+            if len(options) != 1:
+                problems.append(f"{unknown}: {_one_default(options)}")
+                continue
+            warnings.append(
+                f"{unknown}: JLCPCB lists a service the CLI does not know; the "
+                f"draft sends its default {_show(options[0].label)}"
+            )
+        else:
             continue
-        entries.append(
-            {
-                "serviceConfigAccessId": _text(service, "serviceConfigAccessId", what),
-                "serviceConfigShow": _text(service, "serviceConfigShow", what),
-                "configOptionAccessId": _text(option, "configOptionAccessId", what),
-                "configOptionShow": label,
-            }
-        )
+        if options:
+            sent.append(_Sent(service, tuple(options)))
+    return sent, warnings, problems
+
+
+def _check_services(problems: Sequence[str]) -> None:
     if problems:
         raise JlcpcbAPIError(
-            "JLCPCB's service list lacks what the draft sends, so the CLI's "
-            "service table is out of date:\n" + "\n".join(f"  {p}" for p in problems)
+            "JLCPCB's service list does not match what the CLI sends:\n"
+            + "\n".join(f"  {p}" for p in problems)
         )
-    return tuple(entries)
 
 
 def _check_after_detection(
@@ -1001,6 +1177,7 @@ def _layer_sequence(detection: Json, config: ProjectConfig) -> list[str]:
 
 def _draft_form(
     config: ProjectConfig,
+    services: Sequence[_Service],
     upload: Json,
     detection: Json,
     rails: limits.Rails,
@@ -1008,9 +1185,29 @@ def _draft_form(
     forced: Mapping[str, ConfigValue],
 ) -> Json:
     """The form state ``temp/pcbGoods/add`` takes, as the mapping above says,
-    with the values the order forced in place of the defaults they replace."""
-    payload = encode_values(forced, {**config.options, **forced})
+    with the values the order forced in place of the defaults they replace,
+    and the services JLCPCB's list gives for the options."""
+    options = {**config.options, **forced}
+    payload = encode_values(forced, options)
     form = _template(_DRAFT_TEMPLATE)
+    sent, _, problems = _sent_services(
+        services,
+        config.payload[SERVICES] | payload[SERVICES],
+        _items(form, SERVICES, _DRAFT_TEMPLATE),
+        _service_keys(options),
+    )
+    _check_services(problems)
+    form[SERVICES] = [
+        {
+            "serviceConfigCode": s.service.code,
+            "serviceConfigName": s.service.name,
+            "serviceConfigShow": s.service.label,
+            "configOptionName": option.name,
+            "configOptionShow": option.label,
+        }
+        for s in sent
+        for option in s.options
+    ]
     goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
     goods.update(config.payload[PCB_GOODS] | payload[PCB_GOODS])
     goods[_LAYER_SEQUENCE] = [*sequence]
@@ -1040,9 +1237,12 @@ class _Quote:
     fees: Mapping[str, float]
 
 
-def _quote_request(form: Json, services: Sequence[Json]) -> Json:
+def _quote_request(form: Json, services: Sequence[_Service]) -> Json:
     """The quote efabb gr() (~29018-29127) asks for the form state the draft
     request holds.
+
+    Its services are the draft's as efabb fr() (~28921-28937) quotes them:
+    each but N2B, by the ids JLCPCB's list gives the service and option.
 
     pcbGoodsRequest is mr()'s customerOrderDetail (~28842-28870), which the
     form's add also sends as pcbGoods, cut to the keys the template lists.
@@ -1066,7 +1266,27 @@ def _quote_request(form: Json, services: Sequence[Json]) -> Json:
         _object(body, "smtGoodRequest", _QUOTE_TEMPLATE),
         {key: value for key, value in smt.items() if key not in _NOT_IN_CART},
     )
-    body["orderServiceConfigVos"] = [*services]
+    listed = _fr4(services)
+    quoted: list[JsonValue] = []
+    for entry in _items(form, SERVICES, _DRAFT_TEMPLATE):
+        service = listed[_text(entry, "serviceConfigCode", _DRAFT_TEMPLATE)]
+        if service.code == _NO_BARCODE:
+            continue
+        (option,) = [
+            o
+            for o in service.options
+            if (o.name, o.label)
+            == (entry["configOptionName"], entry["configOptionShow"])
+        ]
+        quoted.append(
+            {
+                "serviceConfigAccessId": service.access_id,
+                "serviceConfigShow": service.label,
+                "configOptionAccessId": option.access_id,
+                "configOptionShow": option.label,
+            }
+        )
+    body["orderServiceConfigVos"] = quoted
     return body
 
 
@@ -1124,7 +1344,7 @@ def _settled_quote(
     client: WebClient,
     config: ProjectConfig,
     draft_form: Callable[[Mapping[str, ConfigValue]], Json],
-    services: Sequence[Json],
+    services: Sequence[_Service],
     ordered: limits.Size,
 ) -> tuple[Json, _Quote, dict[str, ConfigValue]]:
     """Quote the draft request until the values the quote's order type
