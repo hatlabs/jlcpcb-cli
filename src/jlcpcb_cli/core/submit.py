@@ -705,6 +705,7 @@ def _check_before_upload(
         + limits.assembly_quantity_problems(max_boards, s)
         + limits.gate_problems(open_gates, s)
         + limits.stackup_problems(stackups, s)
+        + limits.forced_stackup_problems(stackups, s)
         + (limits.material_problems(materials, stackup, s) if plate_brand else [])
         + limits.copper_restriction_problems(restricted, s)
         + limits.economic_problems(economic, form, s)
@@ -1166,9 +1167,14 @@ def _stackup(entry: Json, what: str) -> limits.Stackup:
         not isinstance(u, dict) for u in unsupported
     ):
         raise JlcpcbAPIError(f"{what} carries no unsupportedPlateBrandTagList list")
+    fees = entry.get("pricePanelFixedFeeVO") or {}
+    if not isinstance(fees, dict):
+        raise JlcpcbAPIError(f"{what} carries no pricePanelFixedFeeVO object")
     return limits.Stackup(
         name=_text(entry, "showName", what),
         code=_text(entry, "impedanceTemplateCode", what),
+        default=_truthy(entry, "defaultFlag", what),
+        fee_on_example=_truthy(fees, "fixedFeeFlag", what),
         lamination=int(_number(entry, "laminationType", what)),
         unsupported=tuple(
             (_text(u, "brandName", what), _text(u, "tagValue", what))
@@ -1176,6 +1182,14 @@ def _stackup(entry: Json, what: str) -> limits.Stackup:
             if isinstance(u, dict)
         ),
     )
+
+
+def _truthy(data: Json, key: str, what: str) -> bool:
+    """A flag the form reads by JavaScript's truthiness, null as false."""
+    value = data.get(key)
+    if value is not None and not isinstance(value, bool):
+        raise JlcpcbAPIError(f"{what} carries no true or false in {key}: {value!r}")
+    return bool(value)
 
 
 def _optional_text(data: Json, key: str, what: str) -> str:

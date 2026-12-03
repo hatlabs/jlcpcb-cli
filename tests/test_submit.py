@@ -3493,6 +3493,15 @@ class TestLayerStackup:
                 },
                 "carries no tagValue",
             ),
+            (
+                {
+                    "showName": "No requirement",
+                    "impedanceTemplateCode": "templateCode-1",
+                    "laminationType": 1,
+                    "defaultFlag": "yes",
+                },
+                "carries no true or false in defaultFlag",
+            ),
         ],
     )
     def test_answer_of_another_shape_is_an_error(self, tmp_path, entry, named):
@@ -3503,6 +3512,72 @@ class TestLayerStackup:
             submit.submit(client, config)
 
         assert _UPLOAD_GERBER not in client.paths()
+
+
+_HALSPA_STACKUPS = (
+    '"No requirement", "JLC04161H-7628", "JLC04161H-3313", "JLC04161H-1080", '
+    '"JLC04161H-2116A"'
+)
+
+
+def _default_stackup(client: FakeClient) -> dict:
+    (default,) = [s for s in _stackups(client) if s["defaultFlag"]]
+    return default
+
+
+_FORCED = (
+    "\n  pcb.specify_stackup: JLCPCB's stackup list has no default stackup "
+    "free for example orders, so the form specifies one; set true and choose "
+    f"pcb.layer_stackup from: {_HALSPA_STACKUPS}"
+)
+
+
+class TestForcedStackup:
+    def test_list_without_a_default_forces_a_stackup_before_upload(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _default_stackup(client)["defaultFlag"] = False
+
+        assert _FORCED in _refused_before_upload(client, config)
+
+    def test_default_with_a_fee_on_example_orders_forces_a_stackup(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _default_stackup(client)["pricePanelFixedFeeVO"]["fixedFeeFlag"] = True
+
+        assert _FORCED in _refused_before_upload(client, config)
+
+    @pytest.mark.parametrize("order_type", ["example", "batch"])
+    def test_default_with_a_fee_on_batch_orders_passes(self, tmp_path, order_type):
+        # The form judges the list when it fetches it, before the first
+        # quote and so on an example order; a quote's order type does not
+        # fetch it again (efabb ~35206-35212).
+        client, config = _clean_run(tmp_path)
+        _default_stackup(client)["pricePanelFixedFeeVO"]["fixedFeeFlagBatch"] = True
+        _quoted(client, order_type)
+
+        assert submit.submit(client, config).ready
+
+    @pytest.mark.parametrize("data", [[], None])
+    def test_empty_list_forces_no_stackup(self, tmp_path, data):
+        # efabb ~28524 forces a stackup only from a non-empty list.
+        client, config = _clean_run(tmp_path)
+        client.responses[_STACKUPS]["data"] = data
+
+        assert submit.submit(client, config).ready
+
+    def test_default_without_fees_is_free(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _default_stackup(client)["pricePanelFixedFeeVO"] = None
+        _quoted(client, "batch")
+
+        assert submit.submit(client, config).ready
+
+    def test_specified_stackup_passes_a_list_without_a_free_default(
+        self, tmp_path
+    ):
+        client, config = _stackup_run(tmp_path)
+        _default_stackup(client)["defaultFlag"] = False
+
+        assert submit.submit(client, config).ready
 
 
 def _batch_materials(client: FakeClient) -> dict:
