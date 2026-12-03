@@ -15,6 +15,7 @@ import functools
 import hashlib
 import html
 import json
+import math
 import re
 import time
 import urllib.parse
@@ -166,6 +167,13 @@ _ACTIVE = "advancedOptionsActive"
 # efabb's lists take a service whose plateType text contains the form's
 # plateType (~28977, ~32703), 1 for FR-4.
 _FR4 = "1"
+# The finish that forces a PCBA advanced choice on FR-4, and the field of
+# the assembly limits that names it.
+_LEADED_HASL = "HASL(with lead)"
+_LEAD_PASTE_KEY = "leadSmtPersonalCode"
+# The code of JLCPCB's answer refusing a draft's combination of PCBA
+# advanced options: the shared module's SMT_EXCLUSIVE_SUBMIT_ERROR_CODE.
+_EXCLUSIVE_REFUSED = 5500
 _SERVICE_LIST = "service list"
 _ADVANCED_LIST = "PCBA advanced list"
 # A PCBA advanced child's productType: the pcbAType it is offered for, or
@@ -336,8 +344,8 @@ class Report(TypedDict):
     # The default each option the config left out took, unless the order
     # forced another value.
     defaultedOptions: dict[str, JsonValue]
-    # The value the order forced on each option the config left out, where
-    # it differs from the default.
+    # The value the order or the board's finish forced on each option the
+    # config left out, where it differs from the default.
     forcedOptions: dict[str, JsonValue]
     warnings: list[str]
     detected: NotRequired[Detected]
@@ -439,8 +447,10 @@ def submit(
         rails.ordered,
     )
     options = config.options | forced
-    report["forcedOptions"] = {key: _reported(value) for key, value in forced.items()}
-    for key in forced:
+    report["forcedOptions"] = {
+        key: _reported(value) for key, value in (answers.forced | forced).items()
+    }
+    for key in report["forcedOptions"]:
         # A forced automatic confirmation did not apply to the config.
         report["defaultedOptions"].pop(key, None)
     _check_order_type(config, options, answers, quote, rails.ordered)
@@ -460,11 +470,13 @@ def submit(
         progress(f"Making the assembly draft at {draft.url}")
         try:
             added = client.api_post(_DRAFT_PATH, form, host=CART_HOST)
-        except Exception:
+        except Exception as exc:
             # JLCPCB may have made the draft before its answer was lost.
             report["warnings"].append(
                 "draftUrl: making the draft failed, so it may not exist"
             )
+            if isinstance(exc, JlcpcbAPIError) and exc.code == _EXCLUSIVE_REFUSED:
+                raise _exclusive_refusal(exc, answers) from exc
             raise
         progress("Draft made")
         goods_id = _text(added, "message", "draft")
@@ -702,6 +714,11 @@ class _Answers:
     advanced: tuple[Json, ...]
     # The PCBA advanced options the config sets off the list's default.
     changed: tuple[str, ...]
+    # The PCBA advanced list, whose names a refused draft's answer gives.
+    items: tuple[_AdvancedItem, ...]
+    # The PCBA advanced options the config left out that the board's finish
+    # forces off the list's default, with the value forced.
+    forced: dict[str, ConfigValue]
     # The material list for an example order, and its entry of the config's
     # material.
     materials: tuple[limits.Material, ...]
@@ -724,12 +741,15 @@ def _check_before_upload(
     """
     services = _service_list(client)
     items = _advanced_list(client, config)
+    order = _order_limits(client)
+    max_boards, lead = _assembly_limits(client)
+    forced = _forced_children(config, items, lead)
     defaults, problems = _listed_defaults(config, services)
-    advanced_defaults, unknown_defaults = _advanced_defaults(config, items)
+    advanced_defaults, forced_keys, unknown_defaults = _advanced_defaults(
+        config, items, forced
+    )
     _check_list(_ADVANCED_LIST, unknown_defaults)
     config = _with_defaults(config, defaults | advanced_defaults)
-    order = _order_limits(client)
-    max_boards = _assembly_max(client)
     thicknesses = _thickness_list(client)
     copper = _copper_size_limits(client)
     s = config.options
@@ -760,7 +780,7 @@ def _check_before_upload(
         _service_keys(s),
     )
     _check_list(_SERVICE_LIST, problems + unmatched)
-    advanced = _advanced_elements(items, config)
+    advanced = _advanced_elements(items, config, forced)
     _check_list(_ADVANCED_LIST, advanced.unmatched)
     # The limits judge the form the draft sends, its services' options
     # among them.
@@ -802,6 +822,8 @@ def _check_before_upload(
         services=services,
         advanced=advanced.elements,
         changed=advanced.changed,
+        items=items,
+        forced={key: config.options[key] for key in forced_keys},
         materials=materials,
         material=material,
         stackup=stackup,
@@ -1067,6 +1089,18 @@ def _check_list(what: str, problems: Sequence[str]) -> None:
 
 
 @dataclass(frozen=True, slots=True)
+class _Trigger:
+    """An exclusiveTriggers entry of a PCBA advanced child: the child is
+    ruled out while item ``item`` is at child ``child`` and the paste count
+    is within the bounds, a None bound being open."""
+
+    item: str
+    child: str
+    fewest: float | None
+    most: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class _AdvancedChild:
     """A child of an item of JLCPCB's PCBA advanced list."""
 
@@ -1087,6 +1121,8 @@ class _AdvancedChild:
     file: bool
     # uploadRemark, which the element carries.
     upload_remark: JsonValue
+    # exclusiveTriggers: what rules it out.
+    triggers: tuple[_Trigger, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1148,6 +1184,7 @@ def _advanced_list(
                         remark=_flag(child, "illustrationFlag", what),
                         file=_flag(child, "uploadFlag", what),
                         upload_remark=child.get("uploadRemark"),
+                        triggers=_triggers(child),
                     )
                     for child in _items(item, "childNames", what)
                 ),
@@ -1163,6 +1200,118 @@ def _advanced_list(
             )
         )
     return tuple(items)
+
+
+def _triggers(child: Json) -> tuple[_Trigger, ...]:
+    """A child's exclusiveTriggers as the shared module's
+    getExclusiveDisabledMap reads them: an entry without both codes rules
+    out nothing."""
+    listed = child.get("exclusiveTriggers")
+    triggers: list[_Trigger] = []
+    for entry in listed if isinstance(listed, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        item, code = entry.get("triggerServiceCode"), entry.get("triggerChildCode")
+        if isinstance(item, str) and item and isinstance(code, str) and code:
+            fewest, most = entry.get("patchNumMin"), entry.get("patchNumMax")
+            triggers.append(_Trigger(item, code, _bound(fewest), _bound(most)))
+    return tuple(triggers)
+
+
+def _bound(value: JsonValue) -> float | None:
+    """A trigger's patchNumMin or patchNumMax as the shared module's ke
+    reads it: null, blank text and what is not a finite number are open."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _excluding(
+    child: _AdvancedChild, picked: Mapping[str, str], paste: float
+) -> _Trigger | None:
+    """The first of ``child``'s triggers that the order sets off, as the
+    shared module's getExclusiveDisabledMap finds it: its item is at its
+    child in ``picked`` (child codes by item code), and the paste count is
+    within its bounds (Le)."""
+    return next(
+        (
+            t
+            for t in child.triggers
+            if picked.get(t.item) == t.child
+            and (t.fewest is None or paste >= t.fewest)
+            and (t.most is None or paste <= t.most)
+        ),
+        None,
+    )
+
+
+def _exclusive_refusal(exc: JlcpcbAPIError, answers: _Answers) -> JlcpcbAPIError:
+    """The error for a draft JLCPCB refused with _EXCLUSIVE_REFUSED: its
+    message as the shared module's buildSmtExclusiveSubmitMessage words it,
+    the options of the items the conflict names, and those the config sets
+    off the list's defaults.
+
+    The web client keeps the answer's message only in its error's text.
+    """
+    message = str(exc).removeprefix(f"API error (code={_EXCLUSIVE_REFUSED}): ")
+    try:
+        conflict: JsonValue = json.loads(message)
+    except ValueError:
+        conflict = None
+    text, named = message, []
+    # parseSmtExclusiveSubmitConflict takes a message whose JSON object
+    # names a scene; buildSmtExclusiveCombineMessage words it.
+    if isinstance(conflict, dict) and conflict.get("scene"):
+        trigger, target = (
+            "" if (name := conflict.get(key)) is None else str(name)
+            for key in ("triggerNameEn", "targetNameEn")
+        )
+        fewest = _bound(conflict.get("patchNumMin"))
+        most = _bound(conflict.get("patchNumMax"))
+        orders = (
+            f" for orders of {fewest:g}–{most:g} boards"
+            if fewest is not None and most is not None
+            else ""
+        )
+        text = f"{trigger} cannot be combined with {target}{orders}."
+        names = {
+            f"{item.label}-{child.label}": ADVANCED_KEYS.get(
+                item.code, f"{item.code} ({item.label})"
+            )
+            for item in answers.items
+            for child in item.children
+        }
+        named = list(dict.fromkeys(names[n] for n in (trigger, target) if n in names))
+    parts = [
+        f"JLCPCB refused the PCBA advanced options (code={_EXCLUSIVE_REFUSED}): "
+        + _show(text)
+    ]
+    if named:
+        parts.append(f"it names {' and '.join(named)}")
+    changed = ", ".join(answers.changed) or "no PCBA advanced option"
+    parts.append(f"the config sets {changed} off JLCPCB's defaults")
+    return JlcpcbAPIError("; ".join(parts), exc.code)
+
+
+def _clash(trigger: _Trigger, named: Mapping[str, str], paste: float) -> str:
+    """Why ``trigger`` rules a child out, after the shared module's
+    buildSmtExclusiveCombineMessage, with the paste count for a bounded
+    trigger. ``named`` gives each item as the config sets it."""
+    rule = f"cannot be combined with {named[trigger.item]}"
+    fewest, most = trigger.fewest, trigger.most
+    if fewest is None and most is None:
+        return rule
+    if fewest is None:
+        orders = f"up to {most:g}"
+    elif most is None:
+        orders = f"{fewest:g} or more"
+    else:
+        orders = f"{fewest:g}–{most:g}"
+    return f"{rule} for orders of {orders} boards, and pcba.quantity is {paste:g}"
 
 
 def _default_child(item: _AdvancedItem, pcba_type: int) -> _AdvancedChild | None:
@@ -1199,19 +1348,64 @@ def _unsuited(child: _AdvancedChild | None, pcba_type: int, side: str) -> list[s
     return reasons
 
 
+def _forced_children(
+    config: ProjectConfig,
+    items: Sequence[_AdvancedItem],
+    lead: tuple[str, str] | None,
+) -> dict[str, _AdvancedChild]:
+    """The PCBA advanced child the board forces, by its item's code: on FR-4
+    with HASL(with lead), the child ``lead`` names, which efabb chooses for
+    its item (setDefaultFlag ~9369-9372, and on a change of finish
+    ~9286-9300) while disabling the item's other children
+    (isLeadSmtCondition ~9420-9426).
+
+    A list without the item forces nothing, as the form has no item to
+    force. Raises JlcpcbAPIError when the item lacks the child, which
+    leaves the form's item with every child disabled.
+    """
+    goods = config.payload[PCB_GOODS]
+    if (
+        lead is None
+        or goods["adornPut"] != _LEADED_HASL
+        or limits.js_number(goods["plateType"]) != int(_FR4)
+    ):
+        return {}
+    code, child_code = lead
+    item = next((i for i in items if i.code == code), None)
+    if item is None:
+        return {}
+    found = {code: c for c in item.children if c.code == child_code}
+    _check_list(
+        _ADVANCED_LIST,
+        []
+        if found
+        else [
+            f"{ADVANCED_KEYS.get(code, code)}: JLCPCB's {_ADVANCED_LIST} has "
+            f"no child {child_code} of item {code}, which pcb.surface_finish "
+            f"{_show(_LEADED_HASL)} forces"
+        ],
+    )
+    return found
+
+
 def _advanced_defaults(
-    config: ProjectConfig, items: Sequence[_AdvancedItem]
-) -> tuple[dict[str, ConfigValue], list[str]]:
+    config: ProjectConfig,
+    items: Sequence[_AdvancedItem],
+    forced: Mapping[str, _AdvancedChild],
+) -> tuple[dict[str, ConfigValue], tuple[str, ...], list[str]]:
     """The value of each PCBA advanced option the config left out: the child
-    the list defaults to for the order's PCBA type; and the problems with
-    those defaults."""
+    the board forces, or else the child the list defaults to for the order's
+    PCBA type; the options forced to a child other than that default; and
+    the problems with those values."""
     waiting = {o.key for o in OPTIONS if o.listed_default} - config.options.keys()
     pcba_type = int(limits.js_number(config.payload[SMT_GOODS]["pcbAType"]))
     defaults: dict[str, ConfigValue] = {}
+    off_default: list[str] = []
     problems: list[str] = []
     for item in items:
         key = ADVANCED_KEYS.get(item.code)
-        child = _default_child(item, pcba_type)
+        default = _default_child(item, pcba_type)
+        child = forced.get(item.code, default)
         if key is None or key not in waiting or child is None:
             continue
         value = advanced_value(key, child.label)
@@ -1221,9 +1415,11 @@ def _advanced_defaults(
                 "which the CLI has no value for, so the CLI's label table is out "
                 "of date"
             )
-        else:
-            defaults[key] = value
-    return defaults, problems
+            continue
+        defaults[key] = value
+        if child != default:
+            off_default.append(key)
+    return defaults, tuple(off_default), problems
 
 
 @dataclass(frozen=True, slots=True)
@@ -1242,19 +1438,34 @@ class _Advanced:
 
 
 def _advanced_elements(
-    items: Sequence[_AdvancedItem], config: ProjectConfig
+    items: Sequence[_AdvancedItem],
+    config: ProjectConfig,
+    forced: Mapping[str, _AdvancedChild],
 ) -> _Advanced:
     """The elements efabb's add sends as smtPersonalConfigs (~32128-32137),
-    in the list's order: each item at the child the config chooses or the
-    list defaults to. An item whose child does not suit the order, which
-    the form disables (~9231-9246), is left out; a child the config states
-    that does not suit it is refused.
+    in the list's order: each item at the child the config chooses, the
+    board forces or the list defaults to. An item whose child does not suit
+    the order, which the form disables (~9231-9246), is left out; a child
+    the config states that does not suit it, or that the board's forced
+    child rules out, is refused.
+
+    A child another item's child rules out (exclusiveDisabledMap
+    ~12049-12064), unless the board forces it, is refused whether the
+    config states it or left it out: the form clears it
+    (reconcileSmtExclusiveItem, clearExclusiveSelection ~9490-9510), and
+    vo() (~32146-32152) stops the submit while an item is cleared. The
+    exclusions are judged by the child each item can hold in the form: the
+    forced child of an item the board forces, and no child where the config
+    states one the form disables. A left-out default the form disables still
+    counts: disabledAll (~9231-9246) keeps it selected, and
+    exclusiveDisabledMap reads the selected child without checking it.
 
     Each element is the item as listed with the fields the panel adds on
     loading the list (~12263) and choosing a child (changeSelect
-    ~9524-9536), and the remark of a child that takes one. The shared
-    module's exclusivity check leaves mustSelect and exclusiveRequired
-    false.
+    ~9524-9536), and the remark of a child that takes one. mustSelect and
+    exclusiveRequired are false, as the form's are once a child is chosen
+    (markSmtExclusiveUserChosen); clearExclusiveSelection sets mustSelect
+    only on an item it clears, which co() leaves out.
     """
     s = config.options
     smt = config.payload[SMT_GOODS]
@@ -1263,6 +1474,40 @@ def _advanced_elements(
     chosen = config.payload[ADVANCED]
     remarks = config.payload[REMARKS]
     listed = {item.code for item in items}
+    # efabb smtExclusivePatchQty (~12021-12028) judges the triggers' bounds
+    # by the PCB quantity when every board is assembled, else by
+    # pasteNumber: pcba.quantity either way.
+    paste = float(limits.js_number(smt["pasteNumber"]))
+    picked: dict[str, _AdvancedChild | None] = {}
+    # The child each item holds in the form, which the exclusions are judged
+    # by: the forced one, or the picked one unless the config states a child
+    # the form disables. A disabled item keeps its default selected.
+    codes: dict[str, str] = {}
+    named: dict[str, str] = {}
+    for item in items:
+        label = chosen.get(item.code)
+        picked[item.code] = child = (
+            (forced.get(item.code) or _default_child(item, pcba_type))
+            if label is None
+            else next((c for c in item.children if c.label == label), None)
+        )
+        key = ADVANCED_KEYS.get(item.code)
+        stated = key in s and key not in config.defaulted
+        held = forced.get(item.code) or (
+            None
+            if child is None
+            or stated
+            and (_unsuited(child, pcba_type, side) or child.code in item.disabled)
+            else child
+        )
+        if held is None:
+            continue
+        codes[item.code] = held.code
+        named[item.code] = (
+            f"{key} {_show(s.get(key, held.label) if held is child else held.label)}"
+            if key is not None
+            else f"{item.code} ({item.label}) {_show(held.label)}"
+        )
     elements: list[Json] = []
     warnings: list[str] = []
     refused: list[str] = []
@@ -1280,11 +1525,8 @@ def _advanced_elements(
         known = ADVANCED_KEYS.get(item.code)
         name = known or f"{item.code} ({item.label})"
         label = chosen.get(item.code)
-        child = (
-            _default_child(item, pcba_type)
-            if label is None
-            else next((c for c in item.children if c.label == label), None)
-        )
+        forcing = forced.get(item.code)
+        child = picked[item.code]
         if label is not None and child is None:
             offered = ", ".join(_show(c.label) for c in item.children)
             unmatched.append(
@@ -1298,6 +1540,19 @@ def _advanced_elements(
             pcba_type,
             side,
         )
+        clash = (
+            _excluding(child, codes, paste)
+            if child is not None and child != forcing
+            else None
+        )
+        if stated and clash is not None:
+            reasons.insert(0, _clash(clash, named, paste))
+        if stated and forcing is not None and child != forcing:
+            reasons.insert(
+                0,
+                f"is not offered with pcb.surface_finish {_show(_LEADED_HASL)}, "
+                f"which forces {_show(forcing.label)}",
+            )
         if reasons and stated:
             refused += [f"{name}: {_show(s[name])} {reason}" for reason in reasons]
             continue
@@ -1319,6 +1574,34 @@ def _advanced_elements(
             continue
         value = _show(s.get(name, child.label))
         remark = remarks.get(item.code)
+        if clash is not None and known is None:
+            unmatched.append(
+                f"{name}: JLCPCB lists a PCBA advanced option the CLI does not "
+                f"know, whose default {value} {_clash(clash, named, paste)}"
+            )
+            continue
+        if clash is not None and known is not None:
+            left = [
+                _show(shown)
+                for c in item.children
+                if c != child
+                and not c.file
+                and c.code not in item.disabled
+                and not _unsuited(c, pcba_type, side)
+                and _excluding(c, codes, paste) is None
+                and (shown := advanced_value(known, c.label)) is not None
+            ]
+            choices = (
+                f"; set {' or '.join(left)}"
+                if left
+                else f", and JLCPCB's {item.label} offers no other choice for "
+                "this order"
+            )
+            refused.append(
+                f"{known}: missing; its default {value} "
+                f"{_clash(clash, named, paste)}{choices}"
+            )
+            continue
         if known is None:
             if child.file or child.remark:
                 unmatched.append(
@@ -1698,12 +1981,23 @@ def _plate_size_limit(client: WebClient, pcba_type: str) -> limits.PlateSizeLimi
     )
 
 
-def _assembly_max(client: WebClient) -> int | None:
+def _assembly_limits(client: WebClient) -> tuple[int | None, tuple[str, str] | None]:
+    """The most boards an assembly order takes, None for no limit; and the
+    item and child codes of the PCBA advanced choice HASL(with lead) forces
+    on FR-4, None where the answer names none.
+
+    efabb (~30869) reads the choice as leadSmtPersonalCode, and its
+    smtExclusiveForcedSelections (~12030-12046) takes it only as text of
+    two codes before and after a comma.
+    """
     what, key = "assembly limits", "smtPcbMaxStencilCounts"
     data = _object(_limit(client, _ASSEMBLY_LIMIT_PATH), "data", what)
-    if _field(data, key, what) is None:
-        return None
-    return int(_number(data, key, what))
+    boards = None if _field(data, key, what) is None else int(_number(data, key, what))
+    lead = _field(data, _LEAD_PASTE_KEY, what)
+    if lead is not None and not isinstance(lead, str):
+        raise JlcpcbAPIError(f"{what} carries no text in {_LEAD_PASTE_KEY}")
+    codes = (lead or "").split(",")
+    return boards, (codes[0], codes[1]) if len(codes) >= 2 and all(codes[:2]) else None
 
 
 def _thickness_list(client: WebClient) -> tuple[Json, ...]:

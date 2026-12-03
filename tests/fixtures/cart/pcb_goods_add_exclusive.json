@@ -1,0 +1,7 @@
+{
+  "success": false,
+  "code": 5500,
+  "message": "{\"scene\": \"SMT_EXCLUSIVE\", \"triggerNameEn\": \"Board Cleaning-Dry-ice cleaning\", \"targetNameEn\": \"Packaging-Antistatic bubble film\", \"patchNumMin\": null, \"patchNumMax\": null}",
+  "errorCode": null,
+  "data": null
+}
