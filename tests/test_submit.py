@@ -3477,6 +3477,254 @@ class TestForcedSolderPaste:
         assert _UPLOAD_GERBER not in client.paths()
 
 
+def _trigger(client: FakeClient, code: str, label: str, trigger: str) -> dict:
+    """The exclusive trigger of PCBA advanced item ``code``'s child ``label``
+    whose triggerNameEn is ``trigger``."""
+    child = _advanced_child(client, code, label)
+    (found,) = [t for t in child["exclusiveTriggers"] if t["triggerNameEn"] == trigger]
+    return found
+
+
+def _excludes(client: FakeClient, code: str, label: str, by: tuple[str, str]) -> None:
+    """Have the list rule out item ``code``'s child ``label`` when item
+    ``by[0]`` is at child ``by[1]``."""
+    _advanced_child(client, code, label)["exclusiveTriggers"].append(
+        {
+            "triggerServiceCode": by[0],
+            "triggerChildCode": by[1],
+            "patchNumMin": None,
+            "patchNumMax": None,
+            "triggerNameEn": "made up",
+        }
+    )
+
+
+_DOUBLE_COATING = _CONFIG.replace(
+    'conformal_coating = "No"',
+    'conformal_coating = "Double Sides（50-200um）"\n'
+    'conformal_coating_remark = "Coat both sides"',
+)
+_MEDIUM_PASTE = _CONFIG.replace('"High temp."', '"Medium temp."')
+_DOUBLE_SIDES_TRIGGER = "Conformal Coating (cleaning included)-Double Sides（50-200um）"
+
+
+class TestExclusions:
+    def test_stated_paste_the_finish_refuses_rules_out_nothing(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG.replace('"High temp."', '"Medium temp."')
+        )
+
+        message = _refused_before_upload(client, config)
+
+        assert '\n  pcba.solder_paste: "Medium temp." is not offered' in message
+        assert "pcba.packaging" not in message
+
+    def test_stated_choice_the_pcba_type_refuses_rules_out_nothing(self, tmp_path):
+        client, config = _economic_run(
+            tmp_path,
+            _ECONOMIC.replace(
+                'conformal_coating = "No"',
+                'conformal_coating = "Double Sides（50-200um）"\n'
+                'conformal_coating_remark = "Coat both sides"',
+            ),
+        )
+
+        message = _refused_before_upload(client, config)
+
+        assert '\n  pcba.conformal_coating: "Double Sides' in message
+        assert "pcba.flying_probe_test" not in message
+
+    def test_left_out_default_the_form_disables_still_rules_out(self, tmp_path):
+        client, config = _limited_run(tmp_path)
+        _advanced_child(client, "S03", "Antistatic bubble film")["doubleFaceFlag"] = False
+        _excludes(client, "S20", "No", ("S03", "O1"))
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcba.flying_probe_test: missing; its default "No" cannot be '
+            'combined with pcba.packaging "Antistatic bubble film"; set '
+        ) in message
+
+    def test_stated_choice_another_stated_choice_rules_out_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _DOUBLE_COATING + 'flying_probe_test = "No"\n'
+        )
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcba.flying_probe_test: "No" cannot be combined with '
+            'pcba.conformal_coating "Double Sides（50-200um）"\n'
+        ) in message + "\n"
+
+    @pytest.mark.parametrize(
+        ("fewest", "most"), [(6, None), (None, 4), ("6", ""), (6, 50), (1, 4)]
+    )
+    def test_quantity_outside_the_triggers_range_lifts_it(
+        self, tmp_path, fewest, most
+    ):
+        client, config = _limited_run(
+            tmp_path, _DOUBLE_COATING + 'flying_probe_test = "No"\n'
+        )
+        trigger = _trigger(client, "S20", "No", _DOUBLE_SIDES_TRIGGER)
+        trigger["patchNumMin"], trigger["patchNumMax"] = fewest, most
+        client.responses[_ADD] = JlcpcbAPIError("stop after the checks")
+
+        _submit_error(client, config)
+
+        assert ("S20", "O1", "No") in _drafted(client)
+
+    @pytest.mark.parametrize(
+        ("fewest", "most", "orders"),
+        [
+            (5, 5, "of 5–5 boards"),
+            (1, 50, "of 1–50 boards"),
+            ("1", None, "of 1 or more boards"),
+            (None, 5, "of up to 5 boards"),
+            ("", "", None),
+            ("many", None, None),
+        ],
+    )
+    def test_quantity_within_the_triggers_range_is_named(
+        self, tmp_path, fewest, most, orders
+    ):
+        client, config = _limited_run(
+            tmp_path, _DOUBLE_COATING + 'flying_probe_test = "No"\n'
+        )
+        trigger = _trigger(client, "S20", "No", _DOUBLE_SIDES_TRIGGER)
+        trigger["patchNumMin"], trigger["patchNumMax"] = fewest, most
+
+        message = _refused_before_upload(client, config)
+
+        rule = (
+            '\n  pcba.flying_probe_test: "No" cannot be combined with '
+            'pcba.conformal_coating "Double Sides（50-200um）"'
+        )
+        if orders is None:
+            assert rule + "\n" in message + "\n"
+        else:
+            assert f"{rule} for orders {orders}, and pcba.quantity is 5" in message
+
+    def test_left_out_option_whose_default_is_ruled_out_fails(self, tmp_path):
+        client, config = _limited_run(tmp_path, _MEDIUM_PASTE)
+        _lead_paste(client, "")
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcba.packaging: missing; its default "Antistatic bubble film" '
+            'cannot be combined with pcba.solder_paste "Medium temp."; set '
+            '"Cardboard packaging" or "ESD+Cardboard"'
+        ) in message
+        assert "has changed" not in message
+
+    def test_stated_choice_a_left_out_options_default_rules_out_fails(
+        self, tmp_path
+    ):
+        client, config = _limited_run(tmp_path, _DOUBLE_COATING)
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcba.flying_probe_test: missing; its default "No" cannot be '
+            'combined with pcba.conformal_coating "Double Sides（50-200um）"; set '
+            '"Yes(Other Design)" or "Yes(Easy EDA Design)"'
+        ) in message
+
+    def test_left_out_option_without_a_choice_left_names_none(self, tmp_path):
+        client, config = _limited_run(tmp_path, _MEDIUM_PASTE)
+        _lead_paste(client, "")
+        for label in ("Cardboard packaging", "ESD+Cardboard"):
+            _excludes(client, "S03", label, ("S010", "02"))
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcba.packaging: missing; its default "Antistatic bubble film" '
+            'cannot be combined with pcba.solder_paste "Medium temp.", and '
+            "JLCPCB's Packaging offers no other choice for this order"
+        ) in message
+
+    def test_stating_a_choice_left_loads_and_is_drafted(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _MEDIUM_PASTE + 'packaging = "ESD+Cardboard"\n'
+        )
+        _lead_paste(client, "")
+        _store_advanced(client, "S010", "Medium temp.")
+        _store_advanced(client, "S03", "ESD+Cardboard")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        drafted = _drafted(client)
+        assert ("S03", "O2", "ESD+Cardboard") in drafted
+        assert ("S010", "02", "Medium temp.") in drafted
+
+    @pytest.mark.parametrize(("lead", "ready"), [("S010,01", True), ("", False)])
+    def test_forced_choice_is_not_ruled_out(self, tmp_path, lead, ready):
+        client, config = _clean_run(tmp_path)
+        _lead_paste(client, lead)
+        _excludes(client, "S010", "High temp.", ("S01", "O1"))
+
+        if ready:
+            assert submit.submit(client, config).ready
+        else:
+            assert (
+                '\n  pcba.solder_paste: "High temp." cannot be combined with '
+                'pcba.conformal_coating "No"'
+            ) in _refused_before_upload(client, config)
+
+    def test_unknown_item_whose_default_is_ruled_out_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        item = copy.deepcopy(_NEW_ITEM)
+        item["childNames"][0]["exclusiveTriggers"] = [
+            {"triggerServiceCode": "S010", "triggerChildCode": "01"}
+        ]
+        client.responses[_ADVANCED_LIST]["data"].append(item)
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "\n  S99 (New Option): JLCPCB lists a PCBA advanced option the CLI "
+            'does not know, whose default "No" cannot be combined with '
+            'pcba.solder_paste "High temp."'
+        ) in message
+
+    def test_unknown_items_default_is_named_by_its_list_name(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ADVANCED_LIST]["data"].append(copy.deepcopy(_NEW_ITEM))
+        _excludes(client, "S20", "No", ("S99", "O1"))
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcba.flying_probe_test: missing; its default "No" cannot be '
+            'combined with S99 (New Option) "No"'
+        ) in message
+
+    @pytest.mark.parametrize(
+        "triggers",
+        [
+            None,
+            "S010",
+            ["S010"],
+            [{"triggerServiceCode": "S010", "triggerChildCode": ""}],
+            [{"triggerServiceCode": None, "triggerChildCode": "02"}],
+        ],
+    )
+    def test_trigger_without_both_codes_rules_out_nothing(self, tmp_path, triggers):
+        client, config = _limited_run(tmp_path, _MEDIUM_PASTE)
+        _lead_paste(client, "")
+        child = _advanced_child(client, "S03", "Antistatic bubble film")
+        child["exclusiveTriggers"] = triggers
+        client.responses[_ADD] = JlcpcbAPIError("stop after the checks")
+
+        _submit_error(client, config)
+
+        assert ("S03", "O1", "Antistatic bubble film") in _drafted(client)
+
+
 _TWO_LAYERS = (
     _CONFIG.replace("layers = 4", "layers = 2")
     .replace("inner_copper_weight = 0.5\n", "")

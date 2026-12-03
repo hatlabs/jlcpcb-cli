@@ -18,7 +18,9 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "O2",
@@ -29,7 +31,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": true,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     },
@@ -47,7 +51,9 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "O2",
@@ -58,7 +64,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     },
@@ -76,7 +84,9 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "O2",
@@ -87,7 +97,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "O3",
@@ -98,7 +110,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": true,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "04",
@@ -109,7 +123,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     },
@@ -127,7 +143,9 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "O2",
@@ -138,7 +156,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": true,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "O3",
@@ -149,7 +169,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": true,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "04",
@@ -160,7 +182,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": true,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     },
@@ -178,7 +202,24 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": true,
+          "exclusiveTriggers": [
+            {
+              "triggerServiceCode": "S010",
+              "triggerChildCode": "02",
+              "patchNumMin": null,
+              "patchNumMax": null,
+              "triggerNameEn": "Solder Paste-Medium temp."
+            },
+            {
+              "triggerServiceCode": "S010",
+              "triggerChildCode": "03",
+              "patchNumMin": null,
+              "patchNumMax": null,
+              "triggerNameEn": "Solder Paste-Low temp."
+            }
+          ]
         },
         {
           "childCode": "03",
@@ -189,7 +230,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "O2",
@@ -200,7 +243,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     },
@@ -218,7 +263,9 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "02",
@@ -229,7 +276,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "04",
@@ -240,7 +289,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "03",
@@ -251,7 +302,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "05",
@@ -262,7 +315,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": true,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     },
@@ -280,7 +335,9 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "O2",
@@ -291,7 +348,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     },
@@ -309,7 +368,9 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "02",
@@ -320,7 +381,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "03",
@@ -331,7 +394,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     },
@@ -349,7 +414,31 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": true,
+          "exclusiveTriggers": [
+            {
+              "triggerServiceCode": "S01",
+              "triggerChildCode": "O2",
+              "patchNumMin": null,
+              "patchNumMax": null,
+              "triggerNameEn": "Conformal Coating (cleaning included)-Single Side（50-200um）"
+            },
+            {
+              "triggerServiceCode": "S01",
+              "triggerChildCode": "O3",
+              "patchNumMin": null,
+              "patchNumMax": null,
+              "triggerNameEn": "Conformal Coating (cleaning included)-Double Sides（50-200um）"
+            },
+            {
+              "triggerServiceCode": "S01",
+              "triggerChildCode": "04",
+              "patchNumMin": null,
+              "patchNumMax": null,
+              "triggerNameEn": "Conformal Coating (cleaning included)-Customized Thickness"
+            }
+          ]
         },
         {
           "childCode": "O2",
@@ -360,7 +449,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "O3",
@@ -371,7 +462,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     },
@@ -389,7 +482,9 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "02",
@@ -400,7 +495,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "03",
@@ -411,7 +508,9 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     },
@@ -429,7 +528,9 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "O2",
@@ -440,7 +541,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": false,
           "uploadFlag": true,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     },
@@ -458,7 +561,9 @@
           "defaultCheckedFlag": true,
           "illustrationFlag": false,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         },
         {
           "childCode": "O2",
@@ -469,7 +574,9 @@
           "defaultCheckedFlag": false,
           "illustrationFlag": true,
           "uploadFlag": false,
-          "uploadRemark": null
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
         }
       ]
     }
