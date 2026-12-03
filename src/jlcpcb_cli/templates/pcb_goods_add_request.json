@@ -1,45 +1,10 @@
 {
  "orderServiceAddCartVos": [
   {
-   "serviceConfigCode": "MVHC",
-   "serviceConfigName": "最小孔径/外径",
-   "serviceConfigShow": "Min via hole size/diameter",
-   "configOptionName": "0.3mm(免费)(外径0.4/0.45)",
-   "configOptionShow": "0.3mm/(0.4/0.45mm)"
-  },
-  {
    "serviceConfigCode": "OR_BR",
    "serviceConfigName": "指定板材品牌",
    "serviceConfigShow": "order_plate_brand",
    "configOptionName": "无要求",
-   "configOptionShow": "No"
-  },
-  {
-   "serviceConfigCode": "BVH",
-   "serviceConfigName": "盲槽",
-   "serviceConfigShow": "Blind Slots",
-   "configOptionName": "不需要",
-   "configOptionShow": "No"
-  },
-  {
-   "serviceConfigCode": "VAPG",
-   "serviceConfigName": "过孔沉铜方式",
-   "serviceConfigShow": "Via Plating Method",
-   "configOptionName": "不指定",
-   "configOptionShow": "Not Specified"
-  },
-  {
-   "serviceConfigCode": "PTH",
-   "serviceConfigName": "压接孔",
-   "serviceConfigShow": "Press-Fit Hole",
-   "configOptionName": "没有",
-   "configOptionShow": "No"
-  },
-  {
-   "serviceConfigCode": "4WKT",
-   "serviceConfigName": "四线低阻测试",
-   "serviceConfigShow": "4-Wire Kelvin Test",
-   "configOptionName": "不需要",
    "configOptionShow": "No"
   },
   {
@@ -48,90 +13,6 @@
    "serviceConfigShow": "Material Type",
    "configOptionName": "无要求",
    "configOptionShow": "FR4-Standard TG 135-140"
-  },
-  {
-   "serviceConfigCode": "PPBP",
-   "serviceConfigName": "隔白纸服务",
-   "serviceConfigShow": "Paper between PCBs",
-   "configOptionName": "不隔纸",
-   "configOptionShow": "No"
-  },
-  {
-   "serviceConfigCode": "AQ",
-   "serviceConfigName": "板面外观要求",
-   "serviceConfigShow": "Appearance Quality",
-   "configOptionName": "按IPC二级标准",
-   "configOptionShow": "IPC Class 2 Standard"
-  },
-  {
-   "serviceConfigCode": "CPF",
-   "serviceConfigName": "确认生产稿",
-   "serviceConfigShow": "Confirm Production file",
-   "configOptionName": "不需要",
-   "configOptionShow": "No"
-  },
-  {
-   "serviceConfigCode": "SI_TE",
-   "serviceConfigName": "字符工艺",
-   "serviceConfigShow": "Silkscreen Technology",
-   "configOptionName": "字符打印或网版印刷",
-   "configOptionShow": "Ink-jet Printing Silkscreen"
-  },
-  {
-   "serviceConfigCode": "PK_BOX",
-   "serviceConfigName": "包装要求",
-   "serviceConfigShow": "Package Box",
-   "configOptionName": "JLCPCB盒子",
-   "configOptionShow": "With JLCPCB logo"
-  },
-  {
-   "serviceConfigCode": "IR",
-   "serviceConfigName": "出货报告",
-   "serviceConfigShow": "Inspection Report",
-   "configOptionName": "不需要",
-   "configOptionShow": "No"
-  },
-  {
-   "serviceConfigCode": "BOT",
-   "serviceConfigName": "锣边外形公差",
-   "serviceConfigShow": "Board Outline Tolerance",
-   "configOptionName": "普锣±0.2mm",
-   "configOptionShow": "±0.2mm(Regular)"
-  },
-  {
-   "serviceConfigCode": "ME_TR",
-   "serviceConfigName": "金属包边",
-   "serviceConfigShow": "Edge Plating",
-   "configOptionName": "不需要",
-   "configOptionShow": "No"
-  },
-  {
-   "serviceConfigCode": "N2B",
-   "serviceConfigName": "二维码需求",
-   "serviceConfigShow": "Need 2D Barcode",
-   "configOptionName": "不增加",
-   "configOptionShow": "Don't Add"
-  },
-  {
-   "serviceConfigCode": "UL",
-   "serviceConfigName": "UL",
-   "serviceConfigShow": "UL Marking",
-   "configOptionName": "不需要",
-   "configOptionShow": "No"
-  },
-  {
-   "serviceConfigCode": "CKHE",
-   "serviceConfigName": "沉头孔",
-   "serviceConfigShow": "Countersink Hole",
-   "configOptionName": "不需要",
-   "configOptionShow": "No"
-  },
-  {
-   "serviceConfigCode": "BKDG",
-   "serviceConfigName": "背钻",
-   "serviceConfigShow": "Backdrill",
-   "configOptionName": "不需要",
-   "configOptionShow": "No"
   }
  ],
  "pcbGerberResult": 1,
