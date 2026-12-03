@@ -228,12 +228,12 @@ class WebClient:
             )
 
     def api_post(
-        self, path: str, data: dict | list, *, host: str = JLCPCB_HOST
+        self, path: str, data: dict | list | None, *, host: str = JLCPCB_HOST
     ) -> dict:
-        """Make an authenticated JSON POST of an object or array body."""
-        return self._api_request(
-            _api_url(host, path), json.dumps(data).encode(), _JSON
-        )
+        """Make an authenticated JSON POST of an object or array body, or of
+        none, as the page posts to some endpoints."""
+        body = b"" if data is None else json.dumps(data).encode()
+        return self._api_request(_api_url(host, path), body, _JSON)
 
     def api_post_form(
         self, path: str, fields: dict[str, str], *, host: str = JLCPCB_HOST
