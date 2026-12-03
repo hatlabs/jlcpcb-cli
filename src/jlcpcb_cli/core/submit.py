@@ -420,8 +420,19 @@ def submit(
         progress("Reading back the stored options")
         # The analysis request writes the assembly options after the draft.
         smt = _object(form, SMT_GOODS, _DRAFT_TEMPLATE) | analysis.sent
+        entries = _items(form, SERVICES, _DRAFT_TEMPLATE)
+        services: Json = {
+            code: [e for e in entries if e["serviceConfigCode"] == code]
+            for code in dict.fromkeys(
+                _text(e, "serviceConfigCode", _DRAFT_TEMPLATE) for e in entries
+            )
+        }
         stored = _read_back(
-            client, options, file_id, {PCB_GOODS: goods, SMT_GOODS: smt}, report
+            client,
+            options,
+            file_id,
+            {PCB_GOODS: goods, SMT_GOODS: smt, SERVICES: services},
+            report,
         )
     with draft.step("BOM check"):
         progress("Checking the BOM")
@@ -1613,13 +1624,18 @@ def _read_back(
     """Read the draft's stored options and check them against those sent.
 
     Adds the stored options and the warnings to the report, then raises if
-    a stored value differs from the sent one, a section is missing, or a
-    field of an option that changes the board could not be checked.
+    a stored value or service option differs from the sent one, a section
+    or the services are missing, or a field or service of an option that
+    changes the board could not be checked.
     """
     response = client.api_get(
         _READ_BACK_PATH, _stamped({"fileAccessId": file_id}), host=CART_HOST
     )
     stored = _object(response, "data", "read-back")
+    if stored.get(SERVICES) is not None:
+        for entry in _items(stored, SERVICES, "read-back"):
+            _text(entry, "serviceConfigCode", "read-back")
+            _text(entry, "configOptionName", "read-back")
     check = compare_readback(sent, stored)
     reads = _option_reads(options)
     fields = flatten_readback(stored)
@@ -1646,6 +1662,10 @@ def _read_back(
         f"{path}: could not be checked against what was sent"
         for path in check.unverified
         if path not in unchecked
+    ]
+    report["warnings"] += [
+        f"{path}: JLCPCB stores a service the draft did not send"
+        for path in check.unsent
     ]
     sequence = f"{PCB_GOODS}.{_LAYER_SEQUENCE}"
     if sent[PCB_GOODS].get(_LAYER_SEQUENCE) and fields.get(sequence) is None:
@@ -1680,7 +1700,7 @@ def _option_reads(options: Selection) -> dict[str, list[str]]:
             path
             for path, readback in READBACK.items()
             if readback.sent and any(_within(readback.sent, f) for f in sent)
-        ]
+        ] + [path for path in sent if path.startswith(f"{SERVICES}.")]
     return reads
 
 
