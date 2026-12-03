@@ -4468,16 +4468,14 @@ class TestServicesByOrder:
         assert submit.submit(client, config).ready
         assert _sent_reports(client) == list(reports)
 
-    def test_report_below_the_server_minimum_fails_naming_the_quantity(
-        self, tmp_path
-    ):
+    def test_report_below_the_server_minimum_fails_before_upload(self, tmp_path):
         client, config = _limited_run(
             tmp_path,
             _reporting("Final Inspection Report", "Microsection Analysis Report"),
         )
         _report_minimum(client, "6")
 
-        message = _refused_before_draft(client, config)
+        message = _refused_before_upload(client, config)
 
         assert (
             '\n  pcb.inspection_report: "Microsection Analysis Report" is not '
@@ -4573,6 +4571,132 @@ class TestServicesByOrder:
 
         with pytest.raises(JlcpcbAPIError, match="service list carries no orderType"):
             submit.submit(client, config)
+
+
+# The quote fixture's total, as wr() sums it.
+_QUOTED_TOTAL = 89.11
+_CPF_STATED_FALSE = _CONFIG.replace(
+    _NO_PAPER, f"{_NO_PAPER}confirm_production_file = false\n"
+)
+_CPF_STATED = "confirm_production_file = true\n"
+
+
+def _confirm_threshold(client: FakeClient, threshold: str) -> None:
+    client.responses[_SERVER_CONFIG]["data"][_CONFIRM_MONEY_KEY] = threshold
+
+
+def _store_confirmed(client: FakeClient, auto_confirm: int) -> None:
+    _store(client, "CPF", "Yes")
+    goods = client.responses[_READ_BACK]["data"]["pcbGoods"]
+    goods["autoConfirmProductionFile"] = auto_confirm
+
+
+def _reached(threshold: str) -> str:
+    return (
+        "is not offered when the quoted total reaches JLCPCB's threshold of "
+        f"{threshold} USD; the total is {_QUOTED_TOTAL} USD"
+    )
+
+
+class TestProductionFilePrice:
+    def test_left_out_confirmation_is_forced_at_the_threshold(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _confirm_threshold(client, str(_QUOTED_TOTAL))
+        _store_confirmed(client, 0)
+        _quoted(client, "example", "example")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {
+            "pcb.confirm_production_file": True,
+            "pcb.production_file_auto_confirm": False,
+        }
+        assert "pcb.confirm_production_file" not in result.report["defaultedOptions"]
+        assert client.paths().count(_QUOTE) == 2
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["autoConfirmProductionFile"] == 0
+        assert ("CPF", "需要", "Yes") in _sent(client)
+
+    @pytest.mark.parametrize("threshold", ["89.12", ""])
+    def test_total_below_the_threshold_forces_nothing(self, tmp_path, threshold):
+        client, config = _clean_run(tmp_path)
+        _confirm_threshold(client, threshold)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {}
+        assert client.paths().count(_QUOTE) == 1
+
+    def test_stated_false_at_the_threshold_fails_naming_it(self, tmp_path):
+        client, config = _limited_run(tmp_path, _CPF_STATED_FALSE)
+        _confirm_threshold(client, "80")
+
+        assert (
+            f"\n  pcb.confirm_production_file: false {_reached('80.00')}; set true"
+        ) in _refused_before_draft(client, config)
+
+    def test_stated_automatic_confirmation_at_the_threshold_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                _NO_PAPER,
+                f"{_NO_PAPER}{_CPF_STATED}production_file_auto_confirm = true\n",
+            ),
+        )
+        _confirm_threshold(client, "80")
+
+        assert (
+            f"\n  pcb.production_file_auto_confirm: true {_reached('80.00')}; set false"
+        ) in _refused_before_draft(client, config)
+
+    def test_left_out_automatic_confirmation_is_forced_off(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG.replace(_NO_PAPER, f"{_NO_PAPER}{_CPF_STATED}")
+        )
+        _confirm_threshold(client, "80")
+        _store_confirmed(client, 0)
+        _quoted(client, "example", "example")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {
+            "pcb.production_file_auto_confirm": False
+        }
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["autoConfirmProductionFile"] == 0
+
+    def test_confirmation_is_forced_on_the_second_quote_of_a_requote(
+        self, tmp_path
+    ):
+        # The batch order forces Random Test, and the order quoted again
+        # reaches the threshold.
+        client, config = _two_layer_run(tmp_path, (100, 100), testProduct="1")
+        _store_confirmed(client, 0)
+        _confirm_threshold(client, "1000")
+        answers = _quoted(client, "batch", "batch", "batch")
+        for answer in answers[1:]:
+            answer["data"]["orderCountTolls"]["dummyMoney"] = 1000
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {
+            "pcb.electrical_test": _RANDOM,
+            "pcb.confirm_production_file": True,
+            "pcb.production_file_auto_confirm": False,
+        }
+        cpf = _listed_service(client, "CPF")["serviceConfigAccessId"]
+        assert [
+            [
+                entry["configOptionShow"]
+                for entry in body["orderServiceConfigVos"]
+                if entry["serviceConfigAccessId"] == cpf
+            ]
+            for body in client.bodies(_QUOTE)
+        ] == [["No"], ["No"], ["Yes"]]
 
 
 _STATING_FIXTURE = 'gold_fingers = false\nelectrical_test = "E-Test Fixture"\n'

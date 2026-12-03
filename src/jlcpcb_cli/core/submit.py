@@ -395,8 +395,9 @@ def submit(
     options = config.options | forced
     report["forcedOptions"] = {key: _reported(value) for key, value in forced.items()}
     for key in forced:
-        del report["defaultedOptions"][key]
-    _check_order_type(config, options, answers, quote.order_type, rails.ordered)
+        # A forced automatic confirmation did not apply to the config.
+        report["defaultedOptions"].pop(key, None)
+    _check_order_type(config, options, answers, quote, rails.ordered)
     _take_quote(form, quote)
     draft = _Draft(_draft_url(file_id), report)
     report["draftUrl"] = draft.url
@@ -654,6 +655,7 @@ def _check_before_upload(
     restricted = limits.copper_restriction_applies(s) and _copper_restricted(server)
     economic = _economic_list(client) if s["pcba.type"] == "Economic" else ()
     rack_area = _test_rack_area(server) if limits.fixture_chosen(s) else None
+    report_minimum = _server_number(server, _REPORT_MINIMUM_KEY)
     template = _template(_DRAFT_TEMPLATE)
     kept = _items(template, SERVICES, _DRAFT_TEMPLATE)
     sent, warnings, unmatched = _sent_services(
@@ -678,6 +680,7 @@ def _check_before_upload(
         + limits.copper_restriction_problems(restricted, s)
         + limits.economic_problems(economic, form, s)
         + limits.fixture_switch_problems(rack_area, s)
+        + limits.report_quantity_problems(report_minimum, s, config.defaulted)
     )
     if problems:
         raise _refused(config, problems)
@@ -690,7 +693,7 @@ def _check_before_upload(
         thicknesses=thicknesses,
         rack_area=rack_area,
         confirm_threshold=_server_number(server, _CONFIRM_MONEY_KEY),
-        report_minimum=_server_number(server, _REPORT_MINIMUM_KEY),
+        report_minimum=report_minimum,
         services=services,
         warnings=tuple(warnings),
     )
@@ -1486,6 +1489,8 @@ def _settled_quote(
             answers.report_minimum,
             config.options,
             config.defaulted,
+        ) | limits.price_forced(
+            quote.total, answers.confirm_threshold, config.options, config.defaulted
         )
         quoted.append((quote.order_type, forced))
         form = draft_form(forced)
@@ -1511,23 +1516,23 @@ def _check_order_type(
     config: ProjectConfig,
     options: Selection,
     answers: _Answers,
-    order_type: str,
+    quote: _Quote,
     ordered: limits.Size,
 ) -> None:
     """Stage C on the last quote: the options, the forced ones included,
-    against what the form offers the quote's order type.
+    against what the form offers the quote's order type and total.
 
     Raises ConfigError naming every problem.
     """
+    order_type = quote.order_type
     offered = _offered_thicknesses(answers.thicknesses, config, order_type)
     problems = (
         limits.electrical_test_problems(order_type, ordered, options)
         + limits.thickness_problems(offered, answers.order, options, order_type)
         + limits.economic_design_problems(order_type, options)
         + limits.fixture_area_problems(order_type, ordered, answers.rack_area, options)
-        + limits.order_service_problems(
-            order_type, ordered, answers.report_minimum, options
-        )
+        + limits.order_service_problems(order_type, ordered, options)
+        + limits.price_problems(quote.total, answers.confirm_threshold, options)
     )
     # A key a check above names is not named again for its option's
     # orderType, as the list limits Superb Quality to batch orders.

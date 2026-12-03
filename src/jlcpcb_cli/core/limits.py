@@ -30,6 +30,7 @@ from jlcpcb_cli.core.form_options import (
     ruled_out_by,
     whole,
 )
+from jlcpcb_cli.core.smt import CURRENCY
 
 # The order types JLCPCB's quote names, the only ones efabb compares
 # orderType with (~29350-29365, ba() ~27349).
@@ -916,26 +917,47 @@ def _paper_ruled_out(order_type: str, ordered: Size) -> str | None:
     return None
 
 
+def _few_boards_reports(report_minimum: float | None, s: Selection) -> dict[str, str]:
+    """Each chosen inspection report efabb Ki() (~26966-27000) does not
+    offer an order of pcb.quantity boards, with why. ``report_minimum`` is
+    the server's; Ki() applies none when it is missing or 0."""
+    quantity = whole(s, "pcb.quantity")
+    if not report_minimum or quantity >= report_minimum:
+        return {}
+    few = (
+        (_RELIABILITY_REPORT,) if whole(s, "pcb.layers") == 1 else _FEW_BOARDS_REPORTS
+    )
+    why = f"for fewer than {report_minimum:g} boards; pcb.quantity is {quantity}"
+    return {report: why for report in chosen_reports(s) if report in few}
+
+
+def _ionic_ruled_out(ordered: Size, s: Selection) -> bool:
+    """Whether efabb Ki() (~26994-26998) does not offer the chosen ionic
+    report on a board of the size ordered."""
+    return _IONIC_REPORT in chosen_reports(s) and ordered.shorter < _SMALL_SIDE
+
+
 def _unoffered_reports(
     ordered: Size, report_minimum: float | None, s: Selection
 ) -> dict[str, str]:
     """Each chosen inspection report efabb Ki() (~26966-27000) does not
-    offer the order, with why. ``report_minimum`` is the server's; Ki()
-    applies none when it is missing or 0."""
-    quantity = whole(s, "pcb.quantity")
-    few = (
-        (_RELIABILITY_REPORT,) if whole(s, "pcb.layers") == 1 else _FEW_BOARDS_REPORTS
-    )
-    unoffered: dict[str, str] = {}
-    for report in chosen_reports(s):
-        if report_minimum and quantity < report_minimum and report in few:
-            unoffered[report] = (
-                f"for fewer than {report_minimum:g} boards; pcb.quantity is "
-                f"{quantity}"
-            )
-        elif report == _IONIC_REPORT and ordered.shorter < _SMALL_SIDE:
-            unoffered[report] = _small_board(ordered)
+    offer the order, with why."""
+    unoffered = _few_boards_reports(report_minimum, s)
+    if _ionic_ruled_out(ordered, s):
+        unoffered.setdefault(_IONIC_REPORT, _small_board(ordered))
     return unoffered
+
+
+def report_quantity_problems(
+    report_minimum: float | None, s: Selection, left_out: Collection[str]
+) -> list[str]:
+    """The stated inspection reports against the server's fewest boards for
+    some of them, which needs no board size. A left-out list is left to
+    order_forced, as the form drops those reports from it."""
+    if _REPORT_KEY in left_out:
+        return []
+    unoffered = _few_boards_reports(report_minimum, s)
+    return [remove_reports(list(unoffered), why) for why in set(unoffered.values())]
 
 
 def order_forced(
@@ -975,12 +997,10 @@ def order_forced(
     return forced
 
 
-def order_service_problems(
-    order_type: str, ordered: Size, report_minimum: float | None, s: Selection
-) -> list[str]:
-    """Superb Quality, Paper between PCBs and the inspection reports
-    against what the form offers the quoted order of this size and
-    quantity."""
+def order_service_problems(order_type: str, ordered: Size, s: Selection) -> list[str]:
+    """Superb Quality, Paper between PCBs and the ionic report against what
+    the form offers the quoted order of this size; report_quantity_problems
+    judges the reports against the quantity before upload."""
     problems: list[str] = []
     paper = _paper_ruled_out(order_type, ordered)
     if paper is not None and s[_QUALITY_KEY] == _SUPERB:
@@ -990,11 +1010,52 @@ def order_service_problems(
         )
     if paper is not None and s[_PAPER_KEY] is True:
         problems.append(f"{_PAPER_KEY}: true is not offered {paper}; set false")
-    by_why: dict[str, list[str]] = {}
-    for report, why in _unoffered_reports(ordered, report_minimum, s).items():
-        by_why.setdefault(why, []).append(report)
-    problems += [remove_reports(reports, why) for why, reports in by_why.items()]
+    if _ionic_ruled_out(ordered, s):
+        problems.append(remove_reports([_IONIC_REPORT], _small_board(ordered)))
     return problems
+
+
+_CONFIRM_KEY = "pcb.confirm_production_file"
+_AUTO_CONFIRM_KEY = "pcb.production_file_auto_confirm"
+
+
+def price_forced(
+    total: float, threshold: float | None, s: Selection, left_out: Collection[str]
+) -> dict[str, ConfigValue]:
+    """The values the quoted total forces on the options the config left
+    out: once wr()'s total reaches the server's threshold, efabb's watcher
+    on the total (~34924-34962) chooses Confirm Production file "Yes" and
+    sets autoConfirmProductionFile 0. ``threshold`` is None where the
+    server sets none, as the watcher then does nothing."""
+    if threshold is None or total < threshold:
+        return {}
+    forced: dict[str, ConfigValue] = {}
+    if _CONFIRM_KEY in left_out and s[_CONFIRM_KEY] is not True:
+        forced[_CONFIRM_KEY] = True
+    # Automatic confirmation applies only while the file is confirmed, so
+    # it is stated only where the confirmation is.
+    stated = _AUTO_CONFIRM_KEY in s and _AUTO_CONFIRM_KEY not in left_out
+    confirmed = forced.get(_CONFIRM_KEY, s[_CONFIRM_KEY]) is True
+    if confirmed and not stated and s.get(_AUTO_CONFIRM_KEY) is not False:
+        forced[_AUTO_CONFIRM_KEY] = False
+    return forced
+
+
+def price_problems(total: float, threshold: float | None, s: Selection) -> list[str]:
+    """Confirm Production file and its automatic confirmation against the
+    quoted total, which efabb's watcher (~34924-34962) changes once the
+    total reaches the server's threshold."""
+    if threshold is None or total < threshold:
+        return []
+    reached = (
+        "is not offered when the quoted total reaches JLCPCB's threshold of "
+        f"{threshold:.2f} {CURRENCY}; the total is {total:.2f} {CURRENCY}"
+    )
+    if s[_CONFIRM_KEY] is not True:
+        return [f"{_CONFIRM_KEY}: false {reached}; set true"]
+    if s.get(_AUTO_CONFIRM_KEY) is True:
+        return [f"{_AUTO_CONFIRM_KEY}: true {reached}; set false"]
+    return []
 
 
 def outline_problems(ordered: Size, s: Selection) -> list[str]:
