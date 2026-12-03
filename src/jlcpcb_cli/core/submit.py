@@ -15,6 +15,7 @@ import functools
 import hashlib
 import html
 import json
+import math
 import re
 import time
 import urllib.parse
@@ -1080,6 +1081,18 @@ def _check_list(what: str, problems: Sequence[str]) -> None:
 
 
 @dataclass(frozen=True, slots=True)
+class _Trigger:
+    """An exclusiveTriggers entry of a PCBA advanced child: the child is
+    ruled out while item ``item`` is at child ``child`` and the paste count
+    is within the bounds, a None bound being open."""
+
+    item: str
+    child: str
+    fewest: float | None
+    most: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class _AdvancedChild:
     """A child of an item of JLCPCB's PCBA advanced list."""
 
@@ -1100,6 +1113,8 @@ class _AdvancedChild:
     file: bool
     # uploadRemark, which the element carries.
     upload_remark: JsonValue
+    # exclusiveTriggers: what rules it out.
+    triggers: tuple[_Trigger, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1161,6 +1176,7 @@ def _advanced_list(
                         remark=_flag(child, "illustrationFlag", what),
                         file=_flag(child, "uploadFlag", what),
                         upload_remark=child.get("uploadRemark"),
+                        triggers=_triggers(child),
                     )
                     for child in _items(item, "childNames", what)
                 ),
@@ -1176,6 +1192,70 @@ def _advanced_list(
             )
         )
     return tuple(items)
+
+
+def _triggers(child: Json) -> tuple[_Trigger, ...]:
+    """A child's exclusiveTriggers as the shared module's
+    getExclusiveDisabledMap reads them: an entry without both codes rules
+    out nothing."""
+    listed = child.get("exclusiveTriggers")
+    triggers: list[_Trigger] = []
+    for entry in listed if isinstance(listed, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        item, code = entry.get("triggerServiceCode"), entry.get("triggerChildCode")
+        if isinstance(item, str) and item and isinstance(code, str) and code:
+            fewest, most = entry.get("patchNumMin"), entry.get("patchNumMax")
+            triggers.append(_Trigger(item, code, _bound(fewest), _bound(most)))
+    return tuple(triggers)
+
+
+def _bound(value: JsonValue) -> float | None:
+    """A trigger's patchNumMin or patchNumMax as the shared module's ke
+    reads it: null, blank text and what is not a finite number are open."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _excluding(
+    child: _AdvancedChild, picked: Mapping[str, str], paste: float
+) -> _Trigger | None:
+    """The first of ``child``'s triggers that the order sets off, as the
+    shared module's getExclusiveDisabledMap finds it: its item is at its
+    child in ``picked`` (child codes by item code), and the paste count is
+    within its bounds (Le)."""
+    return next(
+        (
+            t
+            for t in child.triggers
+            if picked.get(t.item) == t.child
+            and (t.fewest is None or paste >= t.fewest)
+            and (t.most is None or paste <= t.most)
+        ),
+        None,
+    )
+
+
+def _clash(trigger: _Trigger, named: Mapping[str, str], paste: float) -> str:
+    """Why ``trigger`` rules a child out, after the shared module's
+    buildSmtExclusiveCombineMessage, with the paste count for a bounded
+    trigger. ``named`` gives each item as the config sets it."""
+    rule = f"cannot be combined with {named[trigger.item]}"
+    fewest, most = trigger.fewest, trigger.most
+    if fewest is None and most is None:
+        return rule
+    if fewest is None:
+        orders = f"up to {most:g}"
+    elif most is None:
+        orders = f"{fewest:g} or more"
+    else:
+        orders = f"{fewest:g}–{most:g}"
+    return f"{rule} for orders of {orders} boards, and pcba.quantity is {paste:g}"
 
 
 def _default_child(item: _AdvancedItem, pcba_type: int) -> _AdvancedChild | None:
@@ -1313,11 +1393,23 @@ def _advanced_elements(
     the config states that does not suit it, or that the board's forced
     child rules out, is refused.
 
+    A child another item's child rules out (exclusiveDisabledMap
+    ~12049-12064), unless the board forces it, is refused whether the
+    config states it or left it out: the form clears it
+    (reconcileSmtExclusiveItem, clearExclusiveSelection ~9490-9510), and
+    vo() (~32146-32152) stops the submit while an item is cleared. The
+    exclusions are judged by the child each item can hold in the form: the
+    forced child of an item the board forces, and no child where the config
+    states one the form disables. A left-out default the form disables still
+    counts: disabledAll (~9231-9246) keeps it selected, and
+    exclusiveDisabledMap reads the selected child without checking it.
+
     Each element is the item as listed with the fields the panel adds on
     loading the list (~12263) and choosing a child (changeSelect
-    ~9524-9536), and the remark of a child that takes one. The shared
-    module's exclusivity check leaves mustSelect and exclusiveRequired
-    false.
+    ~9524-9536), and the remark of a child that takes one. mustSelect and
+    exclusiveRequired are false, as the form's are once a child is chosen
+    (markSmtExclusiveUserChosen); clearExclusiveSelection sets mustSelect
+    only on an item it clears, which co() leaves out.
     """
     s = config.options
     smt = config.payload[SMT_GOODS]
@@ -1326,6 +1418,40 @@ def _advanced_elements(
     chosen = config.payload[ADVANCED]
     remarks = config.payload[REMARKS]
     listed = {item.code for item in items}
+    # efabb smtExclusivePatchQty (~12021-12028) judges the triggers' bounds
+    # by the PCB quantity when every board is assembled, else by
+    # pasteNumber: pcba.quantity either way.
+    paste = float(limits.js_number(smt["pasteNumber"]))
+    picked: dict[str, _AdvancedChild | None] = {}
+    # The child each item holds in the form, which the exclusions are judged
+    # by: the forced one, or the picked one unless the config states a child
+    # the form disables. A disabled item keeps its default selected.
+    codes: dict[str, str] = {}
+    named: dict[str, str] = {}
+    for item in items:
+        label = chosen.get(item.code)
+        picked[item.code] = child = (
+            (forced.get(item.code) or _default_child(item, pcba_type))
+            if label is None
+            else next((c for c in item.children if c.label == label), None)
+        )
+        key = ADVANCED_KEYS.get(item.code)
+        stated = key in s and key not in config.defaulted
+        held = forced.get(item.code) or (
+            None
+            if child is None
+            or stated
+            and (_unsuited(child, pcba_type, side) or child.code in item.disabled)
+            else child
+        )
+        if held is None:
+            continue
+        codes[item.code] = held.code
+        named[item.code] = (
+            f"{key} {_show(s.get(key, held.label) if held is child else held.label)}"
+            if key is not None
+            else f"{item.code} ({item.label}) {_show(held.label)}"
+        )
     elements: list[Json] = []
     warnings: list[str] = []
     refused: list[str] = []
@@ -1344,11 +1470,7 @@ def _advanced_elements(
         name = known or f"{item.code} ({item.label})"
         label = chosen.get(item.code)
         forcing = forced.get(item.code)
-        child = (
-            (forcing or _default_child(item, pcba_type))
-            if label is None
-            else next((c for c in item.children if c.label == label), None)
-        )
+        child = picked[item.code]
         if label is not None and child is None:
             offered = ", ".join(_show(c.label) for c in item.children)
             unmatched.append(
@@ -1362,6 +1484,13 @@ def _advanced_elements(
             pcba_type,
             side,
         )
+        clash = (
+            _excluding(child, codes, paste)
+            if child is not None and child != forcing
+            else None
+        )
+        if stated and clash is not None:
+            reasons.insert(0, _clash(clash, named, paste))
         if stated and forcing is not None and child != forcing:
             reasons.insert(
                 0,
@@ -1389,6 +1518,34 @@ def _advanced_elements(
             continue
         value = _show(s.get(name, child.label))
         remark = remarks.get(item.code)
+        if clash is not None and known is None:
+            unmatched.append(
+                f"{name}: JLCPCB lists a PCBA advanced option the CLI does not "
+                f"know, whose default {value} {_clash(clash, named, paste)}"
+            )
+            continue
+        if clash is not None and known is not None:
+            left = [
+                _show(shown)
+                for c in item.children
+                if c != child
+                and not c.file
+                and c.code not in item.disabled
+                and not _unsuited(c, pcba_type, side)
+                and _excluding(c, codes, paste) is None
+                and (shown := advanced_value(known, c.label)) is not None
+            ]
+            choices = (
+                f"; set {' or '.join(left)}"
+                if left
+                else f", and JLCPCB's {item.label} offers no other choice for "
+                "this order"
+            )
+            refused.append(
+                f"{known}: missing; its default {value} "
+                f"{_clash(clash, named, paste)}{choices}"
+            )
+            continue
         if known is None:
             if child.file or child.remark:
                 unmatched.append(
