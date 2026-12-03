@@ -163,6 +163,7 @@ via_covering = "Plugged"
 mark_on_pcb = "Remove Mark"
 castellated_holes = false
 specify_stackup = false
+material_type = "FR4 TG135"
 gold_fingers = false
 via_plating_method = "Not Specified"
 min_via_hole = "0.3mm/(0.4/0.45mm)"

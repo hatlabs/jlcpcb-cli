@@ -12,6 +12,7 @@ from jlcpcb_cli.core.form_options import (
     Choices,
     Count,
     DesignCount,
+    Listed,
     MinViaHole,
     Mismatch,
     PcbQuantity,
@@ -594,6 +595,8 @@ def _option_fields(option) -> set[str]:
     elif isinstance(values, MinViaHole):
         for label in values.labels.by_value:
             fields |= set(values.encode(label, {"pcb.layers": 2}))
+    elif isinstance(values, Listed):
+        fields |= set(values.encode(values.example, {}))
     else:
         pytest.fail(f"{option.key}: no fields known for {type(values).__name__}")
     if option.when:

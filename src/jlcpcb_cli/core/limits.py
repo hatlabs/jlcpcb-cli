@@ -60,6 +60,11 @@ _RESTRICTED_OUTER_COPPER: Mapping[tuple[int, float], tuple[float, ...]] = {
 class Gate(StrEnum):
     """An account permission the form reads before offering some values."""
 
+    # The shared module's checkOrderPlateBrand, which the store keeps as
+    # isOpenPlateBrand (efabb ~26652): closed, the form shows no material
+    # list (~38529) and asks for none (~34128), and Material Type is the
+    # FT155 service, which the CLI does not offer.
+    PLATE_BRAND = "plate brand"
     # efabb getAdornBestrowOpenCustomer (~27253): closed, the form hides the
     # via covering row (~40997) and sets Tented.
     VIA_COVERING = "via covering"
@@ -106,6 +111,12 @@ class _Gated:
 
 
 _GATED = (
+    _Gated(
+        "pcb.material_type",
+        Gate.PLATE_BRAND,
+        lambda s: True,
+        "order this board in the browser",
+    ),
     _Gated(
         "pcb.via_covering",
         Gate.VIA_COVERING,
@@ -239,6 +250,22 @@ class EconomicEntry:
     each field as JavaScript's String() gives it, as efabb ka() compares it."""
 
     fields: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class Material:
+    """An entry of ``shoppingCart/orderPlateBrand``, the material list."""
+
+    # showTagValue: the label the form shows.
+    label: str
+    # tagValue: "无要求", or "TG" and the glass transition temperature.
+    tag: str
+    # orderPlateBrandName: "无要求" for a generic material.
+    brand: str
+    # plateThicknesses and stencilLayer: the thicknesses, with two decimals,
+    # and the layer counts the entry is offered for, as text; "" for null.
+    thicknesses: str
+    layers: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -1234,3 +1261,59 @@ def assembly_quantity_problems(max_boards: int | None, s: Selection) -> list[str
             f"boards; set {max_boards} or fewer"
         ]
     return []
+
+
+def chosen_material(materials: Sequence[Material], s: Selection) -> Material | None:
+    """The list's entry of the config's material, as efabb (~34162) finds
+    the form's by its showTagValue."""
+    return next((m for m in materials if m.label == s["pcb.material_type"]), None)
+
+
+def _quoted_brand(
+    material: Material, materials: Sequence[Material], s: Selection
+) -> bool:
+    # efabb Ha() (~27846-27862) quotes only while some entry of the
+    # material's brand has the thickness, with two decimals, in its
+    # plateThicknesses and the layer count in its stencilLayer, each as
+    # JavaScript's includes on text finds them.
+    thickness = f"{number(s, 'pcb.thickness'):.2f}"
+    layers = str(whole(s, "pcb.layers"))
+    return any(
+        m.brand == material.brand and thickness in m.thicknesses and layers in m.layers
+        for m in materials
+    )
+
+
+def material_problems(
+    materials: Sequence[Material], s: Selection, order_type: str = EXAMPLE
+) -> list[str]:
+    """The config's material against the material list JLCPCB gives the
+    board on an order of ``order_type``."""
+    if not materials:
+        return [
+            "pcb.material_type: JLCPCB's material list offers no material for "
+            "this board"
+        ]
+    label = _quoted(str(s["pcb.material_type"]))
+    offered = [m for m in materials if _quoted_brand(m, materials, s)]
+    choose = (
+        "choose one of: " + ", ".join(_quoted(m.label) for m in offered)
+        if offered
+        else "the form quotes none of the materials it lists"
+    )
+    orders = "" if order_type == EXAMPLE else f' for "{order_type}" orders'
+    chosen = chosen_material(materials, s)
+    if chosen is None:
+        return [
+            f"pcb.material_type: JLCPCB's material list{orders} offers no "
+            f"{label} for this board; {choose}"
+        ]
+    if chosen not in offered:
+        thickness, layers = number(s, "pcb.thickness"), whole(s, "pcb.layers")
+        board = f"{thickness:.1f} mm {layers}-layer boards"
+        return [
+            f"pcb.material_type: JLCPCB lists {label}{orders}, but no material "
+            f"of its brand for {board}, so the form does not quote it; {choose}"
+        ]
+    return []
+

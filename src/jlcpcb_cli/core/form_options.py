@@ -163,7 +163,7 @@ class MinViaHole:
         # but 0.3 mm and, on 2 layers, advancedOptionsDisabled2 for 0.25 mm or
         # less, every other label; a material change sets both from the via
         # alone (~33729-33732), so each is false otherwise.
-        small = value != _STANDARD_VIA
+        small = value != STANDARD_VIA
         return {
             **self.labels.encode(value, selection),
             **_pcb(
@@ -306,6 +306,33 @@ class AssemblyQuantity:
 
 
 @dataclass(frozen=True, slots=True)
+class Listed:
+    """A label of a list JLCPCB serves for the board, which the submission
+    matches against the list before upload; the entry it names sets the
+    fields the label alone does not."""
+
+    # The form's label for the list's row.
+    row: str
+    example: str
+    # The payload field that takes the label as is, if any.
+    field: str | None = None
+
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{_show(value)} is not {self.describe()}")
+        return value
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        return {self.field: scalar(value)} if self.field else {}
+
+    def describe(self) -> str:
+        return (
+            f"a {self.row} label JLCPCB lists for the board, such as "
+            f"{_show(self.example)}"
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Condition:
     """When an option applies; otherwise the config leaves it out."""
 
@@ -329,6 +356,7 @@ class Option:
         | AssemblyQuantity
         | Reports
         | MinViaHole
+        | Listed
     )
     when: Condition | None = None
     # Whether it changes the board or what is delivered: a stored field of
@@ -646,6 +674,15 @@ OPTIONS: tuple[Option, ...] = (
             "pcb.layers is 4 or more",
             _NO_STACKUP,
         ),
+    ),
+    # efabb material buttons (~38529-38640), shown while the plate brand
+    # gate is open: one per entry of the server's material list for the
+    # board, by its showTagValue. The submission matches the label against
+    # the list before upload and sends the entry's brand and services as
+    # efabb nl() (~34206-34241) does.
+    Option(
+        "pcb.material_type",
+        Listed("Material Type", "FR4 TG135", f"{PCB_GOODS}.showTagValue"),
     ),
     # efabb GoldFingers buttons (i18n_cart_140): goldFingerBevel 0 is "No",
     # any other value "Yes"; the chamfer then sets the value.
@@ -1227,7 +1264,7 @@ def _press_fit(s: Selection) -> str | None:
     return None
 
 
-_STANDARD_VIA = "0.3mm/(0.4/0.45mm)"
+STANDARD_VIA = "0.3mm/(0.4/0.45mm)"
 _SMALLEST_VIA = "0.1mm/(0.2/0.25mm)"
 
 
@@ -1236,7 +1273,7 @@ def _small_via_kelvin(s: Selection) -> str | None:
     # but 0.3 mm, with which Rs() (~31449-31458) chooses 4-wire Kelvin Test
     # "Yes" and its buttons are disabled (~43809-43812).
     via = s["pcb.min_via_hole"]
-    if via != _STANDARD_VIA and s["pcb.kelvin_test"] is not True:
+    if via != STANDARD_VIA and s["pcb.kelvin_test"] is not True:
         return (
             f"pcb.kelvin_test: pcb.min_via_hole {_show(via)} needs the 4-wire "
             "Kelvin test; set true"
@@ -1250,7 +1287,7 @@ def _small_via_covering(s: Selection) -> str | None:
     # Tented, Untented and Copper paste Filled & Capped and da() picks
     # Plugged.
     via, covering = s["pcb.min_via_hole"], s["pcb.via_covering"]
-    if s["pcb.layers"] != 2 or via == _STANDARD_VIA:
+    if s["pcb.layers"] != 2 or via == STANDARD_VIA:
         return None
     offered = [
         v
@@ -1597,11 +1634,16 @@ def _option_services(option: Option) -> set[str]:
     }
 
 
+# The services efabb nl() (~34206-34241) sets from the material chosen:
+# FT155's option named by the entry's tagValue and OR_BR's by its brand.
+MATERIAL_SERVICES = ("FT155", "OR_BR")
+
 # The services some option or the board decides on, by code.
 KNOWN_SERVICES = frozenset(
     {code for option in OPTIONS for code in _option_services(option)}
     | UNKEYED_SERVICES
     | set(_UNSENT_SERVICES)
+    | set(MATERIAL_SERVICES)
 )
 
 
