@@ -99,6 +99,11 @@ class Gate(StrEnum):
     # disabled on batch orders (~43814-43832) and reset (~27938-27961); on
     # example orders they are disabled whatever the gate.
     PAPER = "Paper between PCBs"
+    # efabb checkWhiteList/smtPersonalList (~12153), isSmtPersonalWhite:
+    # closed, the PCBA panel asks for no advanced list (~12090-12100) and
+    # shows none of the PCBA advanced options. Every order the CLI makes
+    # sends them.
+    PCBA_ADVANCED = "PCBA advanced options"
     # efabb checkInspectionReportWhiteUser (~26948), openInspectReport:
     # closed, the Inspection Report row is hidden on FR-4 (~25173-25180,
     # ~35477).

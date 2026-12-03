@@ -2492,6 +2492,25 @@ class TestAdvancedOptions:
             f"pcba.{remark}: applies only when {applies}"
         ]
 
+    def test_remark_of_an_option_left_out_waits_for_jlcpcbs_default(
+        self, tmp_path
+    ):
+        config = _halspa()
+        config["pcba"]["bake_components_remark"] = "Bake 4 h"
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.options["pcba.bake_components_remark"] == "Bake 4 h"
+        assert "pcba.bake_components" not in loaded.options
+
+    def test_remark_of_an_option_left_out_is_checked_at_load(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["bake_components_remark"] = 5
+
+        assert _problems(tmp_path, config) == [
+            "pcba.bake_components_remark: 5 is not a string"
+        ]
+
     def test_remark_of_too_many_characters_is_rejected(self, tmp_path):
         config = _halspa()
         config["pcba"].update(

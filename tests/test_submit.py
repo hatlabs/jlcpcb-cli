@@ -369,6 +369,8 @@ _REPORT_GATE = f"{_CORE}/shoppingCart/checkInspectionReportWhiteUser"
 _PLATE_BRAND_GATE = f"{_CORE}/shoppingCart/checkOrderPlateBrand"
 _MATERIALS = f"{_CORE}/shoppingCart/orderPlateBrand"
 _STACKUPS = f"{_CORE}/shoppingCart/getImpedanceTemplateSettings"
+_ADVANCED_GATE = f"{_CORE}/bomMatchRecordController/checkWhiteList/smtPersonalList"
+_ADVANCED_LIST = f"{_CORE}/shoppingCart/smtGood/getServiceNameList"
 _RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 _CONFIRM_MONEY_KEY = "SYSTEM.sys_common_set.pcb_confirm_file_money"
 _REPORT_MINIMUM_KEY = "SYSTEM.sys_common_set.inspection_report_support_min_num"
@@ -385,13 +387,16 @@ _SERVER_KEYS = [
 ]
 
 # A HALSPA run's calls up to the gerber upload: the session check, the
-# service list, whose defaults the limits judge, then the limit calls the
+# service list and the PCBA advanced list with its whitelist, whose defaults
+# the limits judge, then the limit calls the
 # order form makes for HALSPA's options, the plate brand gate, Plugged vias
 # and Standard PCBA on both sides among them, the material list, and the
 # server config.
 _BEFORE_UPLOAD = [
     _SESSION,
     _SERVICES,
+    _ADVANCED_GATE,
+    _ADVANCED_LIST,
     _ORDER_LIMITS,
     _ASSEMBLY_MAX,
     _THICKNESSES,
@@ -503,8 +508,18 @@ _SERVICE_DEFAULTS = {
     "pcb.package_box": "With JLCPCB logo",
     "pcb.inspection_report": [],
 }
-# The PCBA advanced options HALSPA's config leaves out, at their defaults.
-_ADVANCED_DEFAULTS = {"pcba.remark": ""}
+# The PCBA advanced options HALSPA's config leaves out, at their defaults:
+# those of the advanced list for Standard PCBA, and the empty assembly remark.
+_ADVANCED_DEFAULTS = {
+    "pcba.bake_components": False,
+    "pcba.photo_confirmation": False,
+    "pcba.board_cleaning": "No",
+    "pcba.packaging": "Antistatic bubble film",
+    "pcba.flying_probe_test": "No",
+    "pcba.nitrogen_reflow": "No",
+    "pcba.function_test": False,
+    "pcba.remark": "",
+}
 _CPL = (
     "Designator,Mid X,Mid Y,Layer,Rotation\r\n"
     "C2,223.64,-21.10,B,270.00\r\n"
@@ -617,6 +632,8 @@ def _responses(analysis: dict) -> dict:
         _ORDER_LIMIT_CHECK: _fixture("smt_order_limit_check"),
         _SERVICES: _fixture("order_services"),
         _QUOTE: _fixture("goods_costs"),
+        _ADVANCED_GATE: _fixture("gate_smt_personal"),
+        _ADVANCED_LIST: _fixture("smt_advanced_list"),
     }
 
 
@@ -829,7 +846,8 @@ class TestCleanRun:
             "smtGoodsCache.patchType": "all",
             "smtGoodsCache.allPatchNum": 5,
         }
-        assert set(stored) == set(config.options)
+        # The options left to the PCBA advanced list's defaults among them.
+        assert set(stored) == set(config.options) | set(_ADVANCED_DEFAULTS)
 
     def test_report_gives_the_options_that_took_the_forms_default(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -2629,6 +2647,490 @@ class TestServiceList:
             submit.submit(client, config)
 
         assert _UPLOAD_GERBER not in client.paths()
+
+
+def _advanced_item(client: FakeClient, code: str) -> dict:
+    listed = client.responses[_ADVANCED_LIST]["data"]
+    (item,) = [i for i in listed if i["serviceItemCode"] == code]
+    return item
+
+
+def _advanced_child(client: FakeClient, code: str, label: str) -> dict:
+    children = _advanced_item(client, code)["childNames"]
+    (child,) = [c for c in children if c["childNameEn"] == label]
+    return child
+
+
+def _elements(body: dict, section: str = "smtGoodsParam") -> list[dict]:
+    return body[section]["smtPersonalConfigs"]
+
+
+def _element(body: dict, code: str, section: str = "smtGoodsParam") -> dict:
+    (element,) = [e for e in _elements(body, section) if e["serviceItemCode"] == code]
+    return element
+
+
+def _chosen(elements: list[dict]) -> list[tuple[str, str, str]]:
+    """Each element's item code, child code and child label."""
+    return [(e["serviceItemCode"], e["childCode"], e["childNameEn"]) for e in elements]
+
+
+def _drafted(client: FakeClient) -> list[tuple[str, str, str]]:
+    (form,) = client.bodies(_ADD)
+    return _chosen(_elements(form))
+
+
+# The PCBA advanced elements HALSPA's draft sends: every item of the list,
+# in its order, at the child the config states or the list defaults to for
+# Standard PCBA.
+_HALSPA_ELEMENTS = [
+    ("S15", "O1", "No"),
+    ("S06", "O1", "No"),
+    ("S02", "O1", "No"),
+    ("S01", "O1", "No"),
+    ("S03", "O1", "Antistatic bubble film"),
+    ("S016", "01", "No"),
+    ("S05", "O1", "No"),
+    ("S010", "01", "High temp."),
+    ("S20", "O1", "No"),
+    ("S19", "01", "No"),
+    ("S25", "O1", "No"),
+    ("S07", "O1", "No"),
+]
+# A PCBA advanced item JLCPCB might add to the list.
+_NEW_ITEM = {
+    "serviceItemCode": "S99",
+    "serviceItemNameEn": "New Option",
+    "personalizationServiceConfigAccessId": "advanced-s99",
+    "childNames": [
+        {
+            "childCode": "O1",
+            "childNameEn": "No",
+            "productType": 2,
+            "orderRuleFlag": True,
+            "doubleFaceFlag": True,
+            "defaultCheckedFlag": True,
+            "illustrationFlag": False,
+            "uploadFlag": False,
+            "uploadRemark": None,
+        },
+        {
+            "childCode": "O2",
+            "childNameEn": "Yes",
+            "productType": 2,
+            "orderRuleFlag": True,
+            "doubleFaceFlag": True,
+            "defaultCheckedFlag": False,
+            "illustrationFlag": False,
+            "uploadFlag": False,
+            "uploadRemark": None,
+        },
+    ],
+}
+_SPECIAL_PARTS = 'board_cleaning = "Caution for Special Parts"\n'
+_DROPPED_S19 = (
+    "pcba.nitrogen_reflow: JLCPCB's form disables Nitrogen reflow soldering "
+    "for this order, so the draft leaves it out"
+)
+
+
+class TestAdvancedList:
+    def test_whitelist_then_list_are_asked_once_before_upload(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        calls = [c for c in client.calls if c.path in (_ADVANCED_GATE, _ADVANCED_LIST)]
+        assert [(c.method, c.path, set(c.body), c.host) for c in calls] == [
+            ("GET", _ADVANCED_GATE, {"_t"}, CART_HOST),
+            ("GET", _ADVANCED_LIST, {"_t"}, CART_HOST),
+        ]
+        paths = client.paths()
+        assert paths.index(_ADVANCED_LIST) < paths.index(_UPLOAD_GERBER)
+
+    def test_closed_whitelist_fails_before_upload_naming_it(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ADVANCED_GATE]["data"] = False
+
+        message = _refused_before_upload(client, config)
+
+        assert message.endswith(
+            "  pcba.solder_paste, pcba.conformal_coating, pcba.special_stencil, "
+            "pcba.depanel: these options need JLCPCB's PCBA advanced options "
+            "permission, which this account does not have; order this board in "
+            "the browser"
+        )
+        assert _ADVANCED_LIST not in client.paths()
+
+    def test_halspa_sends_every_item_in_the_draft_and_the_quote(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        (quote,) = client.bodies(_QUOTE)
+        assert _chosen(_elements(form)) == _HALSPA_ELEMENTS
+        assert _elements(quote, "smtGoodRequest") == _elements(form)
+        assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
+
+    def test_element_is_the_listed_item_at_its_child(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert _element(form, "S010") == _advanced_item(client, "S010") | {
+            "uploadError": False,
+            "smtAdvancedItemRemarkError": False,
+            "childCode": "01",
+            "childNameEn": "High temp.",
+            "illustrationFlag": False,
+            "uploadFlag": False,
+            "uploadRemark": None,
+            "disabledAll": False,
+            "mustSelect": False,
+            "exclusiveRequired": False,
+        }
+
+    def test_child_other_than_the_default_is_sent_and_quoted(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + 'board_cleaning = "Dry-ice cleaning"\n'
+        )
+
+        submit.submit(client, config)
+
+        (quote,) = client.bodies(_QUOTE)
+        assert ("S02", "O2", "Dry-ice cleaning") in _drafted(client)
+        assert _element(quote, "S02", "smtGoodRequest")["childCode"] == "O2"
+
+    def test_lists_default_is_the_left_out_options_value(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        for child in _advanced_item(client, "S03")["childNames"]:
+            child["defaultCheckedFlag"] = child["childNameEn"] == "ESD+Cardboard"
+
+        result = submit.submit(client, config)
+
+        assert ("S03", "O2", "ESD+Cardboard") in _drafted(client)
+        assert result.report["defaultedOptions"]["pcba.packaging"] == "ESD+Cardboard"
+
+    def test_economic_pcba_takes_the_lists_economic_default(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        assert ("S19", "03", "Yes (for Economic)") in _drafted(client)
+        report = result.report
+        assert report["defaultedOptions"]["pcba.nitrogen_reflow"] == (
+            "Yes (for Economic)"
+        )
+        assert [w for w in report["warnings"] if "nitrogen" in w] == []
+
+    def test_plate_type_default_comes_before_the_pcba_types(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _advanced_item(client, "S03")["plateTypePersonalLimits"] = [
+            {"plateType": "1", "disabledChildCodes": [], "defaultChildCode": "03"}
+        ]
+
+        result = submit.submit(client, config)
+
+        assert ("S03", "03", "Cardboard packaging") in _drafted(client)
+        assert result.report["defaultedOptions"]["pcba.packaging"] == (
+            "Cardboard packaging"
+        )
+
+    def test_default_the_cli_has_no_value_for_fails_before_upload(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _advanced_child(client, "S03", "Antistatic bubble film")["childNameEn"] = (
+            "Bubble film"
+        )
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "pcba.packaging: JLCPCB's Packaging defaults to \"Bubble film\", which "
+            "the CLI has no value for, so the CLI's label table is out of date"
+        ) in message
+
+    def test_label_the_list_does_not_offer_fails_before_upload(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        child = _advanced_child(client, "S010", "High temp.")
+        child["childNameEn"] = "High temperature"
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert message.startswith(
+            "JLCPCB's PCBA advanced list does not match what the CLI sends:\n"
+        )
+        assert (
+            "pcba.solder_paste: JLCPCB's Solder Paste offers no \"High temp.\", so "
+            "the CLI's label table is out of date; it offers \"High temperature\", "
+            '"Medium temp.", "Low temp."'
+        ) in message
+
+    def test_item_the_config_states_missing_from_the_list_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        listed = client.responses[_ADVANCED_LIST]["data"]
+        listed.remove(_advanced_item(client, "S010"))
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "pcba.solder_paste: JLCPCB's PCBA advanced list has no item S010, so "
+            "the CLI's table is out of date"
+        ) in message
+
+    def test_item_left_out_missing_from_the_list_is_left_out(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        listed = client.responses[_ADVANCED_LIST]["data"]
+        listed.remove(_advanced_item(client, "S06"))
+
+        result = submit.submit(client, config)
+
+        assert "S06" not in [code for code, _, _ in _drafted(client)]
+        assert (
+            "pcba.photo_confirmation: JLCPCB's PCBA advanced list has no item "
+            "S06, so the draft leaves it out"
+        ) in result.report["warnings"]
+        assert "pcba.photo_confirmation" not in result.report["defaultedOptions"]
+
+    def test_item_the_cli_does_not_know_is_sent_at_its_default(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ADVANCED_LIST]["data"].append(copy.deepcopy(_NEW_ITEM))
+
+        result = submit.submit(client, config)
+
+        assert _drafted(client)[-1] == ("S99", "O1", "No")
+        assert (
+            "S99 (New Option): JLCPCB lists a PCBA advanced option the CLI does "
+            'not know; the draft sends its default "No"'
+        ) in result.report["warnings"]
+
+    def test_item_the_cli_does_not_know_whose_default_needs_a_file_fails(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        item = copy.deepcopy(_NEW_ITEM)
+        item["childNames"][0]["uploadFlag"] = True
+        client.responses[_ADVANCED_LIST]["data"].append(item)
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "S99 (New Option): JLCPCB lists a PCBA advanced option the CLI does "
+            'not know, whose default "No" the CLI cannot send'
+        ) in message
+
+    def test_item_the_cli_does_not_know_without_a_default_fails(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        item = copy.deepcopy(_NEW_ITEM)
+        item["childNames"][0]["defaultCheckedFlag"] = False
+        client.responses[_ADVANCED_LIST]["data"].append(item)
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "S99 (New Option): JLCPCB's New Option marks no default for "
+            'pcba.type "Economic"'
+        ) in message
+
+    def test_left_out_option_without_a_default_for_the_pcba_type_fails(
+        self, tmp_path
+    ):
+        client, config = _economic_run(tmp_path)
+        _advanced_child(client, "S06", "No")["defaultCheckedFlag"] = False
+
+        message = _refused_before_upload(client, config)
+
+        assert message.endswith(
+            "  pcba.photo_confirmation: missing; JLCPCB's Photo Confirmation "
+            'marks no default for pcba.type "Economic"'
+        )
+
+    def test_standard_only_child_with_economic_pcba_fails(self, tmp_path):
+        client, config = _economic_run(
+            tmp_path, _ECONOMIC.replace('"High temp."', '"Medium temp."')
+        )
+
+        message = _refused_before_upload(client, config)
+
+        assert message.endswith(
+            '  pcba.solder_paste: "Medium temp." needs pcba.type "Standard"'
+        )
+
+    def test_child_that_does_not_suit_both_sides_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG.replace("depanel = false", "depanel = true")
+        )
+        _advanced_child(client, "S05", "Yes")["doubleFaceFlag"] = False
+
+        message = _refused_before_upload(client, config)
+
+        assert message.endswith(
+            '  pcba.depanel: true needs pcba.side "Top Side" or "Bottom Side"'
+        )
+
+    def test_child_the_plate_type_limit_disables_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + 'flying_probe_test = "Yes(Other Design)"\n'
+        )
+        _advanced_item(client, "S20")["plateTypePersonalLimits"] = [
+            {"plateType": 1, "disabledChildCodes": ["O2"], "defaultChildCode": "O1"}
+        ]
+
+        message = _refused_before_upload(client, config)
+
+        assert message.endswith(
+            '  pcba.flying_probe_test: "Yes(Other Design)" is not offered for '
+            "FR-4 boards"
+        )
+
+    def test_plate_type_limit_of_another_material_does_not_apply(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + 'flying_probe_test = "Yes(Other Design)"\n'
+        )
+        _advanced_item(client, "S20")["plateTypePersonalLimits"] = [
+            {"plateType": 7, "disabledChildCodes": ["O2"], "defaultChildCode": "O1"}
+        ]
+
+        submit.submit(client, config)
+
+        assert ("S20", "O2", "Yes(Other Design)") in _drafted(client)
+
+    def test_left_out_option_whose_default_does_not_suit_is_left_out(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        _advanced_child(client, "S19", "No")["doubleFaceFlag"] = False
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert "S19" not in [code for code, _, _ in _drafted(client)]
+        assert _DROPPED_S19 in result.report["warnings"]
+
+    def test_item_without_a_default_for_the_pcba_type_is_left_out(self, tmp_path):
+        client, config = _economic_run(tmp_path)
+        _advanced_child(client, "S19", "Yes (for Economic)")["defaultCheckedFlag"] = (
+            False
+        )
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert "S19" not in [code for code, _, _ in _drafted(client)]
+        assert _DROPPED_S19 in result.report["warnings"]
+        assert "pcba.nitrogen_reflow" not in result.report["defaultedOptions"]
+
+    def test_child_that_needs_a_file_fails_before_upload(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                'special_stencil = "No"',
+                'special_stencil = "User-specified stencil file(Gerber)"',
+            ),
+        )
+
+        message = _refused_before_upload(client, config)
+
+        assert message.endswith(
+            '  pcba.special_stencil: "User-specified stencil file(Gerber)" needs '
+            "a file uploaded with it, which the CLI does not send; order this "
+            "board in the browser"
+        )
+
+    def test_remark_goes_with_the_child_that_takes_it(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + _SPECIAL_PARTS + 'board_cleaning_remark = "Mind J1"\n'
+        )
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        element = _element(form, "S02")
+        assert (element["childCode"], element["illustrationFlag"]) == ("O3", True)
+        assert element["personalRemark"] == "Mind J1"
+        assert [
+            e["serviceItemCode"] for e in _elements(form) if "personalRemark" in e
+        ] == ["S02"]
+
+    def test_child_that_takes_a_remark_without_one_fails_before_upload(
+        self, tmp_path
+    ):
+        client, config = _limited_run(tmp_path, _CONFIG + _SPECIAL_PARTS)
+
+        message = _refused_before_upload(client, config)
+
+        assert message.endswith(
+            '  pcba.board_cleaning_remark: missing; pcba.board_cleaning "Caution '
+            'for Special Parts" needs a remark'
+        )
+
+    def test_remark_of_a_left_out_option_that_takes_none_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + 'bake_components_remark = "Bake 4 h"\n'
+        )
+
+        message = _refused_before_upload(client, config)
+
+        assert message.endswith(
+            "  pcba.bake_components_remark: applies only when "
+            "pcba.bake_components is true"
+        )
+
+    def test_remark_the_cli_does_not_expect_fails_before_upload(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _advanced_child(client, "S06", "No")["illustrationFlag"] = True
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "pcba.photo_confirmation: JLCPCB's Photo Confirmation child \"No\" "
+            "takes a remark, so the CLI's table is out of date"
+        ) in message
+
+    def test_remark_the_list_no_longer_takes_fails_before_upload(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + _SPECIAL_PARTS + 'board_cleaning_remark = "Mind J1"\n'
+        )
+        _advanced_child(client, "S02", "Caution for Special Parts")[
+            "illustrationFlag"
+        ] = False
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "pcba.board_cleaning: JLCPCB's Board Cleaning child \"Caution for "
+            "Special Parts\" takes no remark, so the CLI's table is out of date"
+        ) in message
+
+    def test_remark_of_a_left_out_option_at_a_default_that_takes_one_is_sent(
+        self, tmp_path
+    ):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + 'bake_components_remark = "Bake 4 h"\n'
+        )
+        for child in _advanced_item(client, "S15")["childNames"]:
+            child["defaultCheckedFlag"] = child["childNameEn"] == "Yes"
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        element = _element(form, "S15")
+        assert (element["childCode"], element["personalRemark"]) == ("O2", "Bake 4 h")
+        assert result.report["defaultedOptions"]["pcba.bake_components"] is True
+
+    def test_assembly_remark_goes_in_its_item(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + 'remark = "Hand-solder J1 last"\n'
+        )
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        element = _element(form, "S07")
+        assert (element["childCode"], element["childNameEn"]) == ("O2", "Yes")
+        assert element["personalRemark"] == "Hand-solder J1 last"
+        assert "pcba.remark" not in result.report["defaultedOptions"]
 
 
 _TWO_LAYERS = (
