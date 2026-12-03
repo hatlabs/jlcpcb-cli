@@ -1,0 +1,57 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": [
+    {
+      "showName": "No requirement",
+      "impedanceTemplateCode": "templateCode-11",
+      "defaultFlag": true,
+      "laminationType": 1,
+      "pricePanelFixedFeeVO": {
+        "fixedFeeFlag": null,
+        "fixedFeeFlagBatch": null
+      },
+      "unsupportedPlateBrandTagList": []
+    },
+    {
+      "showName": "JLC06161H-3313",
+      "impedanceTemplateCode": "templateCode-12",
+      "defaultFlag": false,
+      "laminationType": 1,
+      "pricePanelFixedFeeVO": {
+        "fixedFeeFlag": null,
+        "fixedFeeFlagBatch": null
+      },
+      "unsupportedPlateBrandTagList": []
+    },
+    {
+      "showName": "JLC06161H-7628",
+      "impedanceTemplateCode": "templateCode-13",
+      "defaultFlag": false,
+      "laminationType": 2,
+      "pricePanelFixedFeeVO": {
+        "fixedFeeFlag": true,
+        "fixedFeeFlagBatch": null
+      },
+      "unsupportedPlateBrandTagList": []
+    },
+    {
+      "showName": "JLC06161H-2116A",
+      "impedanceTemplateCode": "templateCode-14",
+      "defaultFlag": false,
+      "laminationType": 2,
+      "pricePanelFixedFeeVO": {
+        "fixedFeeFlag": true,
+        "fixedFeeFlagBatch": null
+      },
+      "unsupportedPlateBrandTagList": [
+        {
+          "brandName": "生益",
+          "tagValue": "TG170"
+        }
+      ]
+    }
+  ]
+}

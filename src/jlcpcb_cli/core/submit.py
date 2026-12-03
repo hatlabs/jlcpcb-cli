@@ -83,6 +83,7 @@ _GATE_PATHS = {
 # The page posts to it without a body.
 _PLATE_BRAND_GATE_PATH = f"{_CORE}/shoppingCart/checkOrderPlateBrand"
 _MATERIAL_LIST_PATH = f"{_CORE}/shoppingCart/orderPlateBrand"
+_STACKUP_LIST_PATH = f"{_CORE}/shoppingCart/getImpedanceTemplateSettings"
 # efabb ws() (~31237-31262) reads the UL whitelist from this answer.
 _SERVICE_EXT_CONFIG_PATH = f"{_CORE}/order/queryPcbOrderServiceExtConfig"
 _ECONOMIC_LIST_PATH = f"{_CORE}/order/getSmtOrderConfig"
@@ -162,7 +163,8 @@ _QUOTE_FROM_FORM = {
     "holidayFlag": "holidayFlag",
 }
 # efabb mr() (~28866-28867) quotes no stackup below 4 layers.
-_STACKUP_FIELDS = ("impedanceFlag", "impedanceTemplateCode")
+_STACKUP_CODE = "impedanceTemplateCode"
+_STACKUP_FIELDS = ("impedanceFlag", _STACKUP_CODE)
 _STACKUP_FROM_LAYERS = 4
 # efabb gr() (~29066-29067) quotes these null for an order not in the cart,
 # where the draft sends spellBoardType 0.
@@ -391,7 +393,14 @@ def submit(
         client,
         config,
         functools.partial(
-            _draft_form, config, answers.services, upload, detection, rails, sequence
+            _draft_form,
+            config,
+            answers.services,
+            answers.stackup,
+            upload,
+            detection,
+            rails,
+            sequence,
         ),
         answers,
         rails.ordered,
@@ -630,6 +639,8 @@ class _Answers:
     # material.
     materials: tuple[limits.Material, ...]
     material: limits.Material
+    # The stackup list's entry of the config's stackup if it names one.
+    stackup: limits.Stackup | None
     warnings: tuple[str, ...]
 
 
@@ -659,6 +670,9 @@ def _check_before_upload(
         else ()
     )
     open_gates = _open_gates(client, limits.gates_needed(s))
+    # The form shows the stackup row from 4 layers (~39551).
+    stackups = _stackup_list(client, config) if config.layers >= 4 else ()
+    stackup = limits.chosen_stackup(stackups, s)
     plate_brand = open_gates[limits.Gate.PLATE_BRAND]
     materials = _material_list(client, config, limits.EXAMPLE) if plate_brand else ()
     material = limits.chosen_material(materials, s)
@@ -690,7 +704,8 @@ def _check_before_upload(
         + limits.gold_thickness_problems(order, s)
         + limits.assembly_quantity_problems(max_boards, s)
         + limits.gate_problems(open_gates, s)
-        + (limits.material_problems(materials, s) if plate_brand else [])
+        + limits.stackup_problems(stackups, s)
+        + (limits.material_problems(materials, stackup, s) if plate_brand else [])
         + limits.copper_restriction_problems(restricted, s)
         + limits.economic_problems(economic, form, s)
         + limits.fixture_switch_problems(rack_area, s)
@@ -712,6 +727,7 @@ def _check_before_upload(
         services=services,
         materials=materials,
         material=material,
+        stackup=stackup,
         warnings=tuple(warnings),
     )
 
@@ -1117,6 +1133,51 @@ def _material_list(
     )
 
 
+def _stackup_list(
+    client: WebClient, config: ProjectConfig
+) -> tuple[limits.Stackup, ...]:
+    """JLCPCB's stackup list for the board, asked for as efabb
+    (~28433-28440) asks; it may be empty."""
+    goods = config.payload[PCB_GOODS]
+    body: Json = {
+        "plateType": goods["plateType"],
+        "cuprumThickness": goods["cuprumThickness"],
+        "insideCuprumThickness": goods["insideCuprumThickness"],
+        "stencilLayer": goods["stencilLayer"],
+        "stencilPly": limits.js_number(goods["stencilPly"]),
+        # delaminationChecked (~26774), which the CLI does not offer.
+        "delamination": False,
+    }
+    what = "stackup list"
+    # The form takes a null list as empty.
+    entries = _field(
+        client.api_post(_STACKUP_LIST_PATH, body, host=CART_HOST), "data", what
+    )
+    if entries is None:
+        return ()
+    if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
+        raise JlcpcbAPIError(f"{what} carries no data list")
+    return tuple(_stackup(entry, what) for entry in entries if isinstance(entry, dict))
+
+
+def _stackup(entry: Json, what: str) -> limits.Stackup:
+    unsupported = entry.get("unsupportedPlateBrandTagList") or []
+    if not isinstance(unsupported, list) or any(
+        not isinstance(u, dict) for u in unsupported
+    ):
+        raise JlcpcbAPIError(f"{what} carries no unsupportedPlateBrandTagList list")
+    return limits.Stackup(
+        name=_text(entry, "showName", what),
+        code=_text(entry, "impedanceTemplateCode", what),
+        lamination=int(_number(entry, "laminationType", what)),
+        unsupported=tuple(
+            (_text(u, "brandName", what), _text(u, "tagValue", what))
+            for u in unsupported
+            if isinstance(u, dict)
+        ),
+    )
+
+
 def _optional_text(data: Json, key: str, what: str) -> str:
     """Text the form reads null-safely, null as ""."""
     value = data.get(key)
@@ -1384,6 +1445,7 @@ def _layer_sequence(detection: Json, config: ProjectConfig) -> list[str]:
 def _draft_form(
     config: ProjectConfig,
     services: Sequence[_Service],
+    stackup: limits.Stackup | None,
     upload: Json,
     detection: Json,
     rails: limits.Rails,
@@ -1393,8 +1455,9 @@ def _draft_form(
 ) -> Json:
     """The form state ``temp/pcbGoods/add`` takes, as the mapping above says,
     with the values the order forced in place of the defaults they replace,
-    the material list's entry of the config's material, and the services
-    JLCPCB's list gives for the options and the material."""
+    the material list's entry of the config's material, the stackup list's
+    entry of its stackup, and the services JLCPCB's list gives for the
+    options and the material."""
     options = {**config.options, **forced}
     payload = encode_values(forced, options)
     form = _template(_DRAFT_TEMPLATE)
@@ -1419,6 +1482,8 @@ def _draft_form(
     goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
     goods.update(config.payload[PCB_GOODS] | payload[PCB_GOODS])
     goods["orderPlateBrandName"] = material.brand
+    if stackup:
+        goods["impedanceTemplateCode"] = stackup.code
     goods[_ACTIVE] = _active_options(services, sent)
     goods[_LAYER_SEQUENCE] = [*sequence]
     _object(form, SMT_GOODS, _DRAFT_TEMPLATE).update(
@@ -1890,6 +1955,12 @@ def _read_back(
         f"{path}: JLCPCB stores a service the draft did not send"
         for path in check.unsent
     ]
+    code = f"{PCB_GOODS}.{_STACKUP_CODE}"
+    if sent[PCB_GOODS].get(_STACKUP_CODE) and fields.get(code) is None:
+        report["warnings"].append(
+            f"{code}: JLCPCB's read-back returns the stackup code null, so "
+            "pcb.layer_stackup could not be checked"
+        )
     sequence = f"{PCB_GOODS}.{_LAYER_SEQUENCE}"
     if sent[PCB_GOODS].get(_LAYER_SEQUENCE) and fields.get(sequence) is None:
         report["warnings"].append(
@@ -1926,6 +1997,9 @@ def _option_reads(options: Selection) -> dict[str, list[str]]:
         ]
     for code, key in _service_keys(options).items():
         reads[key].append(f"{SERVICES}.{code}")
+    # The submission writes the stackup's code.
+    if "pcb.layer_stackup" in options:
+        reads["pcb.layer_stackup"].append(f"{PCB_GOODS}.{_STACKUP_CODE}")
     return reads
 
 
