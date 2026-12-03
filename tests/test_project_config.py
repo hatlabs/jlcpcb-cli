@@ -1028,6 +1028,49 @@ class TestImpedanceControl:
 
         assert services["ITR"] == ["Yes"]
 
+    def test_ten_percent_confirms_the_production_file_by_default(self, tmp_path):
+        # efabb handleClickImpedanceControl (~35880-35887): ±10% sets Confirm
+        # Production file Yes with "Do not confirm automatically" ticked.
+        config = _specified(impedance_control=_TEN_PERCENT)
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload[_SERVICES]["CPF"] == ["Yes"]
+        assert loaded.payload["pcbGoods"]["autoConfirmProductionFile"] == 0
+        assert loaded.options["pcb.confirm_production_file"] is True
+        assert loaded.options["pcb.production_file_auto_confirm"] is False
+        assert {
+            "pcb.confirm_production_file",
+            "pcb.production_file_auto_confirm",
+        } <= set(loaded.defaulted)
+
+    def test_ten_percent_keeps_a_stated_production_file(self, tmp_path):
+        # efabb ~41402: the Confirm Production file buttons stay enabled.
+        config = _specified(
+            impedance_control=_TEN_PERCENT, confirm_production_file=False
+        )
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload[_SERVICES]["CPF"] == ["No"]
+        assert loaded.payload["pcbGoods"]["autoConfirmProductionFile"] is None
+
+    def test_ten_percent_keeps_a_stated_automatic_confirmation(self, tmp_path):
+        config = _specified(
+            impedance_control=_TEN_PERCENT, production_file_auto_confirm=True
+        )
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload[_SERVICES]["CPF"] == ["Yes"]
+        assert loaded.payload["pcbGoods"]["autoConfirmProductionFile"] == 1
+
+    def test_no_requirement_keeps_the_production_file_defaults(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _specified()))
+
+        assert loaded.payload[_SERVICES]["CPF"] == ["No"]
+        assert loaded.payload["pcbGoods"]["autoConfirmProductionFile"] is None
+
     @pytest.mark.parametrize("report", [True, False])
     def test_report_applies_only_with_ten_percent(self, tmp_path, report):
         config = _specified(impedance_test_report=report)
