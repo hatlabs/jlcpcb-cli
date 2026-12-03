@@ -1071,6 +1071,28 @@ class TestImpedanceControl:
         assert loaded.payload[_SERVICES]["CPF"] == ["No"]
         assert loaded.payload["pcbGoods"]["autoConfirmProductionFile"] is None
 
+    def test_ten_percent_is_not_offered_on_the_no_requirement_stackup(
+        self, tmp_path
+    ):
+        config = _specified(
+            impedance_control=_TEN_PERCENT, layer_stackup="No requirement"
+        )
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.impedance_control: "{_TEN_PERCENT}" is not offered with '
+            'pcb.layer_stackup "No requirement"; set "No requirement" or name '
+            "another stackup"
+        ]
+
+    def test_no_requirement_is_offered_on_the_no_requirement_stackup(
+        self, tmp_path
+    ):
+        config = _specified(layer_stackup="No requirement")
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.options["pcb.impedance_control"] == "No requirement"
+
     @pytest.mark.parametrize("report", [True, False])
     def test_report_applies_only_with_ten_percent(self, tmp_path, report):
         config = _specified(impedance_test_report=report)
