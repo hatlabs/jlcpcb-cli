@@ -17,7 +17,7 @@ import json
 import re
 import time
 import urllib.parse
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -389,7 +389,7 @@ def submit(
         functools.partial(
             _draft_form, config, answers.services, upload, detection, rails, sequence
         ),
-        answers.services,
+        answers,
         rails.ordered,
     )
     options = config.options | forced
@@ -704,6 +704,9 @@ class _ServiceOption:
     # configOptionShow, the English label the form shows.
     label: str
     default: bool
+    # The order types it is offered for, as text: "batch"; None for every
+    # order type.
+    order_types: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -737,12 +740,22 @@ def _service_list(client: WebClient) -> tuple[_Service, ...]:
                     name=_text(option, "configOptionName", what),
                     label=_text(option, "configOptionShow", what),
                     default=_flag(option, "defaultOption", what),
+                    order_types=_order_types(option, what),
                 )
                 for option in _items(service, "configOptionListVos", what)
             ),
         )
         for service in _items(response, "data", what)
     )
+
+
+def _order_types(option: Json, what: str) -> str | None:
+    """An option's orderType, which efabb reads as text and takes as no
+    limit when it is missing or empty (~43826)."""
+    order_types = option.get("orderType")
+    if order_types is not None and not isinstance(order_types, str):
+        raise JlcpcbAPIError(f"{what} carries no orderType text: {order_types!r}")
+    return order_types or None
 
 
 def _fr4(services: Sequence[_Service]) -> dict[str, _Service]:
@@ -959,6 +972,7 @@ def _check_after_detection(
         + limits.board_size_problems(answers.order, answers.copper, ordered, size, s)
         + limits.economic_problems(answers.economic, answers.form, s, ordered)
         + limits.order_limit_problems(check, s)
+        + limits.outline_problems(ordered, s)
     )
     if problems:
         raise _refused(config, problems)
@@ -1449,7 +1463,7 @@ def _settled_quote(
     client: WebClient,
     config: ProjectConfig,
     draft_form: Callable[[Mapping[str, ConfigValue]], Json],
-    services: Sequence[_Service],
+    answers: _Answers,
     ordered: limits.Size,
 ) -> tuple[Json, _Quote, dict[str, ConfigValue]]:
     """Quote the draft request until the values the quote's order type
@@ -1462,16 +1476,20 @@ def _settled_quote(
     """
     forced: dict[str, ConfigValue] = {}
     form = draft_form(forced)
-    request = _quote_request(form, services)
+    request = _quote_request(form, answers.services)
     quoted: list[tuple[str, dict[str, ConfigValue]]] = []
     for _ in range(_QUOTES):
         quote = _quote(client, request)
         forced = limits.order_forced(
-            quote.order_type, ordered, config.options, config.defaulted
+            quote.order_type,
+            ordered,
+            answers.report_minimum,
+            config.options,
+            config.defaulted,
         )
         quoted.append((quote.order_type, forced))
         form = draft_form(forced)
-        again = _quote_request(form, services)
+        again = _quote_request(form, answers.services)
         if again == request:
             return form, quote, forced
         request = again
@@ -1507,9 +1525,58 @@ def _check_order_type(
         + limits.thickness_problems(offered, answers.order, options, order_type)
         + limits.economic_design_problems(order_type, options)
         + limits.fixture_area_problems(order_type, ordered, answers.rack_area, options)
+        + limits.order_service_problems(
+            order_type, ordered, answers.report_minimum, options
+        )
     )
+    # A key a check above names is not named again for its option's
+    # orderType, as the list limits Superb Quality to batch orders.
+    named = {problem.split(":", 1)[0] for problem in problems}
+    problems += _listed_order_type_problems(config, answers.services, order_type, named)
     if problems:
         raise _refused(config, problems)
+
+
+def _listed_order_type_problems(
+    config: ProjectConfig,
+    services: Sequence[_Service],
+    order_type: str,
+    named: Collection[str],
+) -> list[str]:
+    """Stated service options against the order types the service list
+    offers each option for: efabb disables an option whose orderType text
+    does not include the quote's (~43826), as JavaScript's includes on text
+    does. A key in ``named`` is left to the check that named it."""
+    keys = _service_keys(config.options)
+    problems: list[str] = []
+    for service in _fr4(services).values():
+        key = keys.get(service.code)
+        labels = config.payload[SERVICES].get(service.code)
+        if key is None or key in config.defaulted or key in named:
+            continue
+        offered = [
+            option
+            for option in service.options
+            if option.order_types is None or order_type in option.order_types
+        ]
+        for option in service.options:
+            if option in offered or not isinstance(labels, list):
+                continue
+            if option.label not in labels:
+                continue
+            only = (
+                f"is offered only for {_show(option.order_types)} orders, and "
+                f"JLCPCB quotes this one as {_show(order_type)}"
+            )
+            if isinstance(config.options[key], tuple):
+                problems.append(f"{key}: {_show(option.label)} {only}; remove it")
+                continue
+            values = [service_value(key, o.label) for o in offered]
+            choices = ", ".join(_show(v) for v in values if v is not None)
+            problems.append(
+                f"{key}: {_show(config.options[key])} {only}; choose one of: {choices}"
+            )
+    return problems
 
 
 def _take_quote(form: Json, quote: _Quote) -> None:

@@ -18,11 +18,15 @@ from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import StrEnum
 
 from jlcpcb_cli.core.form_options import (
+    ELECTRICAL_REPORT,
+    NICKEL_REPORT,
     ConfigValue,
     JsonValue,
     Selection,
+    chosen_reports,
     number,
     outer_copper_weights,
+    remove_reports,
     ruled_out_by,
     whole,
 )
@@ -829,15 +833,128 @@ def _test_to_set(order_type: str, ordered: Size, s: Selection) -> str:
     )
 
 
+def _no_test_left(order_type: str, ordered: Size, s: Selection) -> list[str]:
+    """Where the config's other options rule out every test the form leaves
+    the quoted order, a problem for each option that rules some out;
+    otherwise none."""
+    left = [
+        t
+        for t in _test_buttons(order_type, ordered, s)
+        if _test_allowed(t, order_type, ordered, s)
+    ]
+    ruling: dict[str, list[str]] = {}
+    for test in left:
+        keys = _ruled_out_by(test, s)
+        if not keys:
+            return []
+        for key in keys:
+            ruling.setdefault(key, []).append(test)
+    problems: list[str] = []
+    for key, tests in ruling.items():
+        named = " and ".join(_quoted(t) for t in tests)
+        if tests == left:
+            only = "test" if len(tests) == 1 else "tests"
+            named += f", the only electrical {only} the form leaves this order"
+        else:
+            named += ", which the form leaves this order"
+        # Of the reports, the Electrical Test Report alone rules out a test.
+        if key == _REPORT_KEY:
+            problems.append(
+                f"{key}: {_quoted(ELECTRICAL_REPORT)} rules out {named}; remove it"
+            )
+        else:
+            problems.append(
+                f"{key}: {_value(key, s)} rules out {named}; choose another"
+            )
+    return problems
+
+
+# efabb hi (~25907-25937), the form's minSizePPBP: a side of the size
+# ordered under this many mm disables Paper between PCBs "Yes" (~43825) and
+# Superb Quality (~35446-35447), which the form also switches off
+# (~28998-29012), the Precision outline (~41323-41324) and the ionic report
+# (~26994-26998).
+_SMALL_SIDE = 50
+_QUALITY_KEY = "pcb.appearance_quality"
+_PAPER_KEY = "pcb.paper_between_pcbs"
+_REPORT_KEY = "pcb.inspection_report"
+_SUPERB = "Superb Quality"
+_STANDARD_QUALITY = "IPC Class 2 Standard"
+_PRECISION = "±0.1mm(Precision)"
+_RELIABILITY_REPORT = "Reliability Test Report"
+_IONIC_REPORT = "Ionic Contamination Test Report"
+# efabb Ki() (~26966-27000): an order of fewer boards than the server's
+# inspection report minimum is offered no Reliability Test Report at 1
+# layer, and none of these from 2 layers.
+_FEW_BOARDS_REPORTS = (
+    _RELIABILITY_REPORT,
+    "Microsection Analysis Report",
+    NICKEL_REPORT,
+    "SEM Inspection Report",
+    _IONIC_REPORT,
+)
+
+
+def _small_board(ordered: Size) -> str:
+    return f"for boards with a side under {_SMALL_SIDE} mm; the board is {ordered}"
+
+
+def _paper_ruled_out(order_type: str, ordered: Size) -> str | None:
+    """Why the form offers neither Superb Quality nor Paper between PCBs
+    "Yes" on the quoted order, or None.
+
+    On the CLI's PCBA orders of FR-4 efabb disables both on an example
+    order (~43814-43832); the order type watcher also switches Superb
+    Quality off where its option's orderType excludes the quote's
+    (~29318-29340). Without the Paper between PCBs gate a batch order
+    disables them too, which stage B checks.
+    """
+    if order_type == EXAMPLE:
+        return f'when JLCPCB quotes the order as "{EXAMPLE}"'
+    if ordered.shorter < _SMALL_SIDE:
+        return _small_board(ordered)
+    return None
+
+
+def _unoffered_reports(
+    ordered: Size, report_minimum: float | None, s: Selection
+) -> dict[str, str]:
+    """Each chosen inspection report efabb Ki() (~26966-27000) does not
+    offer the order, with why. ``report_minimum`` is the server's; Ki()
+    applies none when it is missing or 0."""
+    quantity = whole(s, "pcb.quantity")
+    few = (
+        (_RELIABILITY_REPORT,) if whole(s, "pcb.layers") == 1 else _FEW_BOARDS_REPORTS
+    )
+    unoffered: dict[str, str] = {}
+    for report in chosen_reports(s):
+        if report_minimum and quantity < report_minimum and report in few:
+            unoffered[report] = (
+                f"for fewer than {report_minimum:g} boards; pcb.quantity is "
+                f"{quantity}"
+            )
+        elif report == _IONIC_REPORT and ordered.shorter < _SMALL_SIDE:
+            unoffered[report] = _small_board(ordered)
+    return unoffered
+
+
 def order_forced(
-    order_type: str, ordered: Size, s: Selection, left_out: Collection[str]
+    order_type: str,
+    ordered: Size,
+    report_minimum: float | None,
+    s: Selection,
+    left_out: Collection[str],
 ) -> dict[str, ConfigValue]:
     """The values the quoted order forces on the options the config left
     out, where they differ from the defaults ``s`` holds.
 
     Below 4 layers a left-out test takes the test _left_out_test gives. A
     forced test the config's other options rule out is left for
-    electrical_test_problems to name.
+    electrical_test_problems to name. Superb Quality and Paper between
+    PCBs "Yes" are switched off where the order rules them out, and the
+    inspection reports the order is not offered are dropped; a left-out
+    key holds such a value only where JLCPCB's default differs from the
+    CLI's.
     ``ordered`` is the size the draft orders, which the form judges.
     """
     forced: dict[str, ConfigValue] = {}
@@ -845,7 +962,51 @@ def order_forced(
         test = _left_out_test(order_type, ordered, s)
         if test != s[_TEST_KEY] and not _ruled_out_by(test, s):
             forced[_TEST_KEY] = test
+    if _paper_ruled_out(order_type, ordered) is not None:
+        if _QUALITY_KEY in left_out and s[_QUALITY_KEY] == _SUPERB:
+            forced[_QUALITY_KEY] = _STANDARD_QUALITY
+        if _PAPER_KEY in left_out and s[_PAPER_KEY] is True:
+            forced[_PAPER_KEY] = False
+    if _REPORT_KEY in left_out:
+        unoffered = _unoffered_reports(ordered, report_minimum, s)
+        if unoffered:
+            kept = tuple(r for r in chosen_reports(s) if r not in unoffered)
+            forced[_REPORT_KEY] = kept
     return forced
+
+
+def order_service_problems(
+    order_type: str, ordered: Size, report_minimum: float | None, s: Selection
+) -> list[str]:
+    """Superb Quality, Paper between PCBs and the inspection reports
+    against what the form offers the quoted order of this size and
+    quantity."""
+    problems: list[str] = []
+    paper = _paper_ruled_out(order_type, ordered)
+    if paper is not None and s[_QUALITY_KEY] == _SUPERB:
+        problems.append(
+            f"{_QUALITY_KEY}: {_quoted(_SUPERB)} is not offered {paper}; set "
+            f"{_quoted(_STANDARD_QUALITY)}"
+        )
+    if paper is not None and s[_PAPER_KEY] is True:
+        problems.append(f"{_PAPER_KEY}: true is not offered {paper}; set false")
+    by_why: dict[str, list[str]] = {}
+    for report, why in _unoffered_reports(ordered, report_minimum, s).items():
+        by_why.setdefault(why, []).append(report)
+    problems += [remove_reports(reports, why) for why, reports in by_why.items()]
+    return problems
+
+
+def outline_problems(ordered: Size, s: Selection) -> list[str]:
+    """The Precision outline against the size ordered, as efabb disables
+    its button on a board with a side under 50 mm (~41323-41324)."""
+    precision = s.get("pcb.board_outline_tolerance") == _PRECISION
+    if precision and ordered.shorter < _SMALL_SIDE:
+        return [
+            f"pcb.board_outline_tolerance: {_quoted(_PRECISION)} is not offered "
+            f'{_small_board(ordered)}; set "±0.2mm(Regular)"'
+        ]
+    return []
 
 
 def electrical_test_problems(order_type: str, ordered: Size, s: Selection) -> list[str]:
@@ -865,7 +1026,7 @@ def electrical_test_problems(order_type: str, ordered: Size, s: Selection) -> li
         or _test_allowed(test, order_type, ordered, s)
     ):
         return []
-    return [
+    return _no_test_left(order_type, ordered, s) or [
         f"pcb.electrical_test: {_quoted(str(test))} is not offered "
         f"{buttons[str(test)]}; {_test_to_set(order_type, ordered, s)}"
     ]
@@ -913,14 +1074,14 @@ def fixture_area_problems(
     instead = _test_to_set(order_type, ordered, s)
     fixture = f"pcb.electrical_test: {_quoted(_TEST_FIXTURE)} needs"
     if order_type != BATCH:
-        return [
+        return _no_test_left(order_type, ordered, s) or [
             f'{fixture} a {BATCH} order, and JLCPCB quotes this one as "{order_type}"; '
             f"{instead}"
         ]
     area, quantity = _board_area(ordered), whole(s, "pcb.quantity")
     if area * quantity > rack_area:
         return []
-    return [
+    return _no_test_left(order_type, ordered, s) or [
         f"{fixture} the board area times pcb.quantity above JLCPCB's test rack "
         f"area of {rack_area:g} m²; the order has {area:g} m² x {quantity} = "
         f"{area * quantity:g} m²; {instead}"

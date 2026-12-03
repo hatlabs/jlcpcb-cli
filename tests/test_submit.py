@@ -2894,7 +2894,8 @@ class TestServerConfig:
         client, config = _clean_run(tmp_path)
         client.responses[_SERVER_CONFIG]["data"][key] = "many"
 
-        with pytest.raises(JlcpcbAPIError, match=f"server config carries no number in {key}"):
+        named = f"server config carries no number in {key}"
+        with pytest.raises(JlcpcbAPIError, match=named):
             submit.submit(client, config)
 
         assert _UPLOAD_GERBER not in client.paths()
@@ -4057,6 +4058,29 @@ class TestElectricalTestByOrder:
         ) in message
         assert client.paths().count(_QUOTE) == 1
 
+    def test_electrical_test_report_on_a_small_two_layer_batch_order_fails(
+        self, tmp_path
+    ):
+        # The report rules out Random Test, the only test the order leaves.
+        client, config = _two_layer_run(
+            tmp_path,
+            _SMALL,
+            _TWO_LAYERS.replace(
+                "gold_fingers = false\n",
+                'gold_fingers = false\ninspection_report = ["Electrical Test Report"]\n',
+            ),
+        )
+        _quoted(client, "batch")
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            'pcb.inspection_report: "Electrical Test Report" rules out '
+            f'"{_RANDOM}", the only electrical test the form leaves this order; '
+            "remove it"
+        ) in message
+        assert "pcb.electrical_test" not in message
+
     @pytest.mark.parametrize("size", [(20.0, 20.0), _HALSPA_SIZE])
     def test_fully_test_stated_on_a_two_layer_batch_order_of_20_mm_stays(
         self, tmp_path, size
@@ -4329,6 +4353,228 @@ class TestEconomicByOrderType:
         assert submit.submit(client, config).ready
 
 
+# A board with a side under the 50 mm from which efabb offers Superb
+# Quality, Paper between PCBs, Precision outline and the ionic report
+# (~25907-25937, ~35519-35524, ~27136).
+_UNDER_50_MM = (60.0, 40.0)
+_UNDER_50_MM_BOARD = "for boards with a side under 50 mm; the board is 60 x 40 mm"
+
+
+_BLANK_BOX = _CONFIG.replace(_NO_PAPER, f'{_NO_PAPER}package_box = "Blank box"\n')
+
+
+def _reporting(*reports: str) -> str:
+    listed = ", ".join(f'"{report}"' for report in reports)
+    return _CONFIG.replace(_NO_PAPER, f"{_NO_PAPER}inspection_report = [{listed}]\n")
+
+
+def _report_minimum(client: FakeClient, minimum: str) -> None:
+    client.responses[_SERVER_CONFIG]["data"][_REPORT_MINIMUM_KEY] = minimum
+
+
+def _sent_reports(client: FakeClient) -> list[str]:
+    return [label for code, _, label in _sent(client) if code == "IR"]
+
+
+class TestServicesByOrder:
+    def test_superb_quality_stated_on_an_example_order_fails(self, tmp_path):
+        client, config = _limited_run(tmp_path, _SUPERB)
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            '\n  pcb.appearance_quality: "Superb Quality" is not offered when '
+            'JLCPCB quotes the order as "example"; set "IPC Class 2 Standard"'
+        ) in message
+        assert (
+            "\n  pcb.paper_between_pcbs: true is not offered when JLCPCB quotes "
+            'the order as "example"; set false'
+        ) in message
+        # The service list's batch-only Superb Quality is named once.
+        assert message.count("pcb.appearance_quality:") == 1
+
+    def test_superb_quality_stated_on_a_batch_order_is_sent(self, tmp_path):
+        client, config = _limited_run(tmp_path, _SUPERB)
+        _store(client, "AQ", "Superb Quality")
+        _store(client, "PPBP", "Yes")
+        _quoted(client, "batch")
+
+        assert submit.submit(client, config).ready
+        sent = _sent_services(client)
+        assert sent["AQ"]["configOptionShow"] == "Superb Quality"
+        assert sent["PPBP"]["configOptionShow"] == "Yes"
+
+    def test_superb_quality_stated_on_a_board_under_50_mm_fails(self, tmp_path):
+        client, config = _limited_run(tmp_path, _SUPERB)
+        _detected_as(client, *_UNDER_50_MM)
+        _quoted(client, "batch")
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            '\n  pcb.appearance_quality: "Superb Quality" is not offered '
+            f'{_UNDER_50_MM_BOARD}; set "IPC Class 2 Standard"'
+        ) in message
+        assert (
+            "\n  pcb.paper_between_pcbs: true is not offered "
+            f"{_UNDER_50_MM_BOARD}; set false"
+        ) in message
+
+    def test_left_out_superb_quality_is_forced_off_on_an_example_order(
+        self, tmp_path
+    ):
+        # JLCPCB's defaults: Superb Quality and the paper it needs.
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "AQ", "Superb Quality")
+        _make_default(client, "PPBP", "Yes")
+        _quoted(client, "example", "example")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert client.paths().count(_QUOTE) == 2
+        assert result.report["forcedOptions"] == {
+            "pcb.appearance_quality": "IPC Class 2 Standard",
+            "pcb.paper_between_pcbs": False,
+        }
+        assert "pcb.appearance_quality" not in result.report["defaultedOptions"]
+        sent = _sent_services(client)
+        assert sent["AQ"]["configOptionShow"] == "IPC Class 2 Standard"
+        assert sent["PPBP"]["configOptionShow"] == "No"
+
+    def test_left_out_superb_quality_is_forced_off_on_a_board_under_50_mm(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(tmp_path, _UNDER_50_MM, testProduct="1")
+        _make_default(client, "AQ", "Superb Quality")
+        _make_default(client, "PPBP", "Yes")
+        _quoted(client, "batch", "batch")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {
+            "pcb.electrical_test": _RANDOM,
+            "pcb.appearance_quality": "IPC Class 2 Standard",
+            "pcb.paper_between_pcbs": False,
+        }
+
+    def test_reports_at_the_server_minimum_are_sent(self, tmp_path):
+        reports = ("Final Inspection Report", "Microsection Analysis Report")
+        client, config = _limited_run(tmp_path, _reporting(*reports))
+        _report_minimum(client, "5")
+        _store(client, "IR", *reports)
+
+        assert submit.submit(client, config).ready
+        assert _sent_reports(client) == list(reports)
+
+    def test_report_below_the_server_minimum_fails_naming_the_quantity(
+        self, tmp_path
+    ):
+        client, config = _limited_run(
+            tmp_path,
+            _reporting("Final Inspection Report", "Microsection Analysis Report"),
+        )
+        _report_minimum(client, "6")
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            '\n  pcb.inspection_report: "Microsection Analysis Report" is not '
+            "offered for fewer than 6 boards; pcb.quantity is 5; remove it"
+        ) in message
+
+    @pytest.mark.parametrize("minimum", ["", "0"])
+    def test_reports_without_a_server_minimum_are_sent(self, tmp_path, minimum):
+        client, config = _limited_run(
+            tmp_path, _reporting("Microsection Analysis Report")
+        )
+        _report_minimum(client, minimum)
+        _store(client, "IR", "Microsection Analysis Report")
+
+        assert submit.submit(client, config).ready
+
+    def test_ionic_report_on_a_board_under_50_mm_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _reporting("Ionic Contamination Test Report")
+        )
+        _report_minimum(client, "")
+        _detected_as(client, *_UNDER_50_MM)
+
+        assert (
+            '\n  pcb.inspection_report: "Ionic Contamination Test Report" is not '
+            f"offered {_UNDER_50_MM_BOARD}; remove it"
+        ) in _refused_before_draft(client, config)
+
+    def test_left_out_reports_the_quantity_rules_out_are_forced_off(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "IR", "Microsection Analysis Report")
+        _report_minimum(client, "6")
+        _quoted(client, "example", "example")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {"pcb.inspection_report": []}
+        assert _sent_reports(client) == ["No"]
+
+    def test_precision_outline_on_a_board_under_50_mm_fails_before_the_quote(
+        self, tmp_path
+    ):
+        client, config = _limited_run(
+            tmp_path, _CONFIG.replace('"±0.2mm(Regular)"', '"±0.1mm(Precision)"')
+        )
+        _detected_as(client, *_UNDER_50_MM)
+
+        assert (
+            '\n  pcb.board_outline_tolerance: "±0.1mm(Precision)" is not offered '
+            f'{_UNDER_50_MM_BOARD}; set "±0.2mm(Regular)"'
+        ) in _refused_before_draft(client, config)
+        assert _QUOTE not in client.paths()
+
+    def test_option_the_list_offers_other_orders_fails(self, tmp_path):
+        client, config = _limited_run(tmp_path, _BLANK_BOX)
+        _listed_option(client, "PK_BOX", "Blank box")["orderType"] = "batch"
+
+        assert (
+            '\n  pcb.package_box: "Blank box" is offered only for "batch" orders, '
+            'and JLCPCB quotes this one as "example"; choose one of: "With JLCPCB '
+            'logo"'
+        ) in _refused_before_draft(client, config)
+
+    def test_option_whose_order_types_include_the_quotes_is_sent(self, tmp_path):
+        client, config = _limited_run(tmp_path, _BLANK_BOX)
+        _listed_option(client, "PK_BOX", "Blank box")["orderType"] = "batch,example"
+        _store(client, "PK_BOX", "Blank box")
+
+        assert submit.submit(client, config).ready
+
+    def test_report_the_list_offers_other_orders_fails(self, tmp_path):
+        client, config = _limited_run(tmp_path, _reporting("Final Inspection Report"))
+        _listed_option(client, "IR", "Final Inspection Report")["orderType"] = "batch"
+
+        assert (
+            '\n  pcb.inspection_report: "Final Inspection Report" is offered only '
+            'for "batch" orders, and JLCPCB quotes this one as "example"; remove it'
+        ) in _refused_before_draft(client, config)
+
+    def test_left_out_option_the_list_offers_other_orders_is_sent(self, tmp_path):
+        # The form sends the list's default whatever its orderType.
+        client, config = _clean_run(tmp_path)
+        _listed_option(client, "PK_BOX", "With JLCPCB logo")["orderType"] = "batch"
+
+        assert submit.submit(client, config).ready
+
+    def test_option_order_type_of_another_shape_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _listed_option(client, "PK_BOX", "Blank box")["orderType"] = ["batch"]
+
+        with pytest.raises(JlcpcbAPIError, match="service list carries no orderType"):
+            submit.submit(client, config)
+
+
 _STATING_FIXTURE = 'gold_fingers = false\nelectrical_test = "E-Test Fixture"\n'
 _TEST_FIXTURE = _CONFIG.replace("gold_fingers = false\n", _STATING_FIXTURE)
 
@@ -4422,6 +4668,26 @@ class TestTestFixture:
         _quoted(client, "batch")
 
         assert f'm²; set "{_RANDOM}"' in _refused_before_draft(client, config)
+
+    def test_small_two_layer_order_is_told_the_report_that_rules_out_its_test(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(
+            tmp_path,
+            _SMALL,
+            _TWO_LAYERS.replace(
+                "gold_fingers = false\n",
+                f'{_STATING_FIXTURE}inspection_report = ["Electrical Test Report"]\n',
+            ),
+        )
+        _test_rack(client)
+        _quoted(client, "batch")
+
+        assert (
+            'pcb.inspection_report: "Electrical Test Report" rules out '
+            f'"{_RANDOM}", the only electrical test the form leaves this order; '
+            "remove it"
+        ) in _refused_before_draft(client, config)
 
     def test_one_layer_order_of_20_mm_is_told_the_default_it_keeps(self, tmp_path):
         # The form leaves Not Test at 1 layer, but a left-out test keeps
