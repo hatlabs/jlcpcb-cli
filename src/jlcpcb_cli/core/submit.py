@@ -122,6 +122,9 @@ _NO_BARCODE, _NOT_ADDED = "N2B", "不增加"
 # The services the draft leaves out with a warning when JLCPCB's list lacks
 # them: those it sends at "No", or "不增加".
 _SENT_AT_NO = UNKEYED_SERVICES | {_NO_BARCODE}
+# The services efabb's form marks active only for a 2D barcode mark.
+_MARKED_ONLY = ("N2B", "QRCPT", "2DBS")
+_ACTIVE = "advancedOptionsActive"
 # efabb's lists take a service whose plateType text contains the form's
 # plateType (~28977, ~32703), 1 for FR-4.
 _FR4 = "1"
@@ -614,8 +617,22 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     restricted = limits.copper_restriction_applies(s) and _copper_restricted(client)
     economic = _economic_list(client) if s["pcba.type"] == "Economic" else ()
     rack_area = _test_rack_area(client) if limits.fixture_chosen(s) else None
+    services = _service_list(client)
+    defaults, problems = _listed_defaults(config, services)
+    chosen = _with_defaults(config, defaults).payload[SERVICES]
     template = _template(_DRAFT_TEMPLATE)
-    form = _object(template, PCB_GOODS, _DRAFT_TEMPLATE) | config.payload[PCB_GOODS]
+    kept = _items(template, SERVICES, _DRAFT_TEMPLATE)
+    sent, warnings, unmatched = _sent_services(
+        services, chosen, kept, _service_keys(config.options)
+    )
+    _check_services(problems + unmatched)
+    # The limits judge the form the draft sends, its services' options
+    # among them.
+    form = (
+        _object(template, PCB_GOODS, _DRAFT_TEMPLATE)
+        | config.payload[PCB_GOODS]
+        | {_ACTIVE: _active_options(services, sent)}
+    )
     problems = (
         limits.thickness_problems(
             _offered_thicknesses(thicknesses, config, limits.EXAMPLE), order, s
@@ -630,13 +647,6 @@ def _check_before_upload(client: WebClient, config: ProjectConfig) -> _Answers:
     )
     if problems:
         raise _refused(config, problems)
-    services = _service_list(client)
-    defaults, problems = _listed_defaults(config, services)
-    chosen = _with_defaults(config, defaults).payload[SERVICES]
-    kept = _items(template, SERVICES, _DRAFT_TEMPLATE)
-    keys = _service_keys(config.options)
-    _, warnings, unmatched = _sent_services(services, chosen, kept, keys)
-    _check_services(problems + unmatched)
     return _Answers(
         form=form,
         order=order,
@@ -844,6 +854,27 @@ def _sent_services(
         if options:
             sent.append(_Sent(service, tuple(options)))
     return sent, warnings, problems
+
+
+def _active_options(
+    services: Sequence[_Service], sent: Sequence[_Sent]
+) -> list[JsonValue]:
+    """The form's advancedOptionsActive, as efabb Dr() (~29735-29744) builds
+    it: the active options of every listed service, of every material.
+
+    The form starts each service at its default options (jr() ~29535), the
+    sent ones at the options sent. N2B, QRCPT and 2DBS start with none, as
+    es() (~30729) marks them only for a 2D barcode mark.
+    """
+    chosen = {s.service.code: s.options for s in sent}
+    return [
+        {"serviceConfigCode": service.code, "configOptionShow": option.label}
+        for service in services
+        if service.code not in _MARKED_ONLY
+        for option in chosen.get(
+            service.code, [o for o in service.options if o.default]
+        )
+    ]
 
 
 def _check_services(problems: Sequence[str]) -> None:
@@ -1210,6 +1241,7 @@ def _draft_form(
     ]
     goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
     goods.update(config.payload[PCB_GOODS] | payload[PCB_GOODS])
+    goods[_ACTIVE] = _active_options(services, sent)
     goods[_LAYER_SEQUENCE] = [*sequence]
     _object(form, SMT_GOODS, _DRAFT_TEMPLATE).update(
         config.payload[SMT_GOODS] | payload[SMT_GOODS] | _growth(rails)
