@@ -708,6 +708,13 @@ def _materials_for(client: FakeClient, layers: int) -> None:
         entry["stencilLayer"] = str(layers)
 
 
+def _on_tg155(client: FakeClient) -> None:
+    """Have JLCPCB store FR4 TG155, which a min via other than 0.3 mm
+    needs."""
+    client.responses[_READ_BACK]["data"]["pcbGoods"]["showTagValue"] = "FR4 TG155"
+    _store(client, "FT155", "FR-4 TG155")
+
+
 def _submit_error(client: FakeClient, config) -> submit.SubmitError:
     with pytest.raises(submit.SubmitError) as raised:
         submit.submit(client, config)
@@ -866,6 +873,7 @@ class TestCleanRun:
             _CONFIG.replace(
                 '"Industrial/Consumer electronics"', '"Medical"\nkelvin_test = true'
             )
+            .replace('"FR4 TG135"', '"FR4 TG155"')
             .replace(
                 'different_design = 1\ndelivery_format = "Single PCB"\n',
                 'different_design = 2\ndelivery_format = "Panel by Customer"\n'
@@ -887,6 +895,7 @@ class TestCleanRun:
         data = client.responses[_READ_BACK]["data"]
         data["pcbGoods"].update(
             orderProductType=3,
+            showTagValue="FR4 TG155",
             stencilNumber=2,
             customerSestencilType=2,
             adornPut="ENIG-RoHS",
@@ -902,6 +911,7 @@ class TestCleanRun:
         )
         _store(client, "OU_BO", "Accept")
         _store(client, "4WKT", "Yes")
+        _store(client, "FT155", "FR-4 TG155")
         # E-Test Fixture needs a batch order above the test rack area.
         _test_rack(client)
         _quoted(client, "batch")
@@ -2194,13 +2204,16 @@ class TestServiceList:
         client, config = _board_run(
             tmp_path,
             2,
-            _TWO_LAYERS.replace('"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"').replace(
+            _TWO_LAYERS.replace('"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"')
+            .replace('"FR4 TG135"', '"FR4 TG155"')
+            .replace(
                 "edge_plating = false\n",
                 "edge_plating = false\nkelvin_test = true\ninspection_report = "
                 '["Final Inspection Report", "SEM Inspection Report"]\n',
             ),
             insideCuprumThickness=None,
         )
+        _on_tg155(client)
         _store(client, "MVHC", "0.2mm/(0.3/0.35mm)")
         _store(client, "4WKT", "Yes")
         _store(client, "IR", "Final Inspection Report", "SEM Inspection Report")
@@ -2224,11 +2237,14 @@ class TestServiceList:
         client, config = _board_run(
             tmp_path,
             2,
-            _TWO_LAYERS.replace('"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"').replace(
+            _TWO_LAYERS.replace('"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"')
+            .replace('"FR4 TG135"', '"FR4 TG155"')
+            .replace(
                 "edge_plating = false\n", "edge_plating = false\nkelvin_test = true\n"
             ),
             insideCuprumThickness=None,
         )
+        _on_tg155(client)
         _store(client, "MVHC", "0.2mm/(0.3/0.35mm)")
         _store(client, "4WKT", "Yes")
 
@@ -2255,11 +2271,12 @@ class TestServiceList:
         client, config = _board_run(
             tmp_path,
             layers,
-            (_TWO_LAYERS if two_layers else _CONFIG).replace(
-                '"0.3mm/(0.4/0.45mm)"', f'"{via}"\nkelvin_test = true'
-            ),
+            (_TWO_LAYERS if two_layers else _CONFIG)
+            .replace('"0.3mm/(0.4/0.45mm)"', f'"{via}"\nkelvin_test = true')
+            .replace('"FR4 TG135"', '"FR4 TG155"'),
             **({"insideCuprumThickness": None} if two_layers else {}),
         )
+        _on_tg155(client)
         _store(client, "MVHC", via)
         _store(client, "4WKT", "Yes")
 
@@ -2655,7 +2672,10 @@ _PAPER = "edge_plating = false\npaper_between_pcbs = true\n"
 _SUPERB = _CONFIG.replace(
     _NO_PAPER, _PAPER + 'appearance_quality = "Superb Quality"\n'
 )
-_UL_MARKED = _CONFIG.replace('ul_marking = "No"', 'ul_marking = "Yes (Any Position)"')
+# UL marking needs a branded material.
+_UL_MARKED = _CONFIG.replace(
+    'ul_marking = "No"', 'ul_marking = "Yes (Any Position)"'
+).replace('"FR4 TG135"', '"KB6164 - TG135"')
 _REPORTED = _CONFIG.replace(
     _NO_PAPER, _NO_PAPER + 'inspection_report = ["Final Inspection Report"]\n'
 )
@@ -2851,6 +2871,10 @@ class TestAccountGates:
     def test_ul_marking_on_the_whitelist_is_sent(self, tmp_path):
         client, config = _limited_run(tmp_path, _UL_MARKED)
         _store(client, "UL", "Yes (Any Position)")
+        _store(client, "OR_BR", "KB")
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["showTagValue"] = (
+            "KB6164 - TG135"
+        )
 
         assert submit.submit(client, config).ready
         assert client.paths().count(_UL_GATE) == 1
@@ -3185,6 +3209,86 @@ class TestMaterialList:
             '["FR4-Standard TG 135-140"], stored as ["无要求"]; JLCPCB stored '
             '["TG155"]'
         ) in str(error)
+
+
+_MEDICAL = _CONFIG.replace(
+    '"Industrial/Consumer electronics"', '"Medical"\nkelvin_test = true'
+)
+_SMALL_VIA = _TWO_LAYERS.replace(
+    '"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"\nkelvin_test = true'
+)
+_TG155_HEAVY_COPPER = (
+    _TWO_LAYERS.replace("thickness = 1.6", "thickness = 2.0")
+    .replace("outer_copper_weight = 1", "outer_copper_weight = 3.5")
+    .replace('"Not Specified"', '"Conductive Adhesive"')
+    .replace('"FR4 TG135"', '"FR4 TG155"')
+)
+
+
+class TestMaterialRules:
+    def test_ul_marking_with_a_generic_material_fails_naming_the_branded_ones(
+        self, tmp_path
+    ):
+        client, config = _limited_run(
+            tmp_path, _UL_MARKED.replace('"KB6164 - TG135"', '"FR4 TG135"')
+        )
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcb.material_type: "FR4 TG135" is a generic material, which '
+            'pcb.ul_marking "Yes (Any Position)" rules out; choose one of: '
+            '"Nan Ya NP-140F", "KB6164 - TG135", "Nan Ya NP-155F", '
+            '"KB-6165 - TG155"'
+        ) in message
+
+    def test_medical_on_four_layers_needs_tg155_or_higher(self, tmp_path):
+        client, config = _limited_run(tmp_path, _MEDICAL)
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcb.material_type: "FR4 TG135" is below TG155, which '
+            'pcb.product_type "Medical" needs from 4 layers; choose one of: '
+            '"FR4 TG155", "Nan Ya NP-155F", "KB-6165 - TG155"'
+        ) in message
+
+    def test_medical_on_two_layers_takes_any_material(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            2,
+            _MEDICAL.replace("layers = 4", "layers = 2")
+            .replace("inner_copper_weight = 0.5\n", "")
+            .replace("specify_stackup = false\n", "")
+            .replace('press_fit_holes = "No"\n', ""),
+            insideCuprumThickness=None,
+            orderProductType=3,
+        )
+        _store(client, "4WKT", "Yes")
+
+        assert submit.submit(client, config).ready
+
+    def test_small_via_needs_tg155_or_tg170_on_two_layers(self, tmp_path):
+        client, config = _limited_run(tmp_path, _SMALL_VIA, layers=2)
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcb.material_type: "FR4 TG135" is not TG155 or TG170, which '
+            'pcb.min_via_hole "0.2mm/(0.3/0.35mm)" needs; choose one of: '
+            '"FR4 TG155", "Nan Ya NP-155F", "KB-6165 - TG155"'
+        ) in message
+
+    def test_tg155_on_a_two_layer_2_mm_board_of_heavy_copper_fails(self, tmp_path):
+        client, config = _limited_run(tmp_path, _TG155_HEAVY_COPPER, layers=2)
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcb.material_type: "FR4 TG155" is TG155, which is not offered '
+            "on 2-layer 2.0 mm boards with 3.5 oz outer copper; choose one of: "
+            '"FR4 TG135", "Nan Ya NP-140F", "KB6164 - TG135"'
+        ) in message
 
 
 def _stored_services(client: FakeClient) -> list[dict]:

@@ -11,6 +11,7 @@ Citations follow form_options: ``efabb`` is the form bundle
 """
 
 import json
+import math
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from enum import StrEnum
 from jlcpcb_cli.core.form_options import (
     ELECTRICAL_REPORT,
     NICKEL_REPORT,
+    STANDARD_VIA,
     ConfigValue,
     JsonValue,
     Selection,
@@ -1263,6 +1265,70 @@ def assembly_quantity_problems(max_boards: int | None, s: Selection) -> list[str
     return []
 
 
+# The material list's brand and tagValue of a generic material.
+_GENERIC = "无要求"
+# efabb material buttons (~38631): the tags a min via other than 0.3 mm
+# leaves enabled.
+_SMALL_VIA_TAGS = ("TG155", "TG170")
+# efabb tl() (~34195): the lowest glass transition temperature il(true)
+# keeps.
+_HIGH_TG = 155
+
+
+def _tg(tag: str) -> float:
+    """efabb's Number(tagValue.substring(2)): NaN for "无要求"."""
+    try:
+        return float(tag[2:])
+    except ValueError:
+        return math.nan
+
+
+def _ruled_out(material: Material, s: Selection) -> str | None:
+    """Why the form does not keep ``material`` with the config's other
+    options, or None when it does."""
+    layers, ul = whole(s, "pcb.layers"), s["pcb.ul_marking"]
+    via, product = s.get("pcb.min_via_hole", STANDARD_VIA), s["pcb.product_type"]
+    copper = number(s, "pcb.outer_copper_weight")
+    # efabb material buttons (~38618-38634): a generic material is disabled
+    # with UL Marking other than No, and nl() resets UL Marking when one is
+    # chosen (~34255).
+    if material.brand == _GENERIC and ul != "No":
+        return (
+            f"is a generic material, which pcb.ul_marking {_quoted(str(ul))} "
+            "rules out"
+        )
+    # The buttons (~38631): advancedOptionsDisabled1, which a min via other
+    # than 0.3 mm sets, leaves only TG155 and TG170 enabled.
+    if via != STANDARD_VIA and material.tag not in _SMALL_VIA_TAGS:
+        return (
+            f"is not TG155 or TG170, which pcb.min_via_hole {_quoted(str(via))} "
+            "needs"
+        )
+    # efabb Rs() (~31449-31483) runs Ia() from 4 layers for Aerospace and
+    # Medical, whose il(true) (~27689-27696, ~34259-34268) switches a
+    # material below TG155 to tl()'s first of TG155 or more.
+    if layers >= 4 and product in ("Aerospace", "Medical") and not (
+        _tg(material.tag) >= _HIGH_TG
+    ):
+        return (
+            f"is below TG155, which pcb.product_type {_quoted(str(product))} needs "
+            "from 4 layers"
+        )
+    # efabb isTg155CopperConflict (qn ~25673) disables TG155 on 2-layer
+    # 2.0 mm FR-4 with 2.5 oz or more (~38633).
+    if (
+        material.tag == "TG155"
+        and layers == 2
+        and number(s, "pcb.thickness") == 2.0
+        and copper >= _HEAVY_COPPER
+    ):
+        return (
+            "is TG155, which is not offered on 2-layer 2.0 mm boards with "
+            f"{copper:g} oz outer copper"
+        )
+    return None
+
+
 def chosen_material(materials: Sequence[Material], s: Selection) -> Material | None:
     """The list's entry of the config's material, as efabb (~34162) finds
     the form's by its showTagValue."""
@@ -1295,11 +1361,15 @@ def material_problems(
             "this board"
         ]
     label = _quoted(str(s["pcb.material_type"]))
-    offered = [m for m in materials if _quoted_brand(m, materials, s)]
+    offered = [
+        m
+        for m in materials
+        if _quoted_brand(m, materials, s) and _ruled_out(m, s) is None
+    ]
     choose = (
         "choose one of: " + ", ".join(_quoted(m.label) for m in offered)
         if offered
-        else "the form quotes none of the materials it lists"
+        else "JLCPCB lists no material that fits"
     )
     orders = "" if order_type == EXAMPLE else f' for "{order_type}" orders'
     chosen = chosen_material(materials, s)
@@ -1308,12 +1378,15 @@ def material_problems(
             f"pcb.material_type: JLCPCB's material list{orders} offers no "
             f"{label} for this board; {choose}"
         ]
-    if chosen not in offered:
+    if not _quoted_brand(chosen, materials, s):
         thickness, layers = number(s, "pcb.thickness"), whole(s, "pcb.layers")
         board = f"{thickness:.1f} mm {layers}-layer boards"
         return [
             f"pcb.material_type: JLCPCB lists {label}{orders}, but no material "
             f"of its brand for {board}, so the form does not quote it; {choose}"
         ]
+    why = _ruled_out(chosen, s)
+    if why:
+        return [f"pcb.material_type: {label} {why}; {choose}"]
     return []
 
