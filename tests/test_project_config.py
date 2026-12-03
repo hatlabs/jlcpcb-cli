@@ -57,6 +57,10 @@ _HALSPA: dict[str, Table] = {
         "quantity": 5,
         "fiducials": "Added by Customer",
         "confirm_parts_placement": False,
+        "solder_paste": "High temp.",
+        "conformal_coating": "No",
+        "special_stencil": "No",
+        "depanel": False,
     },
 }
 
@@ -123,6 +127,17 @@ _HALSPA_SMT_GOODS = {
     "fixtureBackOrderFlag": False,
 }
 _SERVICES = "orderServiceAddCartVos"
+_ADVANCED = "smtPersonalConfigs"
+_REMARKS = "personalRemark"
+# The PCBA advanced items HALSPA's config states, by code and English label
+# (childNameEn), and the assembly remark's item at "No".
+_HALSPA_ADVANCED = {
+    "S010": "High temp.",
+    "S01": "No",
+    "S016": "No",
+    "S05": "No",
+    "S07": "No",
+}
 # The services the browser sent in the same submission, by code and English
 # label (configOptionShow), but for FT155 and OR_BR, which the material
 # JLCPCB lists chooses, and N2B, which the form adds by its Chinese name.
@@ -352,10 +367,18 @@ class TestHalspa:
     def test_payload_holds_only_mapped_fields(self, tmp_path):
         loaded = load_project_config(_project(tmp_path))
 
-        assert set(loaded.payload) == {"pcbGoods", "smtGoodsParam", _SERVICES}
+        assert set(loaded.payload) == {
+            "pcbGoods",
+            "smtGoodsParam",
+            _SERVICES,
+            _ADVANCED,
+            _REMARKS,
+        }
         assert set(loaded.payload["pcbGoods"]) == set(_HALSPA_PCB_GOODS)
         assert set(loaded.payload["smtGoodsParam"]) == set(_HALSPA_SMT_GOODS)
         assert loaded.payload[_SERVICES] == _HALSPA_SERVICES
+        assert loaded.payload[_ADVANCED] == _HALSPA_ADVANCED
+        assert loaded.payload[_REMARKS] == {}
 
     def test_paths_resolve_next_to_the_config(self, tmp_path):
         loaded = load_project_config(_project(tmp_path))
@@ -389,6 +412,7 @@ class TestHalspa:
             "pcb.remark",
             "pcba.stencil_storage",
             "pcba.fixture_storage",
+            "pcba.remark",
         )
         assert loaded.options["pcb.electrical_test"] == "Flying Probe Fully Test"
 
@@ -2316,6 +2340,195 @@ class TestStorage:
         assert _problems(tmp_path, config) == [
             f'pcba.{key}: true needs pcba.type "Standard"'
         ]
+
+
+_COATINGS = (
+    "Single Side（50-200um）",
+    "Double Sides（50-200um）",
+    "Customized Thickness",
+)
+_LISTED_DEFAULTS = (
+    "pcba.bake_components",
+    "pcba.photo_confirmation",
+    "pcba.board_cleaning",
+    "pcba.packaging",
+    "pcba.flying_probe_test",
+    "pcba.nitrogen_reflow",
+    "pcba.function_test",
+)
+
+
+class TestAdvancedOptions:
+    @pytest.mark.parametrize(
+        ("key", "values"),
+        [
+            ("solder_paste", '"High temp.", "Medium temp.", "Low temp."'),
+            (
+                "conformal_coating",
+                '"No", "Single Side（50-200um）", "Double Sides（50-200um）", '
+                '"Customized Thickness"',
+            ),
+            (
+                "special_stencil",
+                '"No", "Step stencil", "Add openings for unpopulated pads", '
+                '"Nano-coated stencil", "User-specified stencil file(Gerber)"',
+            ),
+            ("depanel", "false, true"),
+        ],
+    )
+    def test_required_option_left_out_is_rejected(self, tmp_path, key, values):
+        config = _halspa()
+        del config["pcba"][key]
+
+        assert _problems(tmp_path, config) == [
+            f"pcba.{key}: missing; set one of: {values}"
+        ]
+
+    def test_option_left_out_waits_for_jlcpcbs_default(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        assert not set(_LISTED_DEFAULTS) & set(loaded.options)
+        assert not set(_LISTED_DEFAULTS) & set(loaded.defaulted)
+
+    def test_stated_label_is_sent_by_its_item_code(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["board_cleaning"] = "Solvent‑based Cleaning"
+
+        payload = load_project_config(_project(tmp_path, config)).payload
+
+        assert payload[_ADVANCED]["S02"] == "Solvent‑based Cleaning"
+
+    def test_label_the_cli_does_not_know_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["board_cleaning"] = "Steam cleaning"
+
+        assert _problems(tmp_path, config) == [
+            'pcba.board_cleaning: "Steam cleaning" is not one of: "No", '
+            '"Dry-ice cleaning", "Caution for Special Parts", '
+            '"Solvent‑based Cleaning"'
+        ]
+
+    def test_label_typed_with_an_ascii_hyphen_names_the_hyphen(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["board_cleaning"] = "Solvent-based Cleaning"
+
+        assert _problems(tmp_path, config) == [
+            'pcba.board_cleaning: "Solvent-based Cleaning" is not one of: "No", '
+            '"Dry-ice cleaning", "Caution for Special Parts", '
+            '"Solvent‑based Cleaning"; JLCPCB\'s label '
+            '"Solvent‑based Cleaning" has U+2011 where the value has "-"'
+        ]
+
+    def test_label_typed_with_ascii_parentheses_names_them(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["conformal_coating"] = "Single Side(50-200um)"
+
+        assert _problems(tmp_path, config) == [
+            'pcba.conformal_coating: "Single Side(50-200um)" is not one of: "No", '
+            + ", ".join(f'"{c}"' for c in _COATINGS)
+            + "; JLCPCB's label \"Single Side（50-200um）\" has U+FF08 "
+            'where the value has "(", U+FF09 where the value has ")"'
+        ]
+
+    @pytest.mark.parametrize(("flag", "label"), [(False, "No"), (True, "Yes")])
+    def test_yes_and_no_option_is_a_boolean(self, tmp_path, flag, label):
+        config = _halspa()
+        config["pcba"]["depanel"] = flag
+
+        payload = load_project_config(_project(tmp_path, config)).payload
+
+        assert payload[_ADVANCED]["S05"] == label
+
+    @pytest.mark.parametrize("coating", _COATINGS)
+    def test_remark_of_a_child_that_takes_one_is_sent(self, tmp_path, coating):
+        config = _halspa()
+        config["pcba"].update(
+            conformal_coating=coating, conformal_coating_remark="Mask J1"
+        )
+
+        payload = load_project_config(_project(tmp_path, config)).payload
+
+        assert payload[_ADVANCED]["S01"] == coating
+        assert payload[_REMARKS] == {"S01": "Mask J1"}
+
+    def test_remark_left_out_waits_for_jlcpcbs_list(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["conformal_coating"] = _COATINGS[0]
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload[_REMARKS] == {"S01": ""}
+
+    @pytest.mark.parametrize(
+        ("option", "remark", "applies"),
+        [
+            (
+                {},
+                "conformal_coating_remark",
+                "pcba.conformal_coating is "
+                + ", ".join(f'"{c}"' for c in _COATINGS[:-1])
+                + f' or "{_COATINGS[-1]}"',
+            ),
+            (
+                {"bake_components": False},
+                "bake_components_remark",
+                "pcba.bake_components is true",
+            ),
+            (
+                {"board_cleaning": "No"},
+                "board_cleaning_remark",
+                'pcba.board_cleaning is "Caution for Special Parts"',
+            ),
+        ],
+    )
+    def test_remark_of_a_child_that_takes_none_is_rejected(
+        self, tmp_path, option, remark, applies
+    ):
+        config = _halspa()
+        config["pcba"].update(option)
+        config["pcba"][remark] = "Mask J1"
+
+        assert _problems(tmp_path, config) == [
+            f"pcba.{remark}: applies only when {applies}"
+        ]
+
+    def test_remark_of_too_many_characters_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcba"].update(
+            board_cleaning="Caution for Special Parts",
+            board_cleaning_remark="x" * 501,
+        )
+
+        assert _problems(tmp_path, config) == [
+            "pcba.board_cleaning_remark: the text is 501 characters long as the "
+            "browser counts them (an emoji or other character outside the Basic "
+            "Multilingual Plane counts 2); the form takes at most 500"
+        ]
+
+    def test_left_out_assembly_remark_chooses_no(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        assert loaded.options["pcba.remark"] == ""
+        assert loaded.payload[_ADVANCED]["S07"] == "No"
+        assert "S07" not in loaded.payload[_REMARKS]
+
+    def test_assembly_remark_chooses_yes_and_is_its_remark(self, tmp_path):
+        remark = "\N{LATIN SMALL LETTER A WITH DIAERESIS}" * 500
+        config = _halspa()
+        config["pcba"]["remark"] = remark
+
+        payload = load_project_config(_project(tmp_path, config)).payload
+
+        assert payload[_ADVANCED]["S07"] == "Yes"
+        assert payload[_REMARKS] == {"S07": remark}
+
+    def test_assembly_remark_of_too_many_characters_is_rejected(self, tmp_path):
+        config = _halspa()
+        config["pcba"]["remark"] = _EMOJI * 251
+
+        (problem,) = _problems(tmp_path, config)
+
+        assert problem.startswith("pcba.remark: the text is 502 characters long")
 
 
 class TestMessages:

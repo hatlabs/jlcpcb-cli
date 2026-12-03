@@ -488,6 +488,10 @@ side = "Both Sides"
 quantity = 5
 fiducials = "Added by Customer"
 confirm_parts_placement = false
+solder_paste = "High temp."
+conformal_coating = "No"
+special_stencil = "No"
+depanel = false
 """
 # The services HALSPA's config leaves out, at the form's defaults; the
 # report gives a list option's value as a list.
@@ -499,6 +503,8 @@ _SERVICE_DEFAULTS = {
     "pcb.package_box": "With JLCPCB logo",
     "pcb.inspection_report": [],
 }
+# The PCBA advanced options HALSPA's config leaves out, at their defaults.
+_ADVANCED_DEFAULTS = {"pcba.remark": ""}
 _CPL = (
     "Designator,Mid X,Mid Y,Layer,Rotation\r\n"
     "C2,223.64,-21.10,B,270.00\r\n"
@@ -836,6 +842,7 @@ class TestCleanRun:
             "pcb.remark": "",
             "pcba.stencil_storage": False,
             "pcba.fixture_storage": False,
+            **_ADVANCED_DEFAULTS,
         }
         (form,) = client.bodies(_ADD)
         goods = form["pcbGoods"]
@@ -984,9 +991,12 @@ class TestCleanRun:
             "pcba.fixture_storage": {"smtGoodsCache.fixtureBackOrderFlag": True},
         }
         assert result.report["defaultedOptions"] == {
-            key: value
-            for key, value in _SERVICE_DEFAULTS.items()
-            if key != "pcb.kelvin_test"
+            **{
+                key: value
+                for key, value in _SERVICE_DEFAULTS.items()
+                if key != "pcb.kelvin_test"
+            },
+            **_ADVANCED_DEFAULTS,
         }
         assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
         assert result.ready
