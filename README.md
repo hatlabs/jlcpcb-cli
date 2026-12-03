@@ -177,6 +177,10 @@ side = "Both Sides"
 quantity = 5
 fiducials = "Added by Customer"
 confirm_parts_placement = false
+solder_paste = "High temp."
+conformal_coating = "No"
+special_stencil = "No"
+depanel = false
 ```
 
 At 4 or more layers the gerber zip must also hold KiCad's Gerber job file (`.gbrjob`), which KiCad's gerber export writes when its job file option is on and which KiKit's output includes. The draft sends the copper files the job file lists, in its layer order from L1 (top), as JLCPCB's layer sequence, by the names gerber detection gives them. A zip without exactly one job file, a job file that is not JSON or lacks its `FilesAttributes` list, copper layers not numbered from 1 without gaps or repeats, or a copper file named for two layers or missing from the zip is an error naming `files.gerbers`, and a copper count other than `pcb.layers` is one naming `pcb.layers`; either stops the run before anything is uploaded. A copper file that gerber detection does not list exactly once stops the run before the draft.
