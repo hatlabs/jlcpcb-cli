@@ -1,0 +1,14 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": {
+    "blindViaHoleConfigInfo": {
+      "whiteListFlag": true
+    },
+    "ulConfigInfo": {
+      "whiteListFlag": true
+    }
+  }
+}

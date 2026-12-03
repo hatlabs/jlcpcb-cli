@@ -1,0 +1,11 @@
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "SYSTEM.sys_common_set.pcb_confirm_file_money": "1000",
+    "SYSTEM.open_common_set.pcb_testrack_switch": "true",
+    "SYSTEM.sys_common_set.pcb_testrack_area_config": "0.2",
+    "SYSTEM.sys_common_set.inspection_report_support_min_num": "100",
+    "SYSTEM.open_common_set.pcb_temporary_restricted_1197098": "no"
+  }
+}
