@@ -719,6 +719,15 @@ class TestConditionalOptions:
 
         assert loaded.payload["pcbGoods"]["insideCuprumThickness"] is None
 
+    def test_value_of_another_type_is_named_where_the_option_does_not_apply(
+        self, tmp_path
+    ):
+        config = _board(2, 1.6, inner_copper_weight="thick")
+
+        assert _problems(tmp_path, config) == [
+            'pcb.inner_copper_weight: "thick" is not one of: 0.5, 1.0, 2.0'
+        ]
+
     def test_specify_stackup_is_required_from_four_layers(self, tmp_path):
         config = _halspa()
         del config["pcb"]["specify_stackup"]
