@@ -45,6 +45,13 @@ SMT_GOODS = "smtGoodsParam"
 # code in JLCPCB's service list. The run sends each service as the list
 # gives it.
 SERVICES = "orderServiceAddCartVos"
+# The payload's PCBA advanced options, as "smtPersonalConfigs.<code>": the
+# English label (childNameEn) of the child chosen of the item with that
+# serviceItemCode in JLCPCB's advanced list; and as "personalRemark.<code>"
+# the remark sent with a child that takes one. The run sends each item as
+# the list gives it.
+ADVANCED = "smtPersonalConfigs"
+REMARKS = "personalRemark"
 
 
 class OptionsError(Exception):
@@ -98,6 +105,11 @@ def _same_kind(value: object, sample: Scalar) -> bool:
             return _is_whole(value) or isinstance(value, float)
 
 
+# Characters JLCPCB's labels use that a keyboard types as their ASCII
+# lookalikes, so that a value typed for such a label can be told so.
+_KEYBOARD = str.maketrans({"‑": "-", "（": "(", "）": ")"})
+
+
 @dataclass(frozen=True, slots=True)
 class Choices:
     """A fixed set of config values, each setting some payload fields."""
@@ -110,6 +122,19 @@ class Choices:
             for allowed in self.by_value:
                 if allowed == value:
                     return allowed
+        if isinstance(value, str):
+            typed = value.translate(_KEYBOARD)
+            for label in self.by_value:
+                if isinstance(label, str) and label.translate(_KEYBOARD) == typed:
+                    differ = ", ".join(
+                        f"U+{ord(a):04X} where the value has {_show(b)}"
+                        for a, b in zip(label, value)
+                        if a != b
+                    )
+                    raise ValueError(
+                        f"{_show(value)} is not one of: {self.describe()}; "
+                        f"JLCPCB's label {_show(label)} has {differ}"
+                    )
         raise ValueError(f"{_show(value)} is not one of: {self.describe()}")
 
     def encode(self, value: ConfigValue, selection: Selection) -> Fields:
@@ -282,6 +307,29 @@ class Text:
 
 
 @dataclass(frozen=True, slots=True)
+class AssemblyRemark:
+    """Text that chooses a PCBA advanced item's "Yes" child and is its
+    remark; empty, it chooses the item's "No" child."""
+
+    code: str
+    text: Text
+
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
+        return self.text.parse(value, selection)
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        if not scalar(value):
+            return {f"{ADVANCED}.{self.code}": _NO}
+        return {
+            f"{ADVANCED}.{self.code}": "Yes",
+            **self.text.encode(value, selection),
+        }
+
+    def describe(self) -> str:
+        return self.text.describe()
+
+
+@dataclass(frozen=True, slots=True)
 class AssemblyQuantity:
     """The number of boards to assemble, out of the PCB quantity."""
 
@@ -367,6 +415,7 @@ class Option:
         | Reports
         | MinViaHole
         | Listed
+        | AssemblyRemark
     )
     when: Condition | None = None
     # Whether it changes the board or what is delivered: a stored field of
@@ -378,6 +427,9 @@ class Option:
     default: ConfigValue | None = None
     # Replaces default while the earlier option holds its choice.
     choice_default: ChoiceDefault | None = None
+    # Left out, the option takes the default JLCPCB's list gives the order,
+    # which the submission reads before upload; until then it has no value.
+    listed_default: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,6 +504,46 @@ def _labels(code: str, *labels: str) -> Choices:
 def _yes_no(code: str) -> Choices:
     """A service whose only options are "Yes" and "No", as a boolean."""
     return Choices({False: _service(code, _NO), True: _service(code, "Yes")})
+
+
+def _advanced(code: str, *labels: str) -> Choices:
+    """A PCBA advanced item's children, each chosen by its label."""
+    return Choices({label: {f"{ADVANCED}.{code}": label} for label in labels})
+
+
+def _advanced_yes_no(code: str) -> Choices:
+    """A PCBA advanced item whose only children are "Yes" and "No", as a
+    boolean."""
+    return Choices(
+        {
+            False: {f"{ADVANCED}.{code}": _NO},
+            True: {f"{ADVANCED}.{code}": "Yes"},
+        }
+    )
+
+
+# efabb's remark dialog of a PCBA advanced child (~9086).
+_REMARK_LENGTH = 500
+# The PCBA advanced children that take a remark.
+_COATINGS = (
+    "Single Side（50-200um）",
+    "Double Sides（50-200um）",
+    "Customized Thickness",
+)
+_SPECIAL_PARTS = "Caution for Special Parts"
+
+
+def _remark(code: str) -> Text:
+    """The remark of a PCBA advanced item's child that takes one."""
+    return Text((f"{REMARKS}.{code}",), _REMARK_LENGTH)
+
+
+def _remarked(key: str, *labels: str) -> Condition:
+    """Where a PCBA advanced option is at one of its children that take a
+    remark."""
+    shown = [_show(label) for label in labels]
+    listed = ", ".join(shown[:-1]) + f" or {shown[-1]}" if len(shown) > 1 else shown[0]
+    return Condition((key,), lambda s: s[key] in labels, f"{key} is {listed}")
 
 
 _NO_STACKUP = _pcb(impedanceFlag="no", impedanceTemplateCode=None)
@@ -1028,6 +1120,110 @@ OPTIONS: tuple[Option, ...] = (
         Choices({flag: _pcba(fixtureBackOrderFlag=flag) for flag in (False, True)}),
         changes_board=False,
         default=False,
+    ),
+    # The PCBA advanced options: the items of JLCPCB's advanced list, which
+    # efabb's PCBA panel shows (~12090-12100) and sends as smtPersonalConfigs
+    # (~32128-32137). The labels are the list's childNameEn. Those that
+    # change the assembled board or what is delivered are required; the
+    # others take the list's default for the PCBA type, as efabb
+    # setDefaultFlag (~9345-9395) chooses it.
+    Option(
+        "pcba.solder_paste",
+        _advanced("S010", "High temp.", "Medium temp.", "Low temp."),
+    ),
+    Option("pcba.conformal_coating", _advanced("S01", _NO, *_COATINGS)),
+    Option(
+        "pcba.conformal_coating_remark",
+        _remark("S01"),
+        when=_remarked("pcba.conformal_coating", *_COATINGS),
+        changes_board=False,
+        default="",
+    ),
+    Option(
+        "pcba.special_stencil",
+        _advanced(
+            "S016",
+            _NO,
+            "Step stencil",
+            "Add openings for unpopulated pads",
+            "Nano-coated stencil",
+            "User-specified stencil file(Gerber)",
+        ),
+    ),
+    Option("pcba.depanel", _advanced_yes_no("S05")),
+    Option(
+        "pcba.bake_components",
+        _advanced_yes_no("S15"),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.bake_components_remark",
+        _remark("S15"),
+        when=Condition(
+            ("pcba.bake_components",),
+            lambda s: s["pcba.bake_components"] is True,
+            "pcba.bake_components is true",
+        ),
+        changes_board=False,
+        default="",
+    ),
+    Option(
+        "pcba.photo_confirmation",
+        _advanced_yes_no("S06"),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.board_cleaning",
+        _advanced(
+            "S02",
+            _NO,
+            "Dry-ice cleaning",
+            _SPECIAL_PARTS,
+            "Solvent‑based Cleaning",
+        ),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.board_cleaning_remark",
+        _remark("S02"),
+        when=_remarked("pcba.board_cleaning", _SPECIAL_PARTS),
+        changes_board=False,
+        default="",
+    ),
+    Option(
+        "pcba.packaging",
+        _advanced(
+            "S03", "Antistatic bubble film", "Cardboard packaging", "ESD+Cardboard"
+        ),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.flying_probe_test",
+        _advanced("S20", _NO, "Yes(Other Design)", "Yes(Easy EDA Design)"),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.nitrogen_reflow",
+        _advanced("S19", _NO, "Yes (for Standard)", "Yes (for Economic)"),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.function_test",
+        _advanced_yes_no("S25"),
+        changes_board=False,
+        listed_default=True,
+    ),
+    Option(
+        "pcba.remark",
+        AssemblyRemark("S07", _remark("S07")),
+        changes_board=False,
+        default="",
     ),
 )
 
@@ -1725,6 +1921,54 @@ def service_value(key: str, label: str) -> ConfigValue | None:
     return None
 
 
+def _advanced_codes(option: Option) -> set[str]:
+    """The codes of the PCBA advanced items an option chooses children of."""
+    values = option.values
+    if isinstance(values, AssemblyRemark):
+        return {values.code}
+    if not isinstance(values, Choices):
+        return set()
+    prefix = f"{ADVANCED}."
+    return {
+        path.removeprefix(prefix)
+        for fields in values.by_value.values()
+        for path in fields
+        if path.startswith(prefix)
+    }
+
+
+def _remark_codes(option: Option) -> set[str]:
+    """The codes of the PCBA advanced items an option holds the remark of."""
+    values = option.values
+    if isinstance(values, AssemblyRemark):
+        values = values.text
+    if not isinstance(values, Text):
+        return set()
+    prefix = f"{REMARKS}."
+    return {
+        path.removeprefix(prefix) for path in values.fields if path.startswith(prefix)
+    }
+
+
+# The option that chooses each PCBA advanced item's child, and the one that
+# holds the remark of its children that take one, by the item's code.
+ADVANCED_KEYS = {
+    code: option.key for option in OPTIONS for code in _advanced_codes(option)
+}
+REMARK_KEYS = {code: option.key for option in OPTIONS for code in _remark_codes(option)}
+
+
+def advanced_value(key: str, label: str) -> ConfigValue | None:
+    """The value of PCBA advanced option ``key`` that chooses the child
+    with this label; None when the CLI has none."""
+    (values,) = [option.values for option in OPTIONS if option.key == key]
+    if isinstance(values, Choices):
+        for value, fields in values.by_value.items():
+            if list(fields.values()) == [label]:
+                return value
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class EncodedOptions:
     """The config's options and the payload fields they set."""
@@ -1805,11 +2049,17 @@ def encode_options(
             # The form's click on the choice sets the option whatever the
             # service list's default.
             default = by_choice.value
-        elif name not in table and option.key in changed:
+        elif (
+            name not in table
+            and option.key in changed
+            and not option.listed_default
+        ):
             replaced[option.key] = option.default
         if name not in table and default is not None:
             selection[option.key] = default
             defaulted.append(option.key)
+            continue
+        if name not in table and option.listed_default:
             continue
         if name not in table:
             required = (
@@ -1890,7 +2140,13 @@ def _unknown_keys(sections: Mapping[str, Mapping[str, object]]) -> list[str]:
 
 
 def _payload(fields: Mapping[str, JsonValue]) -> Payload:
-    payload: Payload = {PCB_GOODS: {}, SMT_GOODS: {}, SERVICES: {}}
+    payload: Payload = {
+        PCB_GOODS: {},
+        SMT_GOODS: {},
+        SERVICES: {},
+        ADVANCED: {},
+        REMARKS: {},
+    }
     for path, value in fields.items():
         target, name = path.split(".", 1)
         payload[target][name] = copy.deepcopy(value)

@@ -5,10 +5,13 @@ import copy
 import pytest
 
 from jlcpcb_cli.core.form_options import (
+    ADVANCED,
     OPTIONS,
     READBACK,
+    REMARKS,
     SERVICES,
     AssemblyQuantity,
+    AssemblyRemark,
     Choices,
     Count,
     DesignCount,
@@ -601,6 +604,8 @@ def _option_fields(option) -> set[str]:
             fields |= set(values.encode(label, {"pcb.layers": 2}))
     elif isinstance(values, Listed):
         fields |= set(values.encode(values.example, {}))
+    elif isinstance(values, AssemblyRemark):
+        fields |= set(values.encode("a remark", {}))
     else:
         pytest.fail(f"{option.key}: no fields known for {type(values).__name__}")
     if option.when:
@@ -623,11 +628,12 @@ def test_every_option_is_checked_by_the_read_back():
         if readback.stored in (Stored.ECHOED, Stored.RECODED) and readback.sent
     }
     for option in OPTIONS:
-        # READBACK holds no services.
+        # READBACK holds no services or PCBA advanced items.
         fields = {
             f
             for f in _option_fields(option)
-            if not f.startswith(SERVICES) and f not in _NOT_READ_BACK
+            if not f.startswith((SERVICES, ADVANCED, REMARKS))
+            and f not in _NOT_READ_BACK
         }
         if not fields:
             continue
