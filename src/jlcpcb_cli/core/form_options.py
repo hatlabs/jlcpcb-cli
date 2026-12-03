@@ -1714,9 +1714,17 @@ def encode_options(
         if condition and (chained or not condition.holds(selection)):
             not_applying.add(option.key)
             if name in table:
-                problems.append(
-                    f"{option.key}: applies only when {condition.description}"
-                )
+                # A value the option cannot take is named as such before
+                # where it applies, so that a value written for another
+                # meaning of the key lists the values the key takes.
+                try:
+                    option.values.parse(table[name], selection)
+                except ValueError as exc:
+                    problems.append(f"{option.key}: {exc}")
+                else:
+                    problems.append(
+                        f"{option.key}: applies only when {condition.description}"
+                    )
             fields.update(condition.otherwise)
             continue
         default = changed.get(option.key, option.default)
