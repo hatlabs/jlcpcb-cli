@@ -171,6 +171,9 @@ _FR4 = "1"
 # the assembly limits that names it.
 _LEADED_HASL = "HASL(with lead)"
 _LEAD_PASTE_KEY = "leadSmtPersonalCode"
+# The code of JLCPCB's answer refusing a draft's combination of PCBA
+# advanced options: the shared module's SMT_EXCLUSIVE_SUBMIT_ERROR_CODE.
+_EXCLUSIVE_REFUSED = 5500
 _SERVICE_LIST = "service list"
 _ADVANCED_LIST = "PCBA advanced list"
 # A PCBA advanced child's productType: the pcbAType it is offered for, or
@@ -467,11 +470,13 @@ def submit(
         progress(f"Making the assembly draft at {draft.url}")
         try:
             added = client.api_post(_DRAFT_PATH, form, host=CART_HOST)
-        except Exception:
+        except Exception as exc:
             # JLCPCB may have made the draft before its answer was lost.
             report["warnings"].append(
                 "draftUrl: making the draft failed, so it may not exist"
             )
+            if isinstance(exc, JlcpcbAPIError) and exc.code == _EXCLUSIVE_REFUSED:
+                raise _exclusive_refusal(exc, answers) from exc
             raise
         progress("Draft made")
         goods_id = _text(added, "message", "draft")
@@ -709,6 +714,8 @@ class _Answers:
     advanced: tuple[Json, ...]
     # The PCBA advanced options the config sets off the list's default.
     changed: tuple[str, ...]
+    # The PCBA advanced list, whose names a refused draft's answer gives.
+    items: tuple[_AdvancedItem, ...]
     # The PCBA advanced options the config left out that the board's finish
     # forces off the list's default, with the value forced.
     forced: dict[str, ConfigValue]
@@ -815,6 +822,7 @@ def _check_before_upload(
         services=services,
         advanced=advanced.elements,
         changed=advanced.changed,
+        items=items,
         forced={key: config.options[key] for key in forced_keys},
         materials=materials,
         material=material,
@@ -1239,6 +1247,54 @@ def _excluding(
         ),
         None,
     )
+
+
+def _exclusive_refusal(exc: JlcpcbAPIError, answers: _Answers) -> JlcpcbAPIError:
+    """The error for a draft JLCPCB refused with _EXCLUSIVE_REFUSED: its
+    message as the shared module's buildSmtExclusiveSubmitMessage words it,
+    the options of the items the conflict names, and those the config sets
+    off the list's defaults.
+
+    The web client keeps the answer's message only in its error's text.
+    """
+    message = str(exc).removeprefix(f"API error (code={_EXCLUSIVE_REFUSED}): ")
+    try:
+        conflict: JsonValue = json.loads(message)
+    except ValueError:
+        conflict = None
+    text, named = message, []
+    # parseSmtExclusiveSubmitConflict takes a message whose JSON object
+    # names a scene; buildSmtExclusiveCombineMessage words it.
+    if isinstance(conflict, dict) and conflict.get("scene"):
+        trigger, target = (
+            "" if (name := conflict.get(key)) is None else str(name)
+            for key in ("triggerNameEn", "targetNameEn")
+        )
+        fewest = _bound(conflict.get("patchNumMin"))
+        most = _bound(conflict.get("patchNumMax"))
+        orders = (
+            f" for orders of {fewest:g}–{most:g} boards"
+            if fewest is not None and most is not None
+            else ""
+        )
+        text = f"{trigger} cannot be combined with {target}{orders}."
+        names = {
+            f"{item.label}-{child.label}": ADVANCED_KEYS.get(
+                item.code, f"{item.code} ({item.label})"
+            )
+            for item in answers.items
+            for child in item.children
+        }
+        named = list(dict.fromkeys(names[n] for n in (trigger, target) if n in names))
+    parts = [
+        f"JLCPCB refused the PCBA advanced options (code={_EXCLUSIVE_REFUSED}): "
+        + _show(text)
+    ]
+    if named:
+        parts.append(f"it names {' and '.join(named)}")
+    changed = ", ".join(answers.changed) or "no PCBA advanced option"
+    parts.append(f"the config sets {changed} off JLCPCB's defaults")
+    return JlcpcbAPIError("; ".join(parts), exc.code)
 
 
 def _clash(trigger: _Trigger, named: Mapping[str, str], paste: float) -> str:
