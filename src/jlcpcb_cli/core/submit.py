@@ -1623,22 +1623,27 @@ def _settled_quote(
     ordered: limits.Size,
 ) -> tuple[Json, _Quote, dict[str, ConfigValue]]:
     """Quote the draft request until the values the quote's order type
-    forces leave it unchanged, as the form runs efabb Sr() after each quote
-    whose order type changed (~29319) and quotes the order it leaves.
+    forces and its material list's entry leave it unchanged, as the form
+    runs efabb Sr() after each quote whose order type changed (~29319),
+    asks for the material list of that order type (~35206-35212) and quotes the
+    order it leaves.
 
     ``draft_form`` gives the draft request with the forced values and the
-    material list's entry. Returns
-    the draft request, the last quote and the values its order type forces.
-    Raises ConfigError when the last quote would still change the request.
+    material list's entry. Returns the draft request, the last quote and
+    the values its order type forces. Raises ConfigError when a quote's
+    material list does not offer the material, or when the last quote
+    would still change the request.
     """
     forced: dict[str, ConfigValue] = {}
     form = draft_form(forced, answers.material)
     request = _quote_request(form, answers.services)
-    quoted: list[tuple[str, dict[str, ConfigValue]]] = []
+    material_lists = {limits.EXAMPLE: answers.materials}
+    quoted: list[tuple[str, dict[str, ConfigValue], limits.Material]] = []
     for _ in range(_QUOTES):
         quote = _quote(client, request)
+        order_type = quote.order_type
         forced = limits.order_forced(
-            quote.order_type,
+            order_type,
             ordered,
             answers.report_minimum,
             config.options,
@@ -1646,14 +1651,32 @@ def _settled_quote(
         ) | limits.price_forced(
             quote.total, answers.confirm_threshold, config.options, config.defaulted
         )
-        quoted.append((quote.order_type, forced))
-        form = draft_form(forced, answers.material)
+        if order_type not in material_lists:
+            material_lists[order_type] = _material_list(client, config, order_type)
+        materials = material_lists[order_type]
+        options = {**config.options, **forced}
+        problems = limits.material_problems(
+            materials, answers.stackup, options, order_type
+        )
+        material = limits.chosen_material(materials, options)
+        if problems or material is None:
+            raise _refused(config, problems)
+        quoted.append((order_type, forced, material))
+        form = draft_form(forced, material)
         again = _quote_request(form, answers.services)
         if again == request:
             return form, quote, forced
         request = again
-    (before, forced_before), (last, forced_last) = quoted[-2:]
+    (before, forced_before, material_before), (last, forced_last, material_last) = (
+        quoted[-2:]
+    )
     problems = []
+    if material_before != material_last:
+        problems.append(
+            f"pcb.material_type: JLCPCB lists {_show(material_last.label)} "
+            f"differently for {_show(before)} and {_show(last)} orders and quotes "
+            "the order as each in turn, so its order type does not settle"
+        )
     for key in config.defaulted:
         first = forced_before.get(key, config.options[key])
         second = forced_last.get(key, config.options[key])

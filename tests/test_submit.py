@@ -3505,6 +3505,90 @@ class TestLayerStackup:
         assert _UPLOAD_GERBER not in client.paths()
 
 
+def _batch_materials(client: FakeClient) -> dict:
+    """Have the material list answer the example order with the fixture's
+    list and the batch order with a copy, which the caller changes."""
+    example = client.responses[_MATERIALS]
+    batch = copy.deepcopy(example)
+    client.responses[_MATERIALS] = [example, batch]
+    return batch
+
+
+class TestMaterialByOrderType:
+    def test_batch_quote_asks_for_the_list_again_once(self, tmp_path):
+        client, config = _two_layer_run(tmp_path, _SMALL, testProduct="1")
+        first, second = _quoted(client, "batch", "batch")
+        second["data"]["orderCountTolls"]["dummyMoney"] = 60.5
+        second["data"]["smtPriceInfo"] = None
+
+        assert submit.submit(client, config).ready
+
+        assert [body["orderType"] for body in client.bodies(_MATERIALS)] == [
+            "example",
+            "batch",
+        ]
+        assert client.paths().index(_MATERIALS, client.paths().index(_QUOTE)) < (
+            client.paths().index(_ADD)
+        )
+        (form,) = client.bodies(_ADD)
+        assert (form["pcbGoods"]["orderType"], form["pcbGoods"]["totalPrice"]) == (
+            "batch",
+            60.5,
+        )
+
+    def test_entry_the_batch_list_changes_is_quoted_again(self, tmp_path):
+        client, config = _branded_run(tmp_path)
+        _quoted(client, "batch", "batch")
+        for entry in _batch_materials(client)["data"]:
+            if entry["showTagValue"] == "Nan Ya NP-155F":
+                entry["orderPlateBrandName"] = "KB"
+        _store(client, "OR_BR", "KB")
+
+        assert submit.submit(client, config).ready
+
+        brands = [
+            body["pcbGoodsRequest"]["orderPlateBrandName"]
+            for body in client.bodies(_QUOTE)
+        ]
+        assert brands == ["台湾南亚", "KB"]
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["orderPlateBrandName"] == "KB"
+        assert ("OR_BR", "KB", "KB") in _sent(client)
+
+    def test_material_the_batch_list_does_not_offer_fails_before_the_draft(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        _quoted(client, "batch")
+        batch = _batch_materials(client)
+        batch["data"] = [e for e in batch["data"] if e["showTagValue"] != "FR4 TG135"]
+
+        assert (
+            '\n  pcb.material_type: JLCPCB\'s material list for "batch" orders '
+            'offers no "FR4 TG135" for this board; choose one of: "FR4 TG155", '
+            '"Nan Ya NP-140F", "KB6164 - TG135", "Nan Ya NP-155F", '
+            '"KB-6165 - TG155"'
+        ) in _refused_before_draft(client, config)
+
+    def test_material_whose_lists_differ_by_order_type_may_not_settle(
+        self, tmp_path
+    ):
+        client, config = _branded_run(tmp_path)
+        _quoted(client, "batch", "example", "batch")
+        for entry in _batch_materials(client)["data"]:
+            if entry["showTagValue"] == "Nan Ya NP-155F":
+                entry["orderPlateBrandName"] = "KB"
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            '\n  pcb.material_type: JLCPCB lists "Nan Ya NP-155F" differently '
+            'for "example" and "batch" orders and quotes the order as each in '
+            "turn, so its order type does not settle"
+        ) in message
+        assert client.paths().count(_MATERIALS) == 2
+
+
 def _stored_services(client: FakeClient) -> list[dict]:
     return client.responses[_READ_BACK]["data"]["orderServiceAddCartVos"]
 
