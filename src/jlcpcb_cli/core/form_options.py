@@ -5,8 +5,9 @@
 ``smtGoodsParam``, and the services the draft sends (``SERVICES``). Every
 other field of the form state keeps the value of the form template.
 ``READBACK`` says how ``newShoppingCart/pcbGoods/temp/info`` reports each
-stored field, and ``compare_readback`` checks a read-back against what was
-sent.
+stored field of ``pcbGoods`` and ``smtGoodsCache``, and ``compare_readback``
+checks a read-back against what was sent; it compares the stored services
+by code.
 
 Allowed values come from the cart page's JavaScript bundles, cited by file
 and identifier, or from the form state of the HALSPA submission JLCPCB
@@ -1639,10 +1640,13 @@ class ReadbackCheck:
     # Read-back sections missing or null although their counterpart was
     # sent: nothing in them was compared.
     absent_sections: tuple[str, ...]
+    # Stored services that were not sent.
+    unsent: tuple[str, ...]
 
 
 # Each read-back section and the sent section it reports.
 _SECTIONS = {PCB_GOODS: PCB_GOODS, SMT_CACHE: SMT_GOODS}
+_SERVICE = f"{SERVICES}."
 
 
 class _Absent:
@@ -1657,7 +1661,10 @@ def compare_readback(
 ) -> ReadbackCheck:
     """Compare a read-back's ``data`` with the form state that was sent.
 
-    ``sent`` holds the ``pcbGoods`` and ``smtGoodsParam`` of the request.
+    ``sent`` holds the ``pcbGoods`` and ``smtGoodsParam`` of the request,
+    and its ``SERVICES`` entries by code in capitals. A service is compared
+    on the set of its options' configOptionName, which JLCPCB stores as
+    sent; Inspection Report sends one entry per report.
     """
     fields = flatten_readback(stored)
     sections = [name for name in _SECTIONS if isinstance(stored.get(name), dict)]
@@ -1666,10 +1673,14 @@ def compare_readback(
         for name, sent_name in _SECTIONS.items()
         if name not in sections and sent_name in sent
     ]
+    if SERVICES in sent and not isinstance(stored.get(SERVICES), list):
+        absent.append(SERVICES)
     mismatches: list[Mismatch] = []
     unknown: list[str] = []
     unverified: list[str] = []
     for path, value in fields.items():
+        if path.startswith(_SERVICE):
+            continue
         readback = READBACK.get(path)
         if readback is None:
             unknown.append(path)
@@ -1702,13 +1713,50 @@ def compare_readback(
             and not isinstance(_lookup(sent, readback.sent), _Absent)
         ):
             unverified.append(path)
+    services = sent.get(SERVICES, {})
+    for code, entries in services.items():
+        path = f"{_SERVICE}{code}"
+        if path not in fields:
+            if SERVICES not in absent:
+                unverified.append(path)
+            continue
+        names = _option_names(entries, "configOptionName")
+        stored_names = _option_names(fields[path], "configOptionName")
+        if set(names) != set(stored_names):
+            labels = _option_names(entries, "configOptionShow")
+            mismatches.append(
+                Mismatch(path, list(labels), list(names), list(stored_names))
+            )
+    # Like a section, the services count only where the request sent them.
+    unsent = [
+        path
+        for path in fields
+        if SERVICES in sent
+        and path.startswith(_SERVICE)
+        and path.removeprefix(_SERVICE) not in services
+    ]
     return ReadbackCheck(
-        tuple(mismatches), tuple(unknown), tuple(unverified), tuple(absent)
+        tuple(mismatches),
+        tuple(unknown),
+        tuple(unverified),
+        tuple(absent),
+        tuple(unsent),
+    )
+
+
+def _option_names(entries: JsonValue, name: str) -> tuple[str, ...]:
+    """The ``name`` text of each service entry."""
+    listed = entries if isinstance(entries, list) else []
+    return tuple(
+        text
+        for entry in listed
+        if isinstance(entry, dict) and isinstance(text := entry.get(name), str)
     )
 
 
 def flatten_readback(stored: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    """A read-back's stored fields by path, as READBACK names them.
+    """A read-back's stored fields by path, as READBACK names them, and its
+    services' entries as ``SERVICES.<code>``, the code in capitals.
 
     Only the sections that report stored options count; a section that is
     missing or null holds no fields.
@@ -1718,6 +1766,13 @@ def flatten_readback(stored: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
         section = stored.get(name)
         if isinstance(section, dict):
             _flatten(name, section, fields)
+    services: dict[str, list[JsonValue]] = {}
+    listed = stored.get(SERVICES)
+    for entry in listed if isinstance(listed, list) else []:
+        code = entry.get("serviceConfigCode") if isinstance(entry, dict) else None
+        if isinstance(code, str):
+            services.setdefault(f"{_SERVICE}{code.upper()}", []).append(entry)
+    fields.update(services)
     return fields
 
 

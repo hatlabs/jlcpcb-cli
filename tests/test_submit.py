@@ -692,6 +692,14 @@ def _board_run(tmp_path: Path, layers: int, config_text: str, **stored):
     client.responses[_READ_BACK]["data"]["pcbGoods"].update(
         stencilLayer=layers, **stored
     )
+    # JLCPCB stores the services the form sends a board of this many layers.
+    unsent = {
+        "BKDG": layers < 4,
+        "VAPG": layers not in (2, 4),
+        **dict.fromkeys(("MVHC", "BOT", "4WKT", "CKHE"), layers == 1),
+    }
+    for code in (code for code, left_out in unsent.items() if left_out):
+        _store(client, code)
     return client, load_project_config(config.path)
 
 
@@ -851,6 +859,7 @@ class TestCleanRun:
             steelBackOrderFlag=True,
             fixtureBackOrderFlag=True,
         )
+        _store(client, "OU_BO", "Accept")
         # E-Test Fixture needs a batch order above the test rack area.
         _test_rack(client)
         _quoted(client, "batch")
@@ -2141,8 +2150,10 @@ class TestServiceList:
             ),
             insideCuprumThickness=None,
         )
+        _store(client, "MVHC", "0.2mm/(0.3/0.35mm)")
+        _store(client, "IR", "Final Inspection Report", "ROHS Test Report")
 
-        submit.submit(client, config)
+        assert submit.submit(client, config).ready
 
         (form,) = client.bodies(_ADD)
         active = [
@@ -2166,8 +2177,10 @@ class TestServiceList:
             ),
             insideCuprumThickness=None,
         )
+        _store(client, "MVHC", "0.2mm/(0.3/0.35mm)")
+        _store(client, "4WKT", "Yes")
 
-        submit.submit(client, config)
+        assert submit.submit(client, config).ready
 
         sent = _sent(client)
         assert ("MVHC", "0.2mm(外径0.3/0.35)", "0.2mm/(0.3/0.35mm)") in sent
@@ -2220,8 +2233,9 @@ class TestServiceList:
             ),
             customerSestencilType=2,
         )
+        _store(client, "OU_BO", "Not Accept")
 
-        submit.submit(client, config)
+        assert submit.submit(client, config).ready
 
         assert ("OU_BO", "不接受打叉板", "Not Accept") in _sent(client)
 
@@ -2234,8 +2248,9 @@ class TestServiceList:
                 '["Microsection Analysis Report", "Final Inspection Report"]\n',
             ),
         )
+        _store(client, "IR", "Final Inspection Report", "Microsection Analysis Report")
 
-        submit.submit(client, config)
+        assert submit.submit(client, config).ready
 
         assert [entry for entry in _sent(client) if entry[0] == "IR"] == [
             ("IR", "成品检验报告", "Final Inspection Report"),
@@ -2364,9 +2379,11 @@ class TestServiceList:
     def test_left_out_option_takes_the_lists_default(self, tmp_path):
         client, config = _clean_run(tmp_path)
         _make_default(client, "PK_BOX", "Blank box")
+        _store(client, "PK_BOX", "Blank box")
 
         result = submit.submit(client, config)
 
+        assert result.ready
         assert ("PK_BOX", "空白盒子", "Blank box") in _sent(client)
         assert result.report["defaultedOptions"]["pcb.package_box"] == "Blank box"
 
@@ -2651,6 +2668,35 @@ class TestAccountGates:
             submit.submit(client, config)
 
         assert _UPLOAD_GERBER not in client.paths()
+
+
+def _stored_services(client: FakeClient) -> list[dict]:
+    return client.responses[_READ_BACK]["data"]["orderServiceAddCartVos"]
+
+
+def _stored_service(client: FakeClient, code: str) -> dict:
+    (entry,) = [e for e in _stored_services(client) if e["serviceConfigCode"] == code]
+    return entry
+
+
+def _store(client: FakeClient, code: str, *labels: str) -> None:
+    """Have JLCPCB store service ``code`` with the listed options of these
+    labels, or not at all."""
+    stored = _stored_services(client)
+    stored[:] = [e for e in stored if e["serviceConfigCode"] != code]
+    service = _listed_service(client, code)
+    stored += [
+        {
+            "serviceConfigCode": code,
+            "serviceConfigName": service["serviceConfigName"],
+            "serviceConfigShow": service["serviceConfigShow"],
+            "configOptionName": _listed_option(client, code, label)["configOptionName"],
+            "configOptionShow": label,
+            "serviceFee": 0.0,
+            "configOptionAccessId": None,
+        }
+        for label in labels
+    ]
 
 
 def _economic_run(tmp_path: Path, config_text: str = _ECONOMIC):
@@ -3455,6 +3501,7 @@ class TestQuote:
         client.responses[_READ_BACK]["data"]["pcbGoods"].update(
             stencilNumber=6, customerSestencilType=2
         )
+        _store(client, "OU_BO", "Accept")
 
         submit.submit(client, load_project_config(config.path))
 
@@ -4000,6 +4047,7 @@ def _economic_designs_run(tmp_path: Path, config_text: str = _ECONOMIC_DESIGNS):
     client.responses[_READ_BACK]["data"]["pcbGoods"].update(
         stencilNumber=2, customerSestencilType=2
     )
+    _store(client, "OU_BO", "Accept")
     return client, load_project_config(config.path)
 
 
@@ -4385,6 +4433,100 @@ class TestAfterTheDraft:
             "pcbGoods.goodsType: could not be checked against what was sent",
             _SEQUENCE_UNCHECKED,
         ]
+
+    def test_report_gives_each_services_stored_entries(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        stored = submit.submit(client, config).report["storedOptions"]
+
+        assert stored["pcb.board_outline_tolerance"] == {
+            "orderServiceAddCartVos.BOT": [_stored_service(client, "BOT")]
+        }
+        assert stored["pcb.inspection_report"] == {
+            "orderServiceAddCartVos.IR": [_stored_service(client, "IR")]
+        }
+
+    def test_service_stored_with_another_option_fails_naming_its_key(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        _stored_service(client, "BOT")["configOptionName"] = "精锣±0.1mm"
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "  pcb.board_outline_tolerance (orderServiceAddCartVos.BOT): sent "
+            '["±0.2mm(Regular)"], stored as ["普锣±0.2mm"]; JLCPCB stored '
+            '["精锣±0.1mm"]'
+        ) in str(error)
+        assert _STOCK not in client.paths()
+
+    def test_board_service_missing_from_the_read_back_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _stored_services(client).remove(_stored_service(client, "MVHC"))
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "  pcb.min_via_hole (orderServiceAddCartVos.MVHC): could not be "
+            "checked against what was sent"
+        ) in str(error)
+
+    @pytest.mark.parametrize("code", ["PK_BOX", "BVH"])
+    def test_other_service_missing_from_the_read_back_warns(self, tmp_path, code):
+        client, config = _clean_run(tmp_path)
+        _stored_services(client).remove(_stored_service(client, code))
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["warnings"] == [
+            f"orderServiceAddCartVos.{code}: could not be checked against what "
+            "was sent",
+            _SEQUENCE_UNCHECKED,
+        ]
+
+    def test_stored_service_that_was_not_sent_warns(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _stored_services(client).append(
+            {
+                "serviceConfigCode": "OU_BO",
+                "serviceConfigName": "不接受打叉板",
+                "serviceConfigShow": "X-out board",
+                "configOptionName": "接受打叉板",
+                "configOptionShow": "Accept",
+                "serviceFee": 0.0,
+                "configOptionAccessId": None,
+            }
+        )
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert (
+            "orderServiceAddCartVos.OU_BO: JLCPCB stores a service the draft did "
+            "not send"
+        ) in result.report["warnings"]
+
+    def test_read_back_without_services_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["orderServiceAddCartVos"] = None
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert "the read-back has no orderServiceAddCartVos" in str(error)
+
+    def test_stored_service_of_another_shape_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        del _stored_service(client, "BOT")["configOptionName"]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert "configOptionName" in str(error)
 
     def test_refusal_carries_the_step_the_draft_and_the_report(self, tmp_path):
         client, config = _clean_run(tmp_path)
