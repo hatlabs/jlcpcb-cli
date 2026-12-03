@@ -1,11 +1,13 @@
 """JLCPCB's PCB and PCBA order form, as a project config drives it.
 
 ``OPTIONS`` maps each config key to the fields it sets in the form state that
-``newShoppingCart/temp/pcbGoods/add`` takes: ``pcbGoods`` and, for assembly,
-``smtGoodsParam``. Every other field of the form state keeps the value of the
-form template. ``READBACK`` says how ``newShoppingCart/pcbGoods/temp/info``
-reports each stored field, and ``compare_readback`` checks a read-back against
-what was sent.
+``newShoppingCart/temp/pcbGoods/add`` takes: ``pcbGoods``, for assembly
+``smtGoodsParam``, and the services the draft sends (``SERVICES``). Every
+other field of the form state keeps the value of the form template.
+``READBACK`` says how ``newShoppingCart/pcbGoods/temp/info`` reports each
+stored field of ``pcbGoods`` and ``smtGoodsCache``, and ``compare_readback``
+checks a read-back against what was sent; it compares the stored services
+by code.
 
 Allowed values come from the cart page's JavaScript bundles, cited by file
 and identifier, or from the form state of the HALSPA submission JLCPCB
@@ -22,11 +24,13 @@ import difflib
 import functools
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 
-type ConfigValue = str | int | float | bool
+type Scalar = str | int | float | bool
+# A list option's value is a tuple of its labels.
+type ConfigValue = Scalar | tuple[str, ...]
 type JsonValue = (
     str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]
 )
@@ -36,6 +40,11 @@ type Payload = dict[str, dict[str, JsonValue]]
 
 PCB_GOODS = "pcbGoods"
 SMT_GOODS = "smtGoodsParam"
+# The payload's services, as "orderServiceAddCartVos.<code>": the English
+# labels (configOptionShow) of the options chosen of the service with that
+# code in JLCPCB's service list. The run sends each service as the list
+# gives it.
+SERVICES = "orderServiceAddCartVos"
 
 
 class OptionsError(Exception):
@@ -50,17 +59,34 @@ def _show(value: object) -> str:
     match value:
         case bool():
             return "true" if value else "false"
-        case str():
+        case str() | tuple() | list():
             return json.dumps(value, ensure_ascii=False)
         case _:
             return repr(value)
+
+
+def scalar(value: ConfigValue) -> Scalar:
+    """The value of an option that is not a list option."""
+    if isinstance(value, tuple):
+        raise TypeError(f"{_show(value)} is a list option's value")
+    return value
+
+
+def whole(s: Selection, key: str) -> int:
+    """The value of an option that holds a whole number, such as pcb.layers."""
+    return int(scalar(s[key]))
+
+
+def number(s: Selection, key: str) -> float:
+    """The value of an option that holds a number, such as pcb.thickness."""
+    return float(scalar(s[key]))
 
 
 def _is_whole(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _same_kind(value: object, sample: ConfigValue) -> bool:
+def _same_kind(value: object, sample: Scalar) -> bool:
     match sample:
         case bool():
             return isinstance(value, bool)
@@ -76,7 +102,7 @@ def _same_kind(value: object, sample: ConfigValue) -> bool:
 class Choices:
     """A fixed set of config values, each setting some payload fields."""
 
-    by_value: Mapping[ConfigValue, Fields]
+    by_value: Mapping[Scalar, Fields]
 
     def parse(self, value: object, selection: Selection) -> ConfigValue:
         sample = next(iter(self.by_value))
@@ -87,10 +113,67 @@ class Choices:
         raise ValueError(f"{_show(value)} is not one of: {self.describe()}")
 
     def encode(self, value: ConfigValue, selection: Selection) -> Fields:
-        return self.by_value[value]
+        return self.by_value[scalar(value)]
 
     def describe(self) -> str:
         return ", ".join(_show(v) for v in self.by_value)
+
+
+@dataclass(frozen=True, slots=True)
+class Reports:
+    """Any of a service's options, each at most once; none chooses its
+    "No" option."""
+
+    code: str
+    labels: tuple[str, ...]
+
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
+        if not isinstance(value, (list, tuple)):
+            raise ValueError(f"{_show(value)} is not a list of: {self.describe()}")
+        for label in value:
+            if label not in self.labels:
+                raise ValueError(
+                    f"{_show(label)} is not one of: {self.describe()}"
+                )
+        for label in value:
+            if value.count(label) > 1:
+                raise ValueError(f"{_show(label)} is listed twice")
+        return tuple(value)
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        chosen = value if isinstance(value, tuple) else ()
+        return _service(self.code, *(chosen or (_NO,)))
+
+    def describe(self) -> str:
+        return ", ".join(_show(label) for label in self.labels)
+
+
+@dataclass(frozen=True, slots=True)
+class MinViaHole:
+    """The Min via hole size/diameter service's options, each chosen by its
+    label, and the flags the form sets from the chosen one."""
+
+    labels: Choices
+
+    def parse(self, value: object, selection: Selection) -> ConfigValue:
+        return self.labels.parse(value, selection)
+
+    def encode(self, value: ConfigValue, selection: Selection) -> Fields:
+        # efabb Ea() (~27782-27793) sets advancedOptionsDisabled1 for any via
+        # but 0.3 mm and, on 2 layers, advancedOptionsDisabled2 for 0.25 mm or
+        # less, every other label; a material change sets both from the via
+        # alone (~33729-33732), so each is false otherwise.
+        small = value != _STANDARD_VIA
+        return {
+            **self.labels.encode(value, selection),
+            **_pcb(
+                advancedOptionsDisabled1=small,
+                advancedOptionsDisabled2=small and whole(selection, "pcb.layers") == 2,
+            ),
+        }
+
+    def describe(self) -> str:
+        return self.labels.describe()
 
 
 def _whole_number(value: object, minimum: int) -> int:
@@ -111,7 +194,7 @@ class Count:
         return _whole_number(value, 1)
 
     def encode(self, value: ConfigValue, selection: Selection) -> Fields:
-        return _pcb(**{self.name: value})
+        return _pcb(**{self.name: scalar(value)})
 
     def describe(self) -> str:
         return "a whole number of at least 1"
@@ -127,7 +210,7 @@ class PcbQuantity:
         # 1 to 4 layer list. pcb.layers is parsed first; when it is invalid,
         # only a quantity no layer count offers is refused.
         layers = selection.get("pcb.layers")
-        few_layers = layers is not None and int(layers) < 6
+        few_layers = layers is not None and whole(selection, "pcb.layers") < 6
         offered = _QUANTITIES_TO_4_LAYERS if few_layers else _QUANTITIES_FROM_6_LAYERS
         if number in offered:
             return number
@@ -139,7 +222,7 @@ class PcbQuantity:
         raise ValueError(f"{number} is not one of: {', '.join(map(str, offered))}")
 
     def encode(self, value: ConfigValue, selection: Selection) -> Fields:
-        return _pcb(stencilCounts=value)
+        return _pcb(stencilCounts=scalar(value))
 
     def describe(self) -> str:
         return ", ".join(str(n) for n in _QUANTITIES_FROM_6_LAYERS)
@@ -162,8 +245,9 @@ class DesignCount:
         # efabb gr() (~28802-28864) sends the count as stencilNumber and the
         # input's value, set only for a count above the buttons, as
         # inputStencilNumber.
-        typed = value if int(value) > _DESIGN_BUTTONS else None
-        return _pcb(stencilNumber=value, inputStencilNumber=typed)
+        count = int(scalar(value))
+        typed = count if count > _DESIGN_BUTTONS else None
+        return _pcb(stencilNumber=count, inputStencilNumber=typed)
 
     def describe(self) -> str:
         return f"a whole number from 1 to {_MAX_DESIGNS}"
@@ -191,7 +275,7 @@ class Text:
         return value
 
     def encode(self, value: ConfigValue, selection: Selection) -> Fields:
-        return {name: value for name in self.fields}
+        return {name: scalar(value) for name in self.fields}
 
     def describe(self) -> str:
         return f"text of at most {self.max_length} characters"
@@ -208,12 +292,13 @@ class AssemblyQuantity:
         # efabb SmtQty: assembling every board is patchType "all", where the
         # Economic button sets pasteNumber to the PCB quantity and the
         # Standard one clears it; a custom count is patchType "no".
-        if value != selection["pcb.quantity"]:
-            return _pcba(patchType="no", pasteNumber=value)
+        count = scalar(value)
+        if count != selection["pcb.quantity"]:
+            return _pcba(patchType="no", pasteNumber=count)
         economic = selection["pcba.type"] == "Economic"
         return _pcba(patchType="all") | {
-            f"{PCB_GOODS}.pasteNumber": value if economic else None,
-            f"{SMT_GOODS}.pasteNumber": value,
+            f"{PCB_GOODS}.pasteNumber": count if economic else None,
+            f"{SMT_GOODS}.pasteNumber": count,
         }
 
     def describe(self) -> str:
@@ -235,7 +320,16 @@ class Option:
     """One order-form option the config sets."""
 
     key: str
-    values: Choices | Count | PcbQuantity | DesignCount | Text | AssemblyQuantity
+    values: (
+        Choices
+        | Count
+        | PcbQuantity
+        | DesignCount
+        | Text
+        | AssemblyQuantity
+        | Reports
+        | MinViaHole
+    )
     when: Condition | None = None
     # Whether it changes the board or what is delivered: a stored field of
     # such an option that the read-back cannot check fails the run; one of
@@ -302,6 +396,24 @@ _MAX_DESIGNS = 50
 
 _COLOURS = ("Green", "Purple", "Red", "Yellow", "Blue", "White", "Black")
 
+# The label of a service's "No" option.
+_NO = "No"
+
+
+def _service(code: str, *labels: str) -> Fields:
+    return {f"{SERVICES}.{code}": list(labels)}
+
+
+def _labels(code: str, *labels: str) -> Choices:
+    """A service's options, each chosen by its label."""
+    return Choices({label: _service(code, label) for label in labels})
+
+
+def _yes_no(code: str) -> Choices:
+    """A service whose only options are "Yes" and "No", as a boolean."""
+    return Choices({False: _service(code, _NO), True: _service(code, "Yes")})
+
+
 _NO_STACKUP = _pcb(impedanceFlag="no", impedanceTemplateCode=None)
 _FULLY_TESTED = "Flying Probe Fully Test"
 
@@ -309,6 +421,13 @@ _PANEL_BY_CUSTOMER = Condition(
     ("pcb.delivery_format",),
     lambda s: s["pcb.delivery_format"] == "Panel by Customer",
     'pcb.delivery_format is "Panel by Customer"',
+)
+# efabb fr() (~28921-28937) and the add's list (~32750-32770) leave the
+# 4-wire Kelvin test, min via hole and outline tolerance out at 1 layer.
+_FROM_2_LAYERS = Condition(
+    ("pcb.layers",),
+    lambda s: whole(s, "pcb.layers") >= 2,
+    "pcb.layers is 2 or more",
 )
 
 OPTIONS: tuple[Option, ...] = (
@@ -444,7 +563,7 @@ OPTIONS: tuple[Option, ...] = (
         ),
         when=Condition(
             ("pcb.layers",),
-            lambda s: int(s["pcb.layers"]) >= 4,
+            lambda s: whole(s, "pcb.layers") >= 4,
             "pcb.layers is 4 or more",
             _pcb(insideCuprumThickness=None),
         ),
@@ -523,7 +642,7 @@ OPTIONS: tuple[Option, ...] = (
         ),
         when=Condition(
             ("pcb.layers",),
-            lambda s: int(s["pcb.layers"]) >= 4,
+            lambda s: whole(s, "pcb.layers") >= 4,
             "pcb.layers is 4 or more",
             _NO_STACKUP,
         ),
@@ -550,6 +669,85 @@ OPTIONS: tuple[Option, ...] = (
             "pcb.gold_fingers is true",
         ),
     ),
+    # The services' labels are their configOptionShow in JLCPCB's service
+    # list. efabb VAPG: fr() (~28933) and the add's list (~32767) send it at
+    # 2 and 4 layers only.
+    Option(
+        "pcb.via_plating_method",
+        _labels(
+            "VAPG",
+            "Not Specified",
+            "Conductive Adhesive",
+            "Horizontal Electroless Copper Plating",
+        ),
+        when=Condition(
+            ("pcb.layers",),
+            lambda s: whole(s, "pcb.layers") in (2, 4),
+            "pcb.layers is 2 or 4",
+        ),
+    ),
+    # efabb MVHC (~37852); the list's code is "mvhc".
+    Option(
+        "pcb.min_via_hole",
+        MinViaHole(
+            _labels(
+                "MVHC",
+                "0.3mm/(0.4/0.45mm)",
+                "0.25mm/(0.35/0.4mm)",
+                "0.2mm/(0.3/0.35mm)",
+                "0.15mm/(0.25/0.3mm)",
+                "0.1mm/(0.2/0.25mm)",
+            )
+        ),
+        # At 1 layer the flags keep the form's initial values (~24552-24553).
+        when=replace(
+            _FROM_2_LAYERS,
+            otherwise=_pcb(
+                advancedOptionsDisabled1=False, advancedOptionsDisabled2=False
+            ),
+        ),
+    ),
+    # efabb BOT row, shown from 2 layers (~41287-41290).
+    Option(
+        "pcb.board_outline_tolerance",
+        _labels("BOT", "±0.2mm(Regular)", "±0.1mm(Precision)"),
+        when=_FROM_2_LAYERS,
+    ),
+    # efabb Press-Fit Hole row, shown above 2 layers (~42447-42451); fr()
+    # keeps PTH at every layer count, so fewer layers send its "No".
+    Option(
+        "pcb.press_fit_holes",
+        _labels("PTH", _NO, "Yes (Tolerance +/-0.05mm)"),
+        when=Condition(
+            ("pcb.layers",),
+            lambda s: whole(s, "pcb.layers") > 2,
+            "pcb.layers is 3 or more",
+            _service("PTH", _NO),
+        ),
+    ),
+    # efabb Edge Plating row (ME_TR), shown for FR-4 (~42558).
+    Option("pcb.edge_plating", _yes_no("ME_TR")),
+    # efabb UL Marking row (~42811). "Yes (Specify Position)" needs a
+    # position the config cannot give and is left out.
+    Option("pcb.ul_marking", _labels("UL", _NO, "Yes (Any Position)")),
+    # efabb disabledSite() (~35450-35472) disables "High-definition Exposure
+    # Silkscreen" always; "EasyEDA multi-color silkscreen" needs an EasyEDA
+    # design and is left out.
+    Option(
+        "pcb.silkscreen_technology",
+        _labels(
+            "SI_TE",
+            "Ink-jet Printing Silkscreen",
+            "High-precision Printing Silkscreen",
+        ),
+    ),
+    # efabb OU_BO row, shown unless the order is a single PCB (~35475);
+    # fr() leaves it out for one (~28924). Panel by JLCPCB is not offered.
+    Option(
+        "pcb.x_out",
+        _labels("OU_BO", "Accept", "Not Accept"),
+        when=_PANEL_BY_CUSTOMER,
+    ),
     # efabb electrical test buttons (~41630-41850; i18n_shared_308-310 and
     # i18n_shared_engineering_text_rack) set flyingTest, which gr() (~28851)
     # also sends as testProduct.
@@ -568,6 +766,78 @@ OPTIONS: tuple[Option, ...] = (
         ),
         changes_board=False,
         default=_FULLY_TESTED,
+    ),
+    # efabb Confirm Production file (CPF); it chooses the order's workflow.
+    Option(
+        "pcb.confirm_production_file",
+        _yes_no("CPF"),
+        changes_board=False,
+        default=False,
+    ),
+    # efabb handleConfirmProductFile (~35526-35531): Yes sets
+    # autoConfirmProductionFile 1, which the dialog's "Do not confirm
+    # automatically" box sets to 0 (~44165-44192); No sets null.
+    Option(
+        "pcb.production_file_auto_confirm",
+        Choices(
+            {
+                True: _pcb(autoConfirmProductionFile=1),
+                False: _pcb(autoConfirmProductionFile=0),
+            }
+        ),
+        when=Condition(
+            ("pcb.confirm_production_file",),
+            lambda s: s["pcb.confirm_production_file"] is True,
+            "pcb.confirm_production_file is true",
+            _pcb(autoConfirmProductionFile=None),
+        ),
+        changes_board=False,
+        default=True,
+    ),
+    Option(
+        "pcb.kelvin_test",
+        _yes_no("4WKT"),
+        when=_FROM_2_LAYERS,
+        changes_board=False,
+        default=False,
+    ),
+    Option(
+        "pcb.paper_between_pcbs",
+        _yes_no("PPBP"),
+        changes_board=False,
+        default=False,
+    ),
+    Option(
+        "pcb.appearance_quality",
+        _labels("AQ", "IPC Class 2 Standard", "Superb Quality"),
+        changes_board=False,
+        default="IPC Class 2 Standard",
+    ),
+    Option(
+        "pcb.package_box",
+        _labels("PK_BOX", "With JLCPCB logo", "Blank box"),
+        changes_board=False,
+        default="With JLCPCB logo",
+    ),
+    # efabb IR takes several options (multipleFlag); its "No" excludes the
+    # others (jr() ~29531-29541).
+    Option(
+        "pcb.inspection_report",
+        Reports(
+            "IR",
+            (
+                "Final Inspection Report",
+                "Reliability Test Report",
+                "Electrical Test Report",
+                "Microsection Analysis Report",
+                "ROHS Test Report",
+                "Nickel Corrosion Test Report",
+                "SEM Inspection Report",
+                "Ionic Contamination Test Report",
+            ),
+        ),
+        changes_board=False,
+        default=(),
     ),
     # efabb PCB Remark textarea (~43942): maxlength 200 on form.remark, which
     # gr() (~28865) also sends as orderRemark.
@@ -709,8 +979,8 @@ def via_coverings(
 
 
 def _via_covering(s: Selection) -> str | None:
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
-    copper = float(s["pcb.outer_copper_weight"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
+    copper = number(s, "pcb.outer_copper_weight")
     offered = via_coverings(layers, thickness, copper)
     if s["pcb.via_covering"] not in offered:
         board = f"a {layers}-layer board of {_show(thickness)} mm"
@@ -768,7 +1038,7 @@ def _storage(key: str, s: Selection) -> str | None:
 
 
 def _assembly_quantity(s: Selection) -> str | None:
-    boards, assembled = int(s["pcb.quantity"]), int(s["pcba.quantity"])
+    boards, assembled = whole(s, "pcb.quantity"), whole(s, "pcba.quantity")
     if assembled > boards:
         return f"pcba.quantity: {assembled} exceeds pcb.quantity {boards}"
     if assembled == boards:
@@ -794,7 +1064,7 @@ _LEADED_HASL_DISABLED = ((1, 0.8), (4, 0.8), (1, 2.0), (2, 0.6), (4, 0.6))
 
 def _hasl_layers(s: Selection) -> str | None:
     # efabb cl(): both HASL finishes are disabled from 6 layers.
-    finish, layers = s["pcb.surface_finish"], int(s["pcb.layers"])
+    finish, layers = s["pcb.surface_finish"], whole(s, "pcb.layers")
     if finish in _HASL and layers >= 6:
         return (
             f"pcb.surface_finish: {_show(finish)} is not offered for "
@@ -804,7 +1074,7 @@ def _hasl_layers(s: Selection) -> str | None:
 
 
 def _leaded_hasl_thickness(s: Selection) -> str | None:
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
     if (
         s["pcb.surface_finish"] == "HASL(with lead)"
         and (layers, thickness) in _LEADED_HASL_DISABLED
@@ -839,8 +1109,8 @@ def outer_copper_weights(layers: int, thickness: float) -> tuple[float, ...]:
 
 
 def _outer_copper(s: Selection) -> str | None:
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
-    copper = float(s["pcb.outer_copper_weight"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
+    copper = number(s, "pcb.outer_copper_weight")
     offered = outer_copper_weights(layers, thickness)
     if copper not in offered:
         return (
@@ -854,7 +1124,7 @@ def _outer_copper(s: Selection) -> str | None:
 def _inner_copper(s: Selection) -> str | None:
     # efabb innerCuprumThicknessDisabled(): ca disables 2 oz on 8 layers at
     # 0.8 or 1.0 mm.
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
     if (
         s["pcb.inner_copper_weight"] == 2
         and layers == 8
@@ -870,7 +1140,7 @@ def _inner_copper(s: Selection) -> str | None:
 def _purple(s: Selection) -> str | None:
     # efabb Purple button: disabled below 0.8 mm unless the finish is ENIG or
     # OSP; cl() disables both HASL finishes on Purple at 0.6 mm or less.
-    thickness = float(s["pcb.thickness"])
+    thickness = number(s, "pcb.thickness")
     if (
         s["pcb.color"] == "Purple"
         and thickness < 0.8
@@ -908,7 +1178,7 @@ def _electrical_test_layers(s: Selection) -> str | None:
     # layers Sr() (~29361) and gr() (~28812) switch Random Test to Fully
     # Test. What the order allows below 4 layers needs the quote's order
     # type, so limits.electrical_test_problems checks it before the draft.
-    test, layers = s["pcb.electrical_test"], int(s["pcb.layers"])
+    test, layers = s["pcb.electrical_test"], whole(s, "pcb.layers")
     if (test == "Not Test" and layers != 1) or (
         test == "Flying Probe Random Test" and layers >= 4
     ):
@@ -929,9 +1199,266 @@ def _electrical_test_purple(s: Selection) -> str | None:
     return None
 
 
+_ENIG = "ENIG"
+
+
+def _edge_plating(s: Selection) -> str | None:
+    # efabb Edge Plating "Yes" (~42618-42622): disabled at 1 layer, below
+    # 0.6 mm, which pcb.thickness does not offer, and unless the finish is
+    # ENIG; cl() (~34352-34406) disables the other finishes with it.
+    if s["pcb.edge_plating"] is not True:
+        return None
+    if s["pcb.layers"] == 1:
+        return "pcb.edge_plating: true is not offered for 1-layer boards; set false"
+    if s["pcb.surface_finish"] != _ENIG:
+        return f'pcb.edge_plating: true needs pcb.surface_finish "{_ENIG}"'
+    return None
+
+
+def _press_fit(s: Selection) -> str | None:
+    # efabb Press-Fit Hole buttons (~42512): any but "No" is disabled unless
+    # the finish is ENIG; cl() disables the other finishes with it.
+    holes = s["pcb.press_fit_holes"]
+    if holes != _NO and s["pcb.surface_finish"] != _ENIG:
+        return (
+            f"pcb.press_fit_holes: {_show(holes)} needs pcb.surface_finish "
+            f'"{_ENIG}"'
+        )
+    return None
+
+
+_STANDARD_VIA = "0.3mm/(0.4/0.45mm)"
+_SMALLEST_VIA = "0.1mm/(0.2/0.25mm)"
+
+
+def _small_via_kelvin(s: Selection) -> str | None:
+    # efabb Ea() (~27788-27790) sets advancedOptionsDisabled1 for any min via
+    # but 0.3 mm, with which Rs() (~31449-31458) chooses 4-wire Kelvin Test
+    # "Yes" and its buttons are disabled (~43809-43812).
+    via = s["pcb.min_via_hole"]
+    if via != _STANDARD_VIA and s["pcb.kelvin_test"] is not True:
+        return (
+            f"pcb.kelvin_test: pcb.min_via_hole {_show(via)} needs the 4-wire "
+            "Kelvin test; set true"
+        )
+    return None
+
+
+def _small_via_covering(s: Selection) -> str | None:
+    # efabb Ea() (~27782-27787): on 2 layers a min via of 0.25 mm or less
+    # sets advancedOptionsDisabled2, with which Us() (~31608-31640) disables
+    # Tented, Untented and Copper paste Filled & Capped and da() picks
+    # Plugged.
+    via, covering = s["pcb.min_via_hole"], s["pcb.via_covering"]
+    if s["pcb.layers"] != 2 or via == _STANDARD_VIA:
+        return None
+    offered = [
+        v
+        for v in via_coverings(
+            2, number(s, "pcb.thickness"), number(s, "pcb.outer_copper_weight")
+        )
+        if v in ("Plugged", "Epoxy Filled & Capped")
+    ]
+    if covering not in offered:
+        return (
+            f"pcb.via_covering: {_show(covering)} is not offered on 2-layer "
+            f"boards with pcb.min_via_hole {_show(via)}; choose one of: "
+            + ", ".join(_show(v) for v in offered)
+        )
+    return None
+
+
+def _smallest_via(s: Selection) -> str | None:
+    # efabb mvhcDisabled() (~36010-36016): 0.1 mm is disabled above 1.0 mm
+    # and with either HASL finish, which cl() disables with it. Its clauses
+    # for 0.15 and 0.2 mm need 2.5 mm or more, which pcb.thickness does not
+    # offer.
+    if s["pcb.min_via_hole"] != _SMALLEST_VIA:
+        return None
+    thickness, finish = number(s, "pcb.thickness"), s["pcb.surface_finish"]
+    if thickness > 1:
+        why = "for boards thicker than 1.0 mm"
+    elif finish in _HASL:
+        why = f"with pcb.surface_finish {_show(finish)}"
+    else:
+        return None
+    return (
+        f"pcb.min_via_hole: {_show(_SMALLEST_VIA)} is not offered {why}; choose "
+        '"0.15mm/(0.25/0.3mm)" or larger'
+    )
+
+
+def _silkscreen_technology(s: Selection) -> str | None:
+    # efabb disabledSite() (~35467) disables High-precision on 1-layer FR-4.
+    technology = s["pcb.silkscreen_technology"]
+    if technology == "High-precision Printing Silkscreen" and s["pcb.layers"] == 1:
+        return (
+            f"pcb.silkscreen_technology: {_show(technology)} is not offered for "
+            '1-layer boards; set "Ink-jet Printing Silkscreen"'
+        )
+    return None
+
+
+def _product_kelvin(s: Selection) -> str | None:
+    # efabb Rs() (~31449-31458): Aerospace and Medical (orderProductType 2
+    # and 3) choose 4-wire Kelvin Test "Yes" from 2 layers and disable its
+    # buttons. The rule runs only where the test applies, from 2 layers.
+    product = s["pcb.product_type"]
+    if product in ("Aerospace", "Medical") and s["pcb.kelvin_test"] is not True:
+        return (
+            f"pcb.kelvin_test: pcb.product_type {_show(product)} needs the 4-wire "
+            "Kelvin test from 2 layers; set true"
+        )
+    return None
+
+
+_HORIZONTAL_PLATING = "Horizontal Electroless Copper Plating"
+
+
+def _heavy_copper(s: Selection) -> float | None:
+    """The outer copper weight when it is heavy copper the board is offered;
+    _outer_copper names a weight it is not offered."""
+    copper = number(s, "pcb.outer_copper_weight")
+    offered = outer_copper_weights(whole(s, "pcb.layers"), number(s, "pcb.thickness"))
+    return copper if copper >= _HEAVY_COPPER and copper in offered else None
+
+
+def _via_plating(s: Selection) -> str | None:
+    # efabb viaPlatingOptionDisabled() (~35804-35812): the capped coverings
+    # (adornBestrow 4 and 5) leave only horizontal electroless plating,
+    # which da() (~27353) chooses, and 2.5 oz or more leaves only
+    # Conductive Adhesive. Where the board is offered no capped covering,
+    # which _via_covering names, the covering decides no plating method;
+    # where it is offered one, the user's next covering likely needs it.
+    method, covering = s["pcb.via_plating_method"], s["pcb.via_covering"]
+    copper = _heavy_copper(s)
+    offered = via_coverings(
+        whole(s, "pcb.layers"),
+        number(s, "pcb.thickness"),
+        number(s, "pcb.outer_copper_weight"),
+    )
+    capped = ("Epoxy Filled & Capped", "Copper paste Filled & Capped")
+    if covering in capped and any(c in offered for c in capped):
+        if method != _HORIZONTAL_PLATING:
+            return (
+                f"pcb.via_plating_method: {_show(method)} is not offered with "
+                f"pcb.via_covering {_show(covering)}; set {_show(_HORIZONTAL_PLATING)}"
+            )
+    elif copper is not None and method != "Conductive Adhesive":
+        return (
+            f"pcb.via_plating_method: {_show(method)} is not offered with "
+            f'{copper:g} oz outer copper; set "Conductive Adhesive"'
+        )
+    return None
+
+
+def _superb_paper(s: Selection) -> str | None:
+    # efabb Ea() (~27712-27728) chooses Paper between PCBs "Yes" with Superb
+    # Quality, and disabledPPBP() (~35445) disables its "No" while Superb
+    # Quality is chosen.
+    if (
+        s["pcb.appearance_quality"] == "Superb Quality"
+        and s["pcb.paper_between_pcbs"] is not True
+    ):
+        return (
+            "pcb.paper_between_pcbs: false is not offered with "
+            'pcb.appearance_quality "Superb Quality"; set true'
+        )
+    return None
+
+
+def _economic_service(key: str, value: ConfigValue, s: Selection) -> str | None:
+    # efabb (~27966-27997) switches pcbAType to 0, Standard, with Precision
+    # outline tolerance, Edge Plating or Paper between PCBs chosen; the
+    # Precision button is disabled with Economic PCBA (~41324).
+    if s["pcba.type"] == "Economic" and s[key] == value:
+        return (
+            f'pcba.type: "Economic" is not offered with {key} {_show(value)}; set '
+            '"Standard"'
+        )
+    return None
+
+
+def chosen_reports(s: Selection) -> tuple[str, ...]:
+    reports = s["pcb.inspection_report"]
+    return reports if isinstance(reports, tuple) else ()
+
+
+def remove_reports(reports: list[str], why: str) -> str:
+    """The problem with chosen inspection reports the form does not offer."""
+    named = ", ".join(_show(report) for report in reports)
+    verb, them = ("is", "it") if len(reports) == 1 else ("are", "them")
+    return f"pcb.inspection_report: {named} {verb} not offered {why}; remove {them}"
+
+
+ROHS_REPORT = "ROHS Test Report"
+NICKEL_REPORT = "Nickel Corrosion Test Report"
+ELECTRICAL_REPORT = "Electrical Test Report"
+# efabb Ki() (~26966-26975) offers 1-layer boards these reports alone.
+_ONE_LAYER_REPORTS = (
+    "Final Inspection Report",
+    "Reliability Test Report",
+    ELECTRICAL_REPORT,
+)
+# efabb ta (~27119) and Zi() (~27102-27108): heavy copper on 2-layer FR-4,
+# the only boards that offer it, rules out these reports.
+_HEAVY_COPPER_REPORTS = (
+    ROHS_REPORT,
+    NICKEL_REPORT,
+    "SEM Inspection Report",
+    "Ionic Contamination Test Report",
+)
+
+
+def _one_layer_reports(s: Selection) -> str | None:
+    unoffered = [r for r in chosen_reports(s) if r not in _ONE_LAYER_REPORTS]
+    if s["pcb.layers"] == 1 and unoffered:
+        return remove_reports(unoffered, "for 1-layer boards")
+    return None
+
+
+def _report_finish(s: Selection) -> str | None:
+    # efabb aa() (~27129-27134): the RoHS report is disabled with HASL with
+    # lead, and the nickel report with either HASL or OSP; cl()
+    # (~34352-34406) disables those finishes with them.
+    reports, finish = chosen_reports(s), s["pcb.surface_finish"]
+    if ROHS_REPORT in reports and finish == "HASL(with lead)":
+        return remove_reports(
+            [ROHS_REPORT], f"with pcb.surface_finish {_show(finish)}"
+        )
+    if NICKEL_REPORT in reports and finish != _ENIG:
+        return (
+            f"pcb.inspection_report: {_show(NICKEL_REPORT)} needs "
+            f'pcb.surface_finish "{_ENIG}"'
+        )
+    return None
+
+
+def _report_test(s: Selection) -> str | None:
+    # efabb aa() (~27138): the Electrical Test Report is disabled unless
+    # flyingTest is 2, Fully Test, or 6, E-Test Fixture.
+    if ELECTRICAL_REPORT in chosen_reports(s) and s["pcb.electrical_test"] not in (
+        _FULLY_TESTED,
+        "E-Test Fixture",
+    ):
+        return (
+            f"pcb.inspection_report: {_show(ELECTRICAL_REPORT)} needs "
+            f'pcb.electrical_test "{_FULLY_TESTED}" or "E-Test Fixture"'
+        )
+    return None
+
+
+def _report_copper(s: Selection) -> str | None:
+    unoffered = [r for r in chosen_reports(s) if r in _HEAVY_COPPER_REPORTS]
+    copper = _heavy_copper(s)
+    if copper is not None and unoffered:
+        return remove_reports(unoffered, f"with {copper:g} oz outer copper")
+    return None
+
+
 # Clauses that depend on server state (holiday mode, build time, account
-# lists), on the board size from gerber detection, or on service options the
-# template fixes are not checked here.
+# lists), on the board size from gerber detection or on the quote are not
+# checked here.
 _RULES = (
     Rule(("pcb.different_design", "pcb.delivery_format"), _different_design),
     Rule(("pcb.color", "pcb.silkscreen"), _silkscreen),
@@ -972,7 +1499,127 @@ _RULES = (
         ("pcba.type", "pcba.fixture_storage"),
         functools.partial(_storage, "pcba.fixture_storage"),
     ),
+    Rule(("pcb.layers", "pcb.surface_finish", "pcb.edge_plating"), _edge_plating),
+    Rule(("pcb.surface_finish", "pcb.press_fit_holes"), _press_fit),
+    Rule(("pcb.min_via_hole", "pcb.kelvin_test"), _small_via_kelvin),
+    Rule(
+        (
+            "pcb.layers",
+            "pcb.thickness",
+            "pcb.outer_copper_weight",
+            "pcb.via_covering",
+            "pcb.min_via_hole",
+        ),
+        _small_via_covering,
+    ),
+    Rule(
+        ("pcb.thickness", "pcb.surface_finish", "pcb.min_via_hole"), _smallest_via
+    ),
+    Rule(("pcb.layers", "pcb.silkscreen_technology"), _silkscreen_technology),
+    Rule(("pcb.product_type", "pcb.kelvin_test"), _product_kelvin),
+    Rule(
+        (
+            "pcb.layers",
+            "pcb.thickness",
+            "pcb.outer_copper_weight",
+            "pcb.via_covering",
+            "pcb.via_plating_method",
+        ),
+        _via_plating,
+    ),
+    Rule(("pcb.appearance_quality", "pcb.paper_between_pcbs"), _superb_paper),
+    *(
+        Rule(("pcba.type", key), functools.partial(_economic_service, key, value))
+        for key, value in (
+            ("pcb.board_outline_tolerance", "±0.1mm(Precision)"),
+            ("pcb.edge_plating", True),
+            ("pcb.paper_between_pcbs", True),
+        )
+    ),
+    Rule(("pcb.layers", "pcb.inspection_report"), _one_layer_reports),
+    Rule(("pcb.surface_finish", "pcb.inspection_report"), _report_finish),
+    Rule(("pcb.electrical_test", "pcb.inspection_report"), _report_test),
+    Rule(
+        (
+            "pcb.layers",
+            "pcb.thickness",
+            "pcb.outer_copper_weight",
+            "pcb.inspection_report",
+        ),
+        _report_copper,
+    ),
 )
+
+
+# Services the CLI offers no key for, which efabb fr() (~28921-28937) and
+# the add's list (~32750-32770) send where they apply, at "No": Blind Slots,
+# and Countersink Hole and Backdrill by layers and thickness.
+_UNKEYED_SERVICES: tuple[tuple[str, Callable[[Selection], bool]], ...] = (
+    ("BVH", lambda s: True),
+    (
+        "CKHE",
+        lambda s: whole(s, "pcb.layers") != 1 and number(s, "pcb.thickness") >= 0.6,
+    ),
+    (
+        "BKDG",
+        lambda s: number(s, "pcb.thickness") > 0.6 and whole(s, "pcb.layers") >= 4,
+    ),
+)
+
+
+UNKEYED_SERVICES = frozenset(code for code, _ in _UNKEYED_SERVICES)
+# Services the draft never sends for the orders the CLI makes: the 2D
+# barcode's QRCPT and 2DBS go only with mark type 4 (~32759, ~32771), the
+# humidity card not at the draft template's typeNum 4 (~32768), and
+# impedance control and its report only with a specified stackup
+# (~32760-32761), which the config cannot choose.
+_UNSENT_SERVICES = ("QRCPT", "2DBS", "HIC", "IM_TR", "ITR")
+
+
+def _option_services(option: Option) -> set[str]:
+    """The codes of the services an option sends for any of its values."""
+    values = option.values
+    if isinstance(values, MinViaHole):
+        values = values.labels
+    sets: list[Fields] = []
+    if isinstance(values, Choices):
+        sets += values.by_value.values()
+    if isinstance(values, Reports):
+        sets.append(values.encode((), {}))
+    if option.when:
+        sets.append(option.when.otherwise)
+    prefix = f"{SERVICES}."
+    return {
+        path.removeprefix(prefix)
+        for fields in sets
+        for path in fields
+        if path.startswith(prefix)
+    }
+
+
+# The services some option or the board decides on, by code.
+KNOWN_SERVICES = frozenset(
+    {code for option in OPTIONS for code in _option_services(option)}
+    | UNKEYED_SERVICES
+    | set(_UNSENT_SERVICES)
+)
+
+
+def service_value(key: str, label: str) -> ConfigValue | None:
+    """The value of service option ``key`` that chooses the service's option
+    with this label alone; None when the CLI has none."""
+    (values,) = [option.values for option in OPTIONS if option.key == key]
+    if isinstance(values, MinViaHole):
+        values = values.labels
+    if isinstance(values, Reports):
+        if label == _NO:
+            return ()
+        return (label,) if label in values.labels else None
+    if isinstance(values, Choices):
+        for value, fields in values.by_value.items():
+            if list(fields.values()) == [[label]]:
+                return value
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -986,16 +1633,23 @@ class EncodedOptions:
     defaulted: tuple[str, ...]
 
 
-def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptions:
+def encode_options(
+    sections: Mapping[str, Mapping[str, object]], defaults: Selection | None = None
+) -> EncodedOptions:
     """Validate the ``pcb`` and ``pcba`` sections and encode them.
 
-    A left-out option that applies takes its default, and the rules judge
-    the options with the defaults filled in. Raises OptionsError naming
-    every unknown, missing or invalid option.
+    A left-out option that applies takes its default, or its value in
+    ``defaults``: JLCPCB's default where its service list's differs. The
+    rules judge the options with the defaults filled in, and a rule broken
+    by one of ``defaults`` says that JLCPCB's default has changed. Raises
+    OptionsError naming every unknown, missing or invalid option.
     """
+    changed = defaults or {}
     problems = _unknown_keys(sections)
     selection: dict[str, ConfigValue] = {}
     defaulted: list[str] = []
+    # The CLI's default of each option that took one of ``defaults``.
+    replaced: dict[str, ConfigValue | None] = {}
     fields: dict[str, JsonValue] = {}
     for option in OPTIONS:
         condition = option.when
@@ -1010,8 +1664,11 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
                 )
             fields.update(condition.otherwise)
             continue
-        if name not in table and option.default is not None:
-            selection[option.key] = option.default
+        default = changed.get(option.key, option.default)
+        if name not in table and default is not None:
+            if option.key in changed:
+                replaced[option.key] = option.default
+            selection[option.key] = default
             defaulted.append(option.key)
             continue
         if name not in table:
@@ -1031,7 +1688,16 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
         if all(k in selection for k in rule.depends_on):
             problem = rule.problem(selection)
             if problem:
-                problems.append(problem)
+                problems.append(
+                    problem
+                    + "".join(
+                        f"; JLCPCB's default for {key} has changed from "
+                        f"{_show(replaced[key])} to {_show(selection[key])}, so "
+                        "state a value for it"
+                        for key in rule.depends_on
+                        if key in replaced
+                    )
+                )
     if problems:
         raise OptionsError(problems)
     options: dict[str, ConfigValue] = {}
@@ -1040,6 +1706,9 @@ def encode_options(sections: Mapping[str, Mapping[str, object]]) -> EncodedOptio
             value = selection[option.key]
             options[option.key] = value
             fields.update(option.values.encode(value, selection))
+    for code, applies in _UNKEYED_SERVICES:
+        if applies(selection):
+            fields.update(_service(code, _NO))
     return EncodedOptions(options, _payload(fields), tuple(defaulted))
 
 
@@ -1081,7 +1750,7 @@ def _unknown_keys(sections: Mapping[str, Mapping[str, object]]) -> list[str]:
 
 
 def _payload(fields: Mapping[str, JsonValue]) -> Payload:
-    payload: Payload = {PCB_GOODS: {}, SMT_GOODS: {}}
+    payload: Payload = {PCB_GOODS: {}, SMT_GOODS: {}, SERVICES: {}}
     for path, value in fields.items():
         target, name = path.split(".", 1)
         payload[target][name] = copy.deepcopy(value)
@@ -1317,6 +1986,9 @@ READBACK: dict[str, Readback] = {
     # cart's reads hold null even where the form set it, so neither a
     # missing nor a null one is compared.
     **_null_or_echoed("laminationLevels"),
+    # Not in any recorded read-back, of drafts sent with either flag true or
+    # false, so a missing one is not compared.
+    **_null_or_echoed("advancedOptionsDisabled1", "advancedOptionsDisabled2"),
 }
 
 
@@ -1343,10 +2015,13 @@ class ReadbackCheck:
     # Read-back sections missing or null although their counterpart was
     # sent: nothing in them was compared.
     absent_sections: tuple[str, ...]
+    # Stored services that were not sent.
+    unsent: tuple[str, ...]
 
 
 # Each read-back section and the sent section it reports.
 _SECTIONS = {PCB_GOODS: PCB_GOODS, SMT_CACHE: SMT_GOODS}
+_SERVICE = f"{SERVICES}."
 
 
 class _Absent:
@@ -1361,7 +2036,10 @@ def compare_readback(
 ) -> ReadbackCheck:
     """Compare a read-back's ``data`` with the form state that was sent.
 
-    ``sent`` holds the ``pcbGoods`` and ``smtGoodsParam`` of the request.
+    ``sent`` holds the ``pcbGoods`` and ``smtGoodsParam`` of the request,
+    and its ``SERVICES`` entries by code in capitals. A service is compared
+    on the set of its options' configOptionName, which JLCPCB stores as
+    sent; Inspection Report sends one entry per report.
     """
     fields = flatten_readback(stored)
     sections = [name for name in _SECTIONS if isinstance(stored.get(name), dict)]
@@ -1370,10 +2048,14 @@ def compare_readback(
         for name, sent_name in _SECTIONS.items()
         if name not in sections and sent_name in sent
     ]
+    if SERVICES in sent and not isinstance(stored.get(SERVICES), list):
+        absent.append(SERVICES)
     mismatches: list[Mismatch] = []
     unknown: list[str] = []
     unverified: list[str] = []
     for path, value in fields.items():
+        if path.startswith(_SERVICE):
+            continue
         readback = READBACK.get(path)
         if readback is None:
             unknown.append(path)
@@ -1406,13 +2088,50 @@ def compare_readback(
             and not isinstance(_lookup(sent, readback.sent), _Absent)
         ):
             unverified.append(path)
+    services = sent.get(SERVICES, {})
+    for code, entries in services.items():
+        path = f"{_SERVICE}{code}"
+        if path not in fields:
+            if SERVICES not in absent:
+                unverified.append(path)
+            continue
+        names = _option_names(entries, "configOptionName")
+        stored_names = _option_names(fields[path], "configOptionName")
+        if set(names) != set(stored_names):
+            labels = _option_names(entries, "configOptionShow")
+            mismatches.append(
+                Mismatch(path, list(labels), list(names), list(stored_names))
+            )
+    # Like a section, the services count only where the request sent them.
+    unsent = [
+        path
+        for path in fields
+        if SERVICES in sent
+        and path.startswith(_SERVICE)
+        and path.removeprefix(_SERVICE) not in services
+    ]
     return ReadbackCheck(
-        tuple(mismatches), tuple(unknown), tuple(unverified), tuple(absent)
+        tuple(mismatches),
+        tuple(unknown),
+        tuple(unverified),
+        tuple(absent),
+        tuple(unsent),
+    )
+
+
+def _option_names(entries: JsonValue, name: str) -> tuple[str, ...]:
+    """The ``name`` text of each service entry."""
+    listed = entries if isinstance(entries, list) else []
+    return tuple(
+        text
+        for entry in listed
+        if isinstance(entry, dict) and isinstance(text := entry.get(name), str)
     )
 
 
 def flatten_readback(stored: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    """A read-back's stored fields by path, as READBACK names them.
+    """A read-back's stored fields by path, as READBACK names them, and its
+    services' entries as ``SERVICES.<code>``, the code in capitals.
 
     Only the sections that report stored options count; a section that is
     missing or null holds no fields.
@@ -1422,6 +2141,13 @@ def flatten_readback(stored: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
         section = stored.get(name)
         if isinstance(section, dict):
             _flatten(name, section, fields)
+    services: dict[str, list[JsonValue]] = {}
+    listed = stored.get(SERVICES)
+    for entry in listed if isinstance(listed, list) else []:
+        code = entry.get("serviceConfigCode") if isinstance(entry, dict) else None
+        if isinstance(code, str):
+            services.setdefault(f"{_SERVICE}{code.upper()}", []).append(entry)
+    fields.update(services)
     return fields
 
 

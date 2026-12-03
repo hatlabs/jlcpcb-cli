@@ -4,6 +4,7 @@
   "message": null,
   "errorCode": null,
   "data": {
-    "cuprum_thickness_limit": true
+    "cuprum_thickness_limit": true,
+    "smt_paper_limit": true
   }
 }
