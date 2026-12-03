@@ -187,3 +187,164 @@ class TestEdgeRails:
         rails = limits.edge_rails(Size(60, 100), selection)
 
         assert rails == limits.Rails(ordered=Size(60, 100), added=Size(0, 0))
+
+
+_FULLY, _RANDOM = "Flying Probe Fully Test", "Flying Probe Random Test"
+_NOT_TEST = "Not Test"
+_LEFT_OUT = ("pcb.electrical_test",)
+_TWO_LAYERS = {
+    "pcb.layers": 2,
+    "pcb.electrical_test": _FULLY,
+    "pcb.castellated_holes": False,
+    "pcb.color": "Green",
+}
+# A board with a side under the 20 mm from which efabb offers Fully Test on
+# a batch order below 4 layers (~41750).
+_SMALL = Size(50, 19.9)
+
+
+def _selection(**selection) -> dict:
+    return _TWO_LAYERS | {f"pcb.{key}": value for key, value in selection.items()}
+
+
+def _forced(order_type: str, size: Size = Size(100, 100), **selection) -> dict:
+    return limits.order_forced(order_type, size, _selection(**selection), _LEFT_OUT)
+
+
+def _problems(order_type: str, size: Size, **selection) -> list[str]:
+    return limits.electrical_test_problems(order_type, size, _selection(**selection))
+
+
+class TestTestTheOrderForces:
+    def test_small_two_layer_batch_order_takes_random_test(self):
+        # Fully Test is disabled there, and fa() (~27301-27308) takes it to
+        # Random Test.
+        assert _forced("batch", _SMALL) == {"pcb.electrical_test": _RANDOM}
+
+    @pytest.mark.parametrize("size", [Size(20, 20), Size(100, 100)])
+    def test_two_layer_batch_order_takes_random_test_whatever_the_size(self, size):
+        # Sr() sets Random Test on a 2-layer batch order (~29353-29355),
+        # though the form still offers Fully Test from 20 mm a side.
+        assert _forced("batch", size) == {"pcb.electrical_test": _RANDOM}
+
+    def test_two_layer_example_order_keeps_the_default_fully_test(self):
+        assert _forced("example", _SMALL) == {}
+
+    @pytest.mark.parametrize("layers", [4, 6])
+    def test_four_or_more_layers_keep_fully_test(self, layers):
+        assert _forced("batch", Size(10, 10), layers=layers) == {}
+
+    def test_stated_test_is_not_forced(self):
+        assert limits.order_forced("batch", _SMALL, _TWO_LAYERS, ()) == {}
+
+    def test_castellated_holes_keep_fully_test_from_20_mm_a_side(self):
+        assert _forced("batch", Size(20, 20), castellated_holes=True) == {}
+
+    def test_small_castellated_batch_order_takes_random_test(self):
+        # fa() (~27301-27308) takes the disabled Fully Test to Random Test,
+        # which castellated holes keep under 20 mm a side (~27286-27295).
+        assert _forced("batch", _SMALL, castellated_holes=True) == {
+            "pcb.electrical_test": _RANDOM
+        }
+
+    def test_small_one_layer_batch_order_takes_not_test(self):
+        # Sr() sets Not Test at 1 layer (~29351) after fa() has taken the
+        # disabled Fully Test to Random Test.
+        assert _forced("batch", _SMALL, layers=1) == {"pcb.electrical_test": _NOT_TEST}
+
+    @pytest.mark.parametrize(
+        ("order_type", "size"), [("example", _SMALL), ("batch", Size(20, 20))]
+    )
+    def test_one_layer_order_keeps_fully_test_where_the_form_offers_it(
+        self, order_type, size
+    ):
+        assert _forced(order_type, size, layers=1) == {}
+
+    def test_not_test_the_config_rules_out_is_not_forced(self):
+        # Not Test is not offered on Purple, so stage C asks for a test.
+        assert _forced("batch", _SMALL, layers=1, color="Purple") == {}
+
+
+class TestTestTheOrderOffers:
+    @pytest.mark.parametrize(
+        ("size", "fails"),
+        [(Size(20, 20), False), (Size(50, 19.99), True), (Size(19.99, 50), True)],
+    )
+    def test_fully_test_on_a_batch_order_needs_both_sides_of_20_mm(
+        self, size, fails
+    ):
+        problems = limits.electrical_test_problems("batch", size, _TWO_LAYERS)
+
+        assert bool(problems) is fails
+
+    def test_fully_test_on_a_small_example_order_is_offered(self):
+        assert limits.electrical_test_problems("example", Size(5, 5), _TWO_LAYERS) == []
+
+    def test_random_test_on_a_batch_order_is_offered(self):
+        s = _TWO_LAYERS | {"pcb.electrical_test": _RANDOM}
+
+        assert limits.electrical_test_problems("batch", Size(100, 100), s) == []
+
+    def test_small_four_layer_batch_order_is_offered_fully_test(self):
+        s = _TWO_LAYERS | {"pcb.layers": 4}
+
+        assert limits.electrical_test_problems("batch", Size(10, 10), s) == []
+
+    def test_fully_test_on_a_small_one_layer_batch_order_names_not_test(self):
+        assert _problems("batch", _SMALL, layers=1) == [
+            f'pcb.electrical_test: "{_FULLY}" is not offered for 1-layer boards '
+            'with a side under 20 mm when JLCPCB quotes the order as "batch"; '
+            'the board is 50 x 19.9 mm; set "Not Test"'
+        ]
+
+    @pytest.mark.parametrize("test", [_NOT_TEST, _RANDOM])
+    def test_small_one_layer_batch_order_is_offered_the_other_tests(self, test):
+        assert _problems("batch", _SMALL, layers=1, electrical_test=test) == []
+
+    @pytest.mark.parametrize("test", [_NOT_TEST, _RANDOM, _FULLY])
+    @pytest.mark.parametrize(
+        ("order_type", "size"), [("example", _SMALL), ("batch", Size(20, 20))]
+    )
+    def test_one_layer_order_is_offered_every_test(self, test, order_type, size):
+        assert _problems(order_type, size, layers=1, electrical_test=test) == []
+
+    def test_test_the_form_leaves_that_the_config_rules_out_names_the_others(
+        self,
+    ):
+        assert _problems("batch", _SMALL, layers=1, color="Purple") == [
+            f'pcb.electrical_test: "{_FULLY}" is not offered for 1-layer boards '
+            'with a side under 20 mm when JLCPCB quotes the order as "batch"; '
+            'the board is 50 x 19.9 mm; "Not Test", which the form leaves for '
+            'this order, is not offered with pcb.color "Purple"; state one of: '
+            f'"{_RANDOM}"'
+        ]
+
+    def test_random_test_on_a_small_castellated_batch_order_is_the_forms(self):
+        assert (
+            _problems("batch", _SMALL, castellated_holes=True, electrical_test=_RANDOM)
+            == []
+        )
+
+    def test_fully_test_on_a_small_castellated_batch_order_names_random_test(
+        self,
+    ):
+        assert _problems("batch", _SMALL, castellated_holes=True) == [
+            f'pcb.electrical_test: "{_FULLY}" is not offered for 2-layer boards '
+            'with a side under 20 mm when JLCPCB quotes the order as "batch"; '
+            f'the board is 50 x 19.9 mm; set "{_RANDOM}"'
+        ]
+
+    def test_random_test_with_castellated_holes_names_fully_test(self):
+        # The Random Test button is disabled with castellated holes (~41688).
+        assert _problems(
+            "batch", Size(20, 20), castellated_holes=True, electrical_test=_RANDOM
+        ) == [
+            f'pcb.electrical_test: "{_RANDOM}" is not offered with '
+            f'pcb.castellated_holes true; set "{_FULLY}"'
+        ]
+
+    def test_random_test_on_a_two_layer_example_order_names_fully_test(self):
+        assert _problems("example", _SMALL, electrical_test=_RANDOM) == [
+            f'pcb.electrical_test: "{_RANDOM}" is not offered for 2-layer boards '
+            f'when JLCPCB quotes the order as "example"; set "{_FULLY}"'
+        ]

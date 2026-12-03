@@ -12,12 +12,23 @@ Citations follow form_options: ``efabb`` is the form bundle
 
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import StrEnum
 
-from jlcpcb_cli.core.form_options import JsonValue, Selection, outer_copper_weights
+from jlcpcb_cli.core.form_options import (
+    ConfigValue,
+    JsonValue,
+    Selection,
+    outer_copper_weights,
+    ruled_out_by,
+)
+
+# The order types JLCPCB's quote names, the only ones efabb compares
+# orderType with (~29350-29365, ba() ~27349).
+EXAMPLE, BATCH = "example", "batch"
+ORDER_TYPES = (EXAMPLE, BATCH)
 
 # efabb stencilPlyDisabled() (~35601): while the holiday restrictions are on,
 # thicknesses up to 0.6 mm are disabled.
@@ -664,33 +675,263 @@ def order_limit_warnings(check: OrderLimitCheck, s: Selection) -> list[str]:
     return [f"pcba.type: JLCPCB notes for this order: {check.tips}"]
 
 
+_FULLY_TEST = "Flying Probe Fully Test"
+_RANDOM_TEST = "Flying Probe Random Test"
+_TEST_FIXTURE = "E-Test Fixture"
+# efabb pcbBoardArea (Ti, ~25972-25978) writes the area with toFixed(4).
+_AREA_STEP = Decimal("0.0001")
+# efabb fa() (~27286-27302) and the Fully Test button (~41750): on a batch
+# order below 4 layers, a side of the size ordered under this many mm
+# disables Fully Test, and fa() switches it to Random Test.
+_SMALL_TESTED_SIDE = 20
+
+
+_NOT_TEST = "Not Test"
+_TEST_KEY = "pcb.electrical_test"
+
+
+def _order_test(order_type: str, ordered: Size, s: Selection) -> ConfigValue:
+    """The electrical test efabb's Sr() (~29343-29368) leaves the quoted
+    order, starting from Fully Test, the CLI's default.
+
+    fa("flyTest") first switches Fully Test to Random Test where its button
+    is disabled (~27301-27308). At 1 layer Sr() then sets Not Test
+    (~29351). On 2-layer boards it sets Random Test for a batch order and
+    Fully Test for an example order; fa() turns that Random Test back to
+    Fully Test on a board with castellated holes unless a side is under
+    20 mm (~27286-27299). From 4 layers it keeps Fully Test.
+    """
+    layers = int(s["pcb.layers"])
+    if layers == 1:
+        return _NOT_TEST
+    if layers != 2 or order_type == EXAMPLE:
+        return _FULLY_TEST
+    if s["pcb.castellated_holes"] is True and ordered.shorter >= _SMALL_TESTED_SIDE:
+        return _FULLY_TEST
+    return _RANDOM_TEST
+
+
+def _test_buttons(
+    order_type: str, ordered: Size, s: Selection
+) -> dict[str, str | None]:
+    """Each test button efabb shows a quoted order below 4 layers
+    (~41634-41850), with why it is not offered, or None when it is.
+
+    The inspection report, which also disables Random Test and Not Test, is
+    "No" in the draft.
+    """
+    layers = int(s["pcb.layers"])
+    random: str | None = None
+    if not (layers == 1 or (layers == 2 and order_type == BATCH)):
+        random = (
+            f"for {layers}-layer boards when JLCPCB quotes the order as "
+            f'"{order_type}"'
+        )
+    elif s["pcb.castellated_holes"] is True:
+        random = "with pcb.castellated_holes true"
+    fully: str | None = None
+    if order_type == BATCH and ordered.shorter < _SMALL_TESTED_SIDE:
+        fully = (
+            f"for {layers}-layer boards with a side under {_SMALL_TESTED_SIDE} mm "
+            f'when JLCPCB quotes the order as "{BATCH}"; the board is {ordered}'
+        )
+    not_test: str | None = None
+    if layers != 1:
+        not_test = f"for {layers}-layer boards"
+    elif s["pcb.color"] == "Purple":
+        not_test = 'on "Purple" solder mask'
+    return {_RANDOM_TEST: random, _FULLY_TEST: fully, _NOT_TEST: not_test}
+
+
+def _test_allowed(
+    test: ConfigValue, order_type: str, ordered: Size, s: Selection
+) -> bool:
+    """Whether the form leaves ``test`` on the quoted order: its button is
+    offered, or it is the test the form's own switching leaves."""
+    buttons = _test_buttons(order_type, ordered, s)
+    offered = str(test) in buttons and buttons[str(test)] is None
+    return offered or test == _order_test(order_type, ordered, s)
+
+
+def _left_out_test(order_type: str, ordered: Size, s: Selection) -> ConfigValue:
+    """The test a left-out key takes: the test the form leaves the quoted
+    order, except that at 1 layer, where the form starts at Not Test, it
+    keeps the CLI's default, Fully Test, wherever the order allows it."""
+    if int(s["pcb.layers"]) == 1 and _test_allowed(
+        _FULLY_TEST, order_type, ordered, s
+    ):
+        return _FULLY_TEST
+    return _order_test(order_type, ordered, s)
+
+
+def _ruled_out_by(test: ConfigValue, s: Selection) -> list[str]:
+    return ruled_out_by({**s, _TEST_KEY: test}, _TEST_KEY)
+
+
+def _test_to_set(order_type: str, ordered: Size, s: Selection) -> str:
+    """What to set in place of a test the quoted order rules out: the test
+    a left-out key takes or, when the config's other options rule that out,
+    one of the tests that remain."""
+    test = _left_out_test(order_type, ordered, s)
+    others = _ruled_out_by(test, s)
+    if not others:
+        return f"set {_quoted(str(test))}"
+    remaining = [
+        _quoted(t)
+        for t in _test_buttons(order_type, ordered, s)
+        if _test_allowed(t, order_type, ordered, s) and not _ruled_out_by(t, s)
+    ]
+    ruling = " and ".join(f"{key} {_value(key, s)}" for key in others)
+    return (
+        f"{_quoted(str(test))}, which the form leaves for this order, is not "
+        f"offered with {ruling}; state one of: {', '.join(remaining)}"
+    )
+
+
+def order_forced(
+    order_type: str, ordered: Size, s: Selection, left_out: Collection[str]
+) -> dict[str, ConfigValue]:
+    """The values the quoted order forces on the options the config left
+    out, where they differ from the defaults ``s`` holds.
+
+    Below 4 layers a left-out test takes the test _left_out_test gives. A
+    forced test the config's other options rule out is left for
+    electrical_test_problems to name.
+    ``ordered`` is the size the draft orders, which the form judges.
+    """
+    forced: dict[str, ConfigValue] = {}
+    if _TEST_KEY in left_out and int(s["pcb.layers"]) < 4:
+        test = _left_out_test(order_type, ordered, s)
+        if test != s[_TEST_KEY] and not _ruled_out_by(test, s):
+            forced[_TEST_KEY] = test
+    return forced
+
+
+def electrical_test_problems(order_type: str, ordered: Size, s: Selection) -> list[str]:
+    """The electrical test below 4 layers against what the form leaves the
+    quoted order: a test passes when its button is offered or when it is
+    the test the form's own switching leaves, and otherwise names the test
+    to set.
+
+    From 4 layers stage A judges the test; E-Test Fixture has its own
+    checks.
+    """
+    test = s[_TEST_KEY]
+    buttons = _test_buttons(order_type, ordered, s)
+    if (
+        int(s["pcb.layers"]) >= 4
+        or str(test) not in buttons
+        or _test_allowed(test, order_type, ordered, s)
+    ):
+        return []
+    return [
+        f"pcb.electrical_test: {_quoted(str(test))} is not offered "
+        f"{buttons[str(test)]}; {_test_to_set(order_type, ordered, s)}"
+    ]
+
+
+def fixture_chosen(s: Selection) -> bool:
+    """Whether the config chose E-Test Fixture, for which the form reads
+    two server config values."""
+    return s["pcb.electrical_test"] == _TEST_FIXTURE
+
+
+def fixture_switch_problems(rack_area: float | None, s: Selection) -> list[str]:
+    """E-Test Fixture against JLCPCB's switch for it, without which efabb
+    shows no E-Test Fixture button (~41835); ``rack_area`` is the server's
+    test rack area, None while the switch is off."""
+    if fixture_chosen(s) and rack_area is None:
+        return [
+            f"pcb.electrical_test: {_quoted(_TEST_FIXTURE)} needs JLCPCB's "
+            f"E-Test Fixture switch, which is off; set {_quoted(_FULLY_TEST)}"
+        ]
+    return []
+
+
+def _board_area(ordered: Size) -> float:
+    """efabb pcbBoardArea (Ti, ~25972-25978): the form's width times its
+    length, in m², as toFixed(4) writes it."""
+    area = Decimal(ordered.width_mm / 1000 * (ordered.length_mm / 1000))
+    return float(area.quantize(_AREA_STEP, ROUND_HALF_UP))
+
+
+def fixture_area_problems(
+    order_type: str, ordered: Size, rack_area: float | None, s: Selection
+) -> list[str]:
+    """E-Test Fixture against the quoted order: efabb shows its button only
+    on a batch order whose board area times pcb.quantity exceeds the
+    server's test rack area (~41834-41837). ``rack_area`` is None unless
+    the config chose E-Test Fixture.
+
+    The button also needs FR-4 or plateType 8 and is disabled at 0.4 mm
+    (~41837-41839); pcb.base_material and pcb.thickness offer neither
+    other choice. The value to set is the test a left-out key takes.
+    """
+    if not fixture_chosen(s) or rack_area is None:
+        return []
+    instead = _test_to_set(order_type, ordered, s)
+    fixture = f"pcb.electrical_test: {_quoted(_TEST_FIXTURE)} needs"
+    if order_type != BATCH:
+        return [
+            f'{fixture} a {BATCH} order, and JLCPCB quotes this one as "{order_type}"; '
+            f"{instead}"
+        ]
+    area, quantity = _board_area(ordered), int(s["pcb.quantity"])
+    if area * quantity > rack_area:
+        return []
+    return [
+        f"{fixture} the board area times pcb.quantity above JLCPCB's test rack "
+        f"area of {rack_area:g} m²; the order has {area:g} m² x {quantity} = "
+        f"{area * quantity:g} m²; {instead}"
+    ]
+
+
 def _thicknesses(values: Sequence[float]) -> str:
     return ", ".join(f"{mm:.1f}" for mm in values)
 
 
 def thickness_problems(
-    offered: Sequence[float], limits: OrderLimits, s: Selection
+    offered: Sequence[float],
+    limits: OrderLimits,
+    s: Selection,
+    order_type: str | None = None,
 ) -> list[str]:
-    """The thickness against the list efabb Ya() shows for the layer count.
+    """The thickness against the list efabb Ya() shows for the layer count,
+    and the quote's order type once there is one.
 
     ``offered`` holds the list's thicknesses with chooseFlag; a thickness
     without it is a disabled button (~37628).
     """
     layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    orders = "boards" if order_type is None else f"{order_type} orders"
+    boards = f"{layers}-layer {orders}"
     if not offered:
-        return [f"pcb.thickness: JLCPCB offers no thickness for {layers}-layer boards"]
+        return [f"pcb.thickness: JLCPCB offers no thickness for {boards}"]
     open_now = [
         mm for mm in offered if not (limits.holiday and mm <= _HOLIDAY_MAX_THIN)
     ]
     if thickness not in offered:
         return [
-            f"pcb.thickness: {thickness:.1f} mm is not offered for {layers}-layer "
-            f"boards; choose one of: {_thicknesses(open_now)}"
+            f"pcb.thickness: {thickness:.1f} mm is not offered for {boards}; "
+            f"choose one of: {_thicknesses(open_now)}"
         ]
     if thickness not in open_now:
         return [
             f"pcb.thickness: {thickness:.1f} mm is not offered while JLCPCB's "
             f"holiday restrictions are on; choose one of: {_thicknesses(open_now)}"
+        ]
+    return []
+
+
+def economic_design_problems(order_type: str, s: Selection) -> list[str]:
+    """Economic PCBA against the quoted order type: efabb (~27989) switches
+    a batch order of more than one design to Standard."""
+    designs = int(s["pcb.different_design"])
+    if s["pcba.type"] == "Economic" and order_type == BATCH and designs > 1:
+        return [
+            'pcba.type: "Economic" is not offered for more than one design '
+            f"(pcb.different_design {designs}) when JLCPCB quotes the order as "
+            f'"{BATCH}"; set "Standard"'
         ]
     return []
 
