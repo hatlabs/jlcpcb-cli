@@ -368,6 +368,7 @@ _UL_GATE = f"{_CORE}/order/queryPcbOrderServiceExtConfig"
 _REPORT_GATE = f"{_CORE}/shoppingCart/checkInspectionReportWhiteUser"
 _PLATE_BRAND_GATE = f"{_CORE}/shoppingCart/checkOrderPlateBrand"
 _MATERIALS = f"{_CORE}/shoppingCart/orderPlateBrand"
+_STACKUPS = f"{_CORE}/shoppingCart/getImpedanceTemplateSettings"
 _RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 _CONFIRM_MONEY_KEY = "SYSTEM.sys_common_set.pcb_confirm_file_money"
 _REPORT_MINIMUM_KEY = "SYSTEM.sys_common_set.inspection_report_support_min_num"
@@ -399,6 +400,7 @@ _BEFORE_UPLOAD = [
     _VIA_GATE,
     _STANDARD_GATE,
     _BOTH_SIDES_GATE,
+    _STACKUPS,
     _MATERIALS,
     _SERVER_CONFIG,
 ]
@@ -598,6 +600,7 @@ def _responses(analysis: dict) -> dict:
         _REPORT_GATE: _fixture("gate_inspection_report"),
         _PLATE_BRAND_GATE: _fixture("gate_plate_brand"),
         _MATERIALS: _fixture("plate_brands"),
+        _STACKUPS: _fixture("stackups"),
         _SERVER_CONFIG: _fixture("server_config"),
         _ECONOMIC_LIST: _fixture("smt_order_config"),
         _COPPER_SIZE: _fixture("copper_size_limits"),
@@ -1859,7 +1862,7 @@ class TestLimitsBeforeUpload:
         assert paths[: paths.index(_UPLOAD_GERBER)] == _BEFORE_UPLOAD
         assert all(paths.count(path) == 1 for path in _BEFORE_UPLOAD)
         gets = [call for call in client.calls[: len(_BEFORE_UPLOAD)] if call.method == "GET"]
-        posts = (_SERVICES, _PLATE_BRAND_GATE, _MATERIALS, _SERVER_CONFIG)
+        posts = (_SERVICES, _PLATE_BRAND_GATE, _STACKUPS, _MATERIALS, _SERVER_CONFIG)
         assert [call.path for call in gets] == [
             p for p in _BEFORE_UPLOAD if p not in posts
         ]
@@ -3289,6 +3292,217 @@ class TestMaterialRules:
             "on 2-layer 2.0 mm boards with 3.5 oz outer copper; choose one of: "
             '"FR4 TG135", "Nan Ya NP-140F", "KB6164 - TG135"'
         ) in message
+
+
+_SPECIFIED = _CONFIG.replace(
+    "specify_stackup = false",
+    'specify_stackup = true\nlayer_stackup = "JLC04161H-7628"',
+)
+# The 6-layer board of Unit 5's happy path: TG155 on a named stackup.
+_SIX_LAYERS_SPECIFIED = _SIX_LAYERS.replace('"FR4 TG135"', '"FR4 TG155"').replace(
+    "specify_stackup = false",
+    'specify_stackup = true\nlayer_stackup = "JLC06161H-3313"',
+)
+_STACKUP_UNCHECKED = (
+    "pcbGoods.impedanceTemplateCode: JLCPCB's read-back returns the stackup "
+    "code null, so pcb.layer_stackup could not be checked"
+)
+
+
+def _stackup_run(tmp_path: Path, config_text: str = _SPECIFIED):
+    """A run of HALSPA on a named stackup, which JLCPCB stores as the cart
+    showed it: impedanceFlag "yes" and the code null."""
+    client, config = _limited_run(tmp_path, config_text)
+    client.responses[_READ_BACK]["data"]["pcbGoods"]["impedanceFlag"] = "yes"
+    return client, config
+
+
+def _stackups(client: FakeClient) -> list[dict]:
+    return client.responses[_STACKUPS]["data"]
+
+
+class TestLayerStackup:
+    def test_list_is_asked_before_upload_for_the_board(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert [call for call in client.calls if call.path == _STACKUPS] == [
+            Call(
+                "POST",
+                _STACKUPS,
+                {
+                    "plateType": 1,
+                    "cuprumThickness": 1,
+                    "insideCuprumThickness": 0.5,
+                    "stencilLayer": 4,
+                    "stencilPly": 1.6,
+                    "delamination": False,
+                },
+                CART_HOST,
+            )
+        ]
+
+    def test_two_layer_board_asks_for_no_list(self, tmp_path):
+        client, config = _board_run(
+            tmp_path, 2, _TWO_LAYERS, insideCuprumThickness=None
+        )
+
+        assert submit.submit(client, config).ready
+        assert _STACKUPS not in client.paths()
+
+    def test_six_layer_board_on_a_named_stackup_reaches_the_draft(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            6,
+            _SIX_LAYERS_SPECIFIED,
+            adornPut="ENIG-RoHS",
+            adornBestrow="过孔开窗",
+            goldThickness=2.0,
+            showTagValue="FR4 TG155",
+            impedanceFlag="yes",
+        )
+        client.responses[_STACKUPS] = _fixture("stackups_6_layers")
+        _store(client, "FT155", "FR-4 TG155")
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
+        fields = ("showTagValue", "orderPlateBrandName", "impedanceFlag")
+        expected = ("FR4 TG155", "无要求", "yes")
+        assert tuple(goods[k] for k in fields) == expected
+        assert goods["impedanceTemplateCode"] == "templateCode-12"
+        assert ("FT155", "TG155", "FR-4 TG155") in _sent(client)
+        assert ("OR_BR", "无要求", "No") in _sent(client)
+        pcb = client.bodies(_QUOTE)[0]["pcbGoodsRequest"]
+        assert tuple(pcb[k] for k in fields) == expected
+        assert pcb["impedanceTemplateCode"] == "templateCode-12"
+        assert result.ready
+        assert _STACKUP_UNCHECKED in result.report["warnings"]
+        assert result.report["storedOptions"]["pcb.layer_stackup"] == {
+            "pcbGoods.impedanceTemplateCode": None
+        }
+
+    def test_named_stackup_the_list_does_not_offer_fails(self, tmp_path):
+        client, config = _stackup_run(
+            tmp_path, _SPECIFIED.replace("JLC04161H-7628", "JLC04161H-9999")
+        )
+
+        assert (
+            '\n  pcb.layer_stackup: JLCPCB\'s stackup list offers no '
+            '"JLC04161H-9999" for this board; choose one of: "No requirement", '
+            '"JLC04161H-7628", "JLC04161H-3313", "JLC04161H-1080", '
+            '"JLC04161H-2116A"'
+        ) in _refused_before_upload(client, config)
+
+    @pytest.mark.parametrize("data", [[], None])
+    def test_specified_stackup_with_an_empty_list_fails(self, tmp_path, data):
+        client, config = _stackup_run(tmp_path)
+        client.responses[_STACKUPS]["data"] = data
+
+        assert (
+            "\n  pcb.specify_stackup: JLCPCB's stackup list offers no stackup for "
+            "this board; set false"
+        ) in _refused_before_upload(client, config)
+
+    def test_material_the_stackup_does_not_take_fails(self, tmp_path):
+        client, config = _stackup_run(
+            tmp_path, _SPECIFIED.replace('"FR4 TG135"', '"Nan Ya NP-155F"')
+        )
+        (stackup,) = [s for s in _stackups(client) if s["showName"] == "JLC04161H-7628"]
+        stackup["unsupportedPlateBrandTagList"] = [
+            {"brandName": "台湾南亚", "tagValue": "TG155"}
+        ]
+
+        assert (
+            '\n  pcb.material_type: "Nan Ya NP-155F" is not offered with '
+            'pcb.layer_stackup "JLC04161H-7628"; choose one of: "FR4 TG135", '
+            '"FR4 TG155", "Nan Ya NP-140F", "KB6164 - TG135", "KB-6165 - TG155"'
+        ) in _refused_before_upload(client, config)
+
+    def test_brand_unsupported_by_another_stackup_passes(self, tmp_path):
+        client, config = _stackup_run(tmp_path)
+        (other,) = [s for s in _stackups(client) if s["showName"] == "JLC04161H-1080"]
+        other["unsupportedPlateBrandTagList"] = [
+            {"brandName": "无要求", "tagValue": "无要求"}
+        ]
+
+        assert submit.submit(client, config).ready
+
+    def test_special_stackup_rules_out_economic_pcba(self, tmp_path):
+        client, config = _economic_run(
+            tmp_path,
+            _ECONOMIC.replace(
+                "specify_stackup = false",
+                'specify_stackup = true\nlayer_stackup = "JLC04161H-3313"',
+            ),
+        )
+
+        assert (
+            '\n  pcba.type: "Economic" is not offered with pcb.layer_stackup '
+            '"JLC04161H-3313", a special stackup; set "Standard"'
+        ) in _refused_before_upload(client, config)
+
+    def test_unspecified_stackup_sends_no_code(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["impedanceTemplateCode"] is None
+        assert _STACKUP_UNCHECKED not in result.report["warnings"]
+
+    def test_stored_flag_other_than_sent_fails(self, tmp_path):
+        client, config = _stackup_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["impedanceFlag"] = "no"
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            '  pcb.specify_stackup (pcbGoods.impedanceFlag): sent "yes"; JLCPCB '
+            'stored "no"'
+        ) in str(error)
+
+    def test_stored_code_other_than_sent_fails(self, tmp_path):
+        client, config = _stackup_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["impedanceTemplateCode"] = (
+            "templateCode-3"
+        )
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "  pcb.layer_stackup (pcbGoods.impedanceTemplateCode): sent "
+            '"templateCode-2"; JLCPCB stored "templateCode-3"'
+        ) in str(error)
+
+    @pytest.mark.parametrize(
+        ("entry", "named"),
+        [
+            ({"impedanceTemplateCode": "templateCode-1"}, "carries no showName"),
+            ({"showName": "No requirement"}, "carries no impedanceTemplateCode"),
+            (
+                {
+                    "showName": "No requirement",
+                    "impedanceTemplateCode": "templateCode-1",
+                    "laminationType": 1,
+                    "unsupportedPlateBrandTagList": [{"brandName": "KB"}],
+                },
+                "carries no tagValue",
+            ),
+        ],
+    )
+    def test_answer_of_another_shape_is_an_error(self, tmp_path, entry, named):
+        client, config = _clean_run(tmp_path)
+        client.responses[_STACKUPS]["data"] = [entry]
+
+        with pytest.raises(JlcpcbAPIError, match=f"stackup list {named}"):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
 
 
 def _stored_services(client: FakeClient) -> list[dict]:

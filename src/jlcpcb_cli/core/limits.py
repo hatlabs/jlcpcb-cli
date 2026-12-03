@@ -271,6 +271,22 @@ class Material:
 
 
 @dataclass(frozen=True, slots=True)
+class Stackup:
+    """An entry of ``shoppingCart/getImpedanceTemplateSettings``, the
+    stackup list."""
+
+    # showName: the label the form shows.
+    name: str
+    code: str
+    # laminationType: 2 and 3 are special stackups, which rule out Economic
+    # PCBA (efabb ~28589, ~27975).
+    lamination: int
+    # unsupportedPlateBrandTagList: the brands and tagValues of the
+    # materials the stackup does not take (efabb ~26224-26231).
+    unsupported: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class OrderLimitCheck:
     """What ``shoppingCart/smtOrderLimitCheck`` answers for an order."""
 
@@ -1265,6 +1281,8 @@ def assembly_quantity_problems(max_boards: int | None, s: Selection) -> list[str
     return []
 
 
+# laminationType of the special stackups (efabb ~28589).
+_SPECIAL_LAMINATIONS = (2, 3)
 # The material list's brand and tagValue of a generic material.
 _GENERIC = "无要求"
 # efabb material buttons (~38631): the tags a min via other than 0.3 mm
@@ -1283,9 +1301,11 @@ def _tg(tag: str) -> float:
         return math.nan
 
 
-def _ruled_out(material: Material, s: Selection) -> str | None:
-    """Why the form does not keep ``material`` with the config's other
-    options, or None when it does."""
+def _ruled_out(
+    material: Material, stackup: Stackup | None, s: Selection
+) -> str | None:
+    """Why the form does not keep ``material`` with the stackup and the
+    config's other options, or None when it does."""
     layers, ul = whole(s, "pcb.layers"), s["pcb.ul_marking"]
     via, product = s.get("pcb.min_via_hole", STANDARD_VIA), s["pcb.product_type"]
     copper = number(s, "pcb.outer_copper_weight")
@@ -1326,6 +1346,10 @@ def _ruled_out(material: Material, s: Selection) -> str | None:
             "is TG155, which is not offered on 2-layer 2.0 mm boards with "
             f"{copper:g} oz outer copper"
         )
+    # efabb isPlateBrandImpedanceConflict (~26224-26231), which disables
+    # the material's button (~38634).
+    if stackup and (material.brand, material.tag) in stackup.unsupported:
+        return f"is not offered with pcb.layer_stackup {_quoted(stackup.name)}"
     return None
 
 
@@ -1351,10 +1375,13 @@ def _quoted_brand(
 
 
 def material_problems(
-    materials: Sequence[Material], s: Selection, order_type: str = EXAMPLE
+    materials: Sequence[Material],
+    stackup: Stackup | None,
+    s: Selection,
+    order_type: str = EXAMPLE,
 ) -> list[str]:
     """The config's material against the material list JLCPCB gives the
-    board on an order of ``order_type``."""
+    board on an order of ``order_type`` and the stackup chosen, if any."""
     if not materials:
         return [
             "pcb.material_type: JLCPCB's material list offers no material for "
@@ -1364,7 +1391,7 @@ def material_problems(
     offered = [
         m
         for m in materials
-        if _quoted_brand(m, materials, s) and _ruled_out(m, s) is None
+        if _quoted_brand(m, materials, s) and _ruled_out(m, stackup, s) is None
     ]
     choose = (
         "choose one of: " + ", ".join(_quoted(m.label) for m in offered)
@@ -1385,8 +1412,41 @@ def material_problems(
             f"pcb.material_type: JLCPCB lists {label}{orders}, but no material "
             f"of its brand for {board}, so the form does not quote it; {choose}"
         ]
-    why = _ruled_out(chosen, s)
+    why = _ruled_out(chosen, stackup, s)
     if why:
         return [f"pcb.material_type: {label} {why}; {choose}"]
+    return []
+
+
+def chosen_stackup(stackups: Sequence[Stackup], s: Selection) -> Stackup | None:
+    """The list's entry of the config's stackup, if it names one."""
+    if s.get("pcb.specify_stackup") is not True:
+        return None
+    return next((t for t in stackups if t.name == s["pcb.layer_stackup"]), None)
+
+
+def stackup_problems(stackups: Sequence[Stackup], s: Selection) -> list[str]:
+    """The config's stackup against the stackup list JLCPCB gives the board."""
+    if s.get("pcb.specify_stackup") is not True:
+        return []
+    # efabb (~28524-28530) turns Specify Stackup off when the list is empty.
+    if not stackups:
+        return [
+            "pcb.specify_stackup: JLCPCB's stackup list offers no stackup for "
+            "this board; set false"
+        ]
+    chosen = chosen_stackup(stackups, s)
+    if chosen is None:
+        offered = ", ".join(_quoted(t.name) for t in stackups)
+        return [
+            "pcb.layer_stackup: JLCPCB's stackup list offers no "
+            f"{_quoted(str(s['pcb.layer_stackup']))} for this board; choose one "
+            f"of: {offered}"
+        ]
+    if chosen.lamination in _SPECIAL_LAMINATIONS and s["pcba.type"] == "Economic":
+        return [
+            'pcba.type: "Economic" is not offered with pcb.layer_stackup '
+            f'{_quoted(chosen.name)}, a special stackup; set "Standard"'
+        ]
     return []
 

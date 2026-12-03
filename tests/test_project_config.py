@@ -735,6 +735,44 @@ class TestConditionalOptions:
             "pcb.specify_stackup: applies only when pcb.layers is 4 or more"
         ]
 
+    def test_specified_stackup_sends_yes_and_leaves_the_code_to_the_list(
+        self, tmp_path
+    ):
+        config = _halspa()
+        config["pcb"].update(specify_stackup=True, layer_stackup="JLC04161H-7628")
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.payload["pcbGoods"]["impedanceFlag"] == "yes"
+        assert "impedanceTemplateCode" not in loaded.payload["pcbGoods"]
+        assert loaded.options["pcb.layer_stackup"] == "JLC04161H-7628"
+
+    def test_layer_stackup_is_required_with_a_specified_stackup(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["specify_stackup"] = True
+
+        assert _problems(tmp_path, config) == [
+            "pcb.layer_stackup: missing (required when pcb.specify_stackup is "
+            "true); set one of: a Layer Stackup label JLCPCB lists for the board, "
+            'such as "JLC04161H-7628"'
+        ]
+
+    def test_layer_stackup_applies_only_with_a_specified_stackup(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["layer_stackup"] = "JLC04161H-7628"
+
+        assert _problems(tmp_path, config) == [
+            "pcb.layer_stackup: applies only when pcb.specify_stackup is true"
+        ]
+
+    def test_layer_stackup_is_rejected_below_four_layers(self, tmp_path):
+        # pcb.specify_stackup does not apply, so neither does its dependent.
+        config = _board(2, 1.6, layer_stackup="JLC04161H-7628")
+
+        assert _problems(tmp_path, config) == [
+            "pcb.layer_stackup: applies only when pcb.specify_stackup is true"
+        ]
+
     def test_two_layer_board_sends_no_stackup(self, tmp_path):
         loaded = load_project_config(_project(tmp_path, _board(2, 1.6)))
 
@@ -878,15 +916,6 @@ class TestCrossOptionRules:
         config["pcb"].update(layers=6, via_covering="Untented")
 
         assert "Epoxy Filled & Untented" in _load_error(tmp_path, config)
-
-    def test_named_stackup_is_not_supported_yet(self, tmp_path):
-        config = _halspa()
-        config["pcb"]["specify_stackup"] = True
-
-        assert _problems(tmp_path, config) == [
-            "pcb.specify_stackup: a named layer stackup is not supported yet; "
-            "set false"
-        ]
 
     def test_both_sides_needs_standard_assembly(self, tmp_path):
         config = _halspa()
