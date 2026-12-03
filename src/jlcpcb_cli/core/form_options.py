@@ -1537,6 +1537,25 @@ def _report_copper(s: Selection) -> str | None:
     return None
 
 
+def _impedance_stackup(s: Selection) -> str | None:
+    # efabb judgeImpedanceIsNoRequire() (~35944-35950) reads the chosen
+    # stackup's name in lower case; "no requirement" disables Impedance
+    # Control ±10% (~39846-39851), and ±10% disables that stackup
+    # (~39692-39700).
+    stackup = s["pcb.layer_stackup"]
+    if (
+        s["pcb.impedance_control"] == _TEN_PERCENT
+        and isinstance(stackup, str)
+        and stackup.lower() == "no requirement"
+    ):
+        return (
+            f"pcb.impedance_control: {_show(_TEN_PERCENT)} is not offered with "
+            f'pcb.layer_stackup {_show(stackup)}; set "No requirement" or name '
+            "another stackup"
+        )
+    return None
+
+
 # Clauses that depend on server state (holiday mode, build time, account
 # lists), on the board size from gerber detection or on the quote are not
 # checked here.
@@ -1628,6 +1647,7 @@ _RULES = (
         ),
         _report_copper,
     ),
+    Rule(("pcb.layer_stackup", "pcb.impedance_control"), _impedance_stackup),
 )
 
 
