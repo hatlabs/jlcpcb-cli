@@ -21,8 +21,10 @@ from jlcpcb_cli.core.form_options import (
     ConfigValue,
     JsonValue,
     Selection,
+    number,
     outer_copper_weights,
     ruled_out_by,
+    whole,
 )
 
 # The order types JLCPCB's quote names, the only ones efabb compares
@@ -94,7 +96,7 @@ _GATED = (
     _Gated(
         "pcb.outer_copper_weight",
         Gate.HEAVY_COPPER,
-        lambda s: float(s["pcb.outer_copper_weight"]) >= _HEAVY_COPPER,
+        lambda s: number(s, "pcb.outer_copper_weight") >= _HEAVY_COPPER,
         "set 1 or 2",
     ),
     _Gated(
@@ -232,9 +234,9 @@ def _quoted(text: str) -> str:
 
 
 def _value(key: str, s: Selection) -> str:
-    value = s[key]
     if key == "pcb.outer_copper_weight":
-        return f"{float(value):g} oz"
+        return f"{number(s, key):g} oz"
+    value = s[key]
     if isinstance(value, bool):
         return "true" if value else "false"
     return _quoted(str(value))
@@ -257,14 +259,14 @@ def gate_problems(open_gates: Mapping[Gate, bool], s: Selection) -> list[str]:
 
 def _restricted_weights(s: Selection) -> tuple[float, ...]:
     return _RESTRICTED_OUTER_COPPER.get(
-        (int(s["pcb.layers"]), float(s["pcb.thickness"])), ()
+        (whole(s, "pcb.layers"), number(s, "pcb.thickness")), ()
     )
 
 
 def copper_restriction_applies(s: Selection) -> bool:
     """Whether the heavy copper restriction would hide the config's weight,
     so that its server switch decides."""
-    return float(s["pcb.outer_copper_weight"]) in _restricted_weights(s)
+    return number(s, "pcb.outer_copper_weight") in _restricted_weights(s)
 
 
 def copper_restriction_problems(restricted: bool, s: Selection) -> list[str]:
@@ -274,10 +276,10 @@ def copper_restriction_problems(restricted: bool, s: Selection) -> list[str]:
     """
     if not (restricted and copper_restriction_applies(s)):
         return []
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
     hidden = _restricted_weights(s)
     offered = [w for w in outer_copper_weights(layers, thickness) if w not in hidden]
-    copper = float(s["pcb.outer_copper_weight"])
+    copper = number(s, "pcb.outer_copper_weight")
     return [
         f"pcb.outer_copper_weight: {copper:g} oz is not offered for a {layers}-layer "
         f"board of {thickness:.1f} mm while JLCPCB restricts heavy copper; "
@@ -585,14 +587,13 @@ def board_size_problems(
         ("pcb.outer_copper_weight", copper.outer),
         ("pcb.inner_copper_weight", copper.inner),
     ):
-        weight = s.get(key)
         if (
-            weight is not None
-            and float(weight) >= limit.copper_oz
+            key in s
+            and number(s, key) >= limit.copper_oz
             and ordered.longer >= limit.side_mm
         ):
             problems.append(
-                f"{key}: {float(weight):g} oz needs both board sides under "
+                f"{key}: {number(s, key):g} oz needs both board sides under "
                 f"{limit.side_mm:g} mm; {board}; choose a weight under "
                 f"{limit.copper_oz:g} oz"
             )
@@ -701,7 +702,7 @@ def _order_test(order_type: str, ordered: Size, s: Selection) -> ConfigValue:
     Fully Test on a board with castellated holes unless a side is under
     20 mm (~27286-27299). From 4 layers it keeps Fully Test.
     """
-    layers = int(s["pcb.layers"])
+    layers = whole(s, "pcb.layers")
     if layers == 1:
         return _NOT_TEST
     if layers != 2 or order_type == EXAMPLE:
@@ -720,7 +721,7 @@ def _test_buttons(
     The inspection report, which also disables Random Test and Not Test, is
     "No" in the draft.
     """
-    layers = int(s["pcb.layers"])
+    layers = whole(s, "pcb.layers")
     random: str | None = None
     if not (layers == 1 or (layers == 2 and order_type == BATCH)):
         random = (
@@ -757,7 +758,7 @@ def _left_out_test(order_type: str, ordered: Size, s: Selection) -> ConfigValue:
     """The test a left-out key takes: the test the form leaves the quoted
     order, except that at 1 layer, where the form starts at Not Test, it
     keeps the CLI's default, Fully Test, wherever the order allows it."""
-    if int(s["pcb.layers"]) == 1 and _test_allowed(
+    if whole(s, "pcb.layers") == 1 and _test_allowed(
         _FULLY_TEST, order_type, ordered, s
     ):
         return _FULLY_TEST
@@ -800,7 +801,7 @@ def order_forced(
     ``ordered`` is the size the draft orders, which the form judges.
     """
     forced: dict[str, ConfigValue] = {}
-    if _TEST_KEY in left_out and int(s["pcb.layers"]) < 4:
+    if _TEST_KEY in left_out and whole(s, "pcb.layers") < 4:
         test = _left_out_test(order_type, ordered, s)
         if test != s[_TEST_KEY] and not _ruled_out_by(test, s):
             forced[_TEST_KEY] = test
@@ -819,7 +820,7 @@ def electrical_test_problems(order_type: str, ordered: Size, s: Selection) -> li
     test = s[_TEST_KEY]
     buttons = _test_buttons(order_type, ordered, s)
     if (
-        int(s["pcb.layers"]) >= 4
+        whole(s, "pcb.layers") >= 4
         or str(test) not in buttons
         or _test_allowed(test, order_type, ordered, s)
     ):
@@ -876,7 +877,7 @@ def fixture_area_problems(
             f'{fixture} a {BATCH} order, and JLCPCB quotes this one as "{order_type}"; '
             f"{instead}"
         ]
-    area, quantity = _board_area(ordered), int(s["pcb.quantity"])
+    area, quantity = _board_area(ordered), whole(s, "pcb.quantity")
     if area * quantity > rack_area:
         return []
     return [
@@ -902,7 +903,7 @@ def thickness_problems(
     ``offered`` holds the list's thicknesses with chooseFlag; a thickness
     without it is a disabled button (~37628).
     """
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
     orders = "boards" if order_type is None else f"{order_type} orders"
     boards = f"{layers}-layer {orders}"
     if not offered:
@@ -926,7 +927,7 @@ def thickness_problems(
 def economic_design_problems(order_type: str, s: Selection) -> list[str]:
     """Economic PCBA against the quoted order type: efabb (~27989) switches
     a batch order of more than one design to Standard."""
-    designs = int(s["pcb.different_design"])
+    designs = whole(s, "pcb.different_design")
     if s["pcba.type"] == "Economic" and order_type == BATCH and designs > 1:
         return [
             'pcba.type: "Economic" is not offered for more than one design '
@@ -964,7 +965,7 @@ def assembly_quantity_problems(max_boards: int | None, s: Selection) -> list[str
     a missing or zero limit sets none; the PCBA switch then refuses
     assembly (~12467).
     """
-    boards = int(s["pcb.quantity"])
+    boards = whole(s, "pcb.quantity")
     if max_boards and boards > max_boards:
         return [
             f"pcb.quantity: JLCPCB assembles orders of at most {max_boards} "

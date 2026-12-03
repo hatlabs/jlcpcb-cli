@@ -56,6 +56,16 @@ def _show(value: object) -> str:
             return repr(value)
 
 
+def whole(s: Selection, key: str) -> int:
+    """The value of an option that holds a whole number, such as pcb.layers."""
+    return int(s[key])
+
+
+def number(s: Selection, key: str) -> float:
+    """The value of an option that holds a number, such as pcb.thickness."""
+    return float(s[key])
+
+
 def _is_whole(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -127,7 +137,7 @@ class PcbQuantity:
         # 1 to 4 layer list. pcb.layers is parsed first; when it is invalid,
         # only a quantity no layer count offers is refused.
         layers = selection.get("pcb.layers")
-        few_layers = layers is not None and int(layers) < 6
+        few_layers = layers is not None and whole(selection, "pcb.layers") < 6
         offered = _QUANTITIES_TO_4_LAYERS if few_layers else _QUANTITIES_FROM_6_LAYERS
         if number in offered:
             return number
@@ -444,7 +454,7 @@ OPTIONS: tuple[Option, ...] = (
         ),
         when=Condition(
             ("pcb.layers",),
-            lambda s: int(s["pcb.layers"]) >= 4,
+            lambda s: whole(s, "pcb.layers") >= 4,
             "pcb.layers is 4 or more",
             _pcb(insideCuprumThickness=None),
         ),
@@ -523,7 +533,7 @@ OPTIONS: tuple[Option, ...] = (
         ),
         when=Condition(
             ("pcb.layers",),
-            lambda s: int(s["pcb.layers"]) >= 4,
+            lambda s: whole(s, "pcb.layers") >= 4,
             "pcb.layers is 4 or more",
             _NO_STACKUP,
         ),
@@ -709,8 +719,8 @@ def via_coverings(
 
 
 def _via_covering(s: Selection) -> str | None:
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
-    copper = float(s["pcb.outer_copper_weight"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
+    copper = number(s, "pcb.outer_copper_weight")
     offered = via_coverings(layers, thickness, copper)
     if s["pcb.via_covering"] not in offered:
         board = f"a {layers}-layer board of {_show(thickness)} mm"
@@ -768,7 +778,7 @@ def _storage(key: str, s: Selection) -> str | None:
 
 
 def _assembly_quantity(s: Selection) -> str | None:
-    boards, assembled = int(s["pcb.quantity"]), int(s["pcba.quantity"])
+    boards, assembled = whole(s, "pcb.quantity"), whole(s, "pcba.quantity")
     if assembled > boards:
         return f"pcba.quantity: {assembled} exceeds pcb.quantity {boards}"
     if assembled == boards:
@@ -794,7 +804,7 @@ _LEADED_HASL_DISABLED = ((1, 0.8), (4, 0.8), (1, 2.0), (2, 0.6), (4, 0.6))
 
 def _hasl_layers(s: Selection) -> str | None:
     # efabb cl(): both HASL finishes are disabled from 6 layers.
-    finish, layers = s["pcb.surface_finish"], int(s["pcb.layers"])
+    finish, layers = s["pcb.surface_finish"], whole(s, "pcb.layers")
     if finish in _HASL and layers >= 6:
         return (
             f"pcb.surface_finish: {_show(finish)} is not offered for "
@@ -804,7 +814,7 @@ def _hasl_layers(s: Selection) -> str | None:
 
 
 def _leaded_hasl_thickness(s: Selection) -> str | None:
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
     if (
         s["pcb.surface_finish"] == "HASL(with lead)"
         and (layers, thickness) in _LEADED_HASL_DISABLED
@@ -839,8 +849,8 @@ def outer_copper_weights(layers: int, thickness: float) -> tuple[float, ...]:
 
 
 def _outer_copper(s: Selection) -> str | None:
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
-    copper = float(s["pcb.outer_copper_weight"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
+    copper = number(s, "pcb.outer_copper_weight")
     offered = outer_copper_weights(layers, thickness)
     if copper not in offered:
         return (
@@ -854,7 +864,7 @@ def _outer_copper(s: Selection) -> str | None:
 def _inner_copper(s: Selection) -> str | None:
     # efabb innerCuprumThicknessDisabled(): ca disables 2 oz on 8 layers at
     # 0.8 or 1.0 mm.
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
     if (
         s["pcb.inner_copper_weight"] == 2
         and layers == 8
@@ -870,7 +880,7 @@ def _inner_copper(s: Selection) -> str | None:
 def _purple(s: Selection) -> str | None:
     # efabb Purple button: disabled below 0.8 mm unless the finish is ENIG or
     # OSP; cl() disables both HASL finishes on Purple at 0.6 mm or less.
-    thickness = float(s["pcb.thickness"])
+    thickness = number(s, "pcb.thickness")
     if (
         s["pcb.color"] == "Purple"
         and thickness < 0.8
@@ -908,7 +918,7 @@ def _electrical_test_layers(s: Selection) -> str | None:
     # layers Sr() (~29361) and gr() (~28812) switch Random Test to Fully
     # Test. What the order allows below 4 layers needs the quote's order
     # type, so limits.electrical_test_problems checks it before the draft.
-    test, layers = s["pcb.electrical_test"], int(s["pcb.layers"])
+    test, layers = s["pcb.electrical_test"], whole(s, "pcb.layers")
     if (test == "Not Test" and layers != 1) or (
         test == "Flying Probe Random Test" and layers >= 4
     ):
