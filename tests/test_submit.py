@@ -371,11 +371,13 @@ _SERVICES = f"{_CORE}/shoppingCart/quereyOrderService"
 _QUOTE = f"{_CORE}/shoppingCart/calculationGoodsCostsNew"
 _RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
 
-# A HALSPA run's calls up to the gerber upload: the session check, then the
-# limit calls the order form makes for HALSPA's options, Plugged vias among
-# them, and Standard PCBA on both sides, and the service list.
+# A HALSPA run's calls up to the gerber upload: the session check, the
+# service list, whose defaults the limits judge, then the limit calls the
+# order form makes for HALSPA's options, Plugged vias among them, and
+# Standard PCBA on both sides.
 _BEFORE_UPLOAD = [
     _SESSION,
+    _SERVICES,
     _ORDER_LIMITS,
     _ASSEMBLY_MAX,
     _THICKNESSES,
@@ -383,7 +385,6 @@ _BEFORE_UPLOAD = [
     _VIA_GATE,
     _STANDARD_GATE,
     _BOTH_SIDES_GATE,
-    _SERVICES,
 ]
 # A HALSPA run's calls: those of the recorded browser submission, up to the
 # draft and its price, with the limit calls before the upload and the
@@ -2440,6 +2441,38 @@ class TestServiceList:
         assert result.ready
         assert ("PK_BOX", "空白盒子", "Blank box") in _sent(client)
         assert result.report["defaultedOptions"]["pcb.package_box"] == "Blank box"
+
+    def test_changed_default_is_encoded_as_a_stated_value(self, tmp_path):
+        # Confirming the production file brings in its box, at its default.
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "CPF", "Yes")
+        _store(client, "CPF", "Yes")
+        client.responses[_READ_BACK]["data"]["pcbGoods"][
+            "autoConfirmProductionFile"
+        ] = 1
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["autoConfirmProductionFile"] == 1
+        assert ("CPF", "需要", "Yes") in _sent(client)
+        defaulted = result.report["defaultedOptions"]
+        assert defaulted["pcb.confirm_production_file"] is True
+        assert defaulted["pcb.production_file_auto_confirm"] is True
+
+    def test_changed_default_a_rule_rules_out_fails_naming_it(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "AQ", "Superb Quality")
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            "\n  pcb.paper_between_pcbs: false is not offered with "
+            'pcb.appearance_quality "Superb Quality"; set true; JLCPCB\'s default '
+            'for pcb.appearance_quality has changed from "IPC Class 2 Standard" to '
+            '"Superb Quality", so state a value for it'
+        ) in message
 
     def test_list_default_the_cli_has_no_value_for_fails(self, tmp_path):
         client, config = _clean_run(tmp_path)
