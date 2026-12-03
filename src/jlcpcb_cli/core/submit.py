@@ -367,14 +367,18 @@ class SubmitError(Exception):
     """A step failed from making the draft on; the draft stays on the account.
 
     Raised from ``cause``. ``report`` holds what the run found before it,
-    the draft's URL included.
+    the draft's URL included. ``lost`` is the warning, also in the report,
+    of the PCBA advanced options the draft may lack, or empty.
     """
 
-    def __init__(self, step: str, report: Report, cause: Exception) -> None:
+    def __init__(
+        self, step: str, report: Report, cause: Exception, lost: str = ""
+    ) -> None:
         super().__init__(f"{step} failed: {cause}")
         self.step = step
         self.report = report
         self.cause = cause
+        self.lost = lost
 
 
 def _quiet(step: str) -> None:
@@ -440,9 +444,18 @@ def submit(
         report["defaultedOptions"].pop(key, None)
     _check_order_type(config, options, answers, quote, rails.ordered)
     _take_quote(form, quote)
-    draft = _Draft(_draft_url(file_id), report)
+    # JLCPCB stores the PCBA advanced options only with the BOM analysis.
+    lost = (
+        "draftUrl: JLCPCB stores the PCBA advanced options with the BOM "
+        "analysis, which the run did not finish, so the draft may lack "
+        f"{', '.join(answers.changed)}; start the order again rather than "
+        "finishing this draft"
+        if answers.changed
+        else ""
+    )
+    draft = _Draft(_draft_url(file_id), report, progress)
     report["draftUrl"] = draft.url
-    with draft.step("draft"):
+    with draft.step("draft", lost):
         progress(f"Making the assembly draft at {draft.url}")
         try:
             added = client.api_post(_DRAFT_PATH, form, host=CART_HOST)
@@ -455,13 +468,14 @@ def submit(
         progress("Draft made")
         goods_id = _text(added, "message", "draft")
         goods = _object(form, PCB_GOODS, _DRAFT_TEMPLATE)
-    with draft.step("BOM upload"):
+        advanced = _field(_object(form, SMT_GOODS, _DRAFT_TEMPLATE), ADVANCED, "draft")
+    with draft.step("BOM upload", lost):
         progress("Uploading the BOM")
         bom_no = _upload_bom_cpl(client, config.bom, "bom")
-    with draft.step("CPL upload"):
+    with draft.step("CPL upload", lost):
         progress("Uploading the CPL")
         cpl_no = _upload_bom_cpl(client, config.cpl, "coordinate")
-    with draft.step("BOM analysis"):
+    with draft.step("BOM analysis", lost):
         progress("Waiting for BOM matching")
         analysis = _analyse(
             client,
@@ -472,6 +486,7 @@ def submit(
             cpl_no=cpl_no,
             build_time=goods["achieveDate"],
             auto_confirm=goods["autoConfirmDfmFlag"],
+            advanced=advanced,
             rails=rails,
         )
         lines = _bom_lines(analysis.result)
@@ -516,6 +531,7 @@ def submit(
             goods_id=goods_id,
             bom_no=bom_no,
             cpl_no=cpl_no,
+            advanced=advanced,
             rails=rails,
         )
     return SubmitResult(report=report, draft_url=draft.url, bom_problems=0)
@@ -523,17 +539,26 @@ def submit(
 
 @dataclass(frozen=True, slots=True)
 class _Draft:
-    """A draft on the account: a failing step hands it over in a SubmitError."""
+    """A draft on the account: a failing step hands it over in a SubmitError,
+    with ``lost``, when given, as a warning of what the draft lacks. An
+    interrupted step prints that warning, since no report follows."""
 
     url: str
     report: Report
+    progress: Callable[[str], None]
 
     @contextmanager
-    def step(self, name: str) -> Iterator[None]:
+    def step(self, name: str, lost: str = "") -> Iterator[None]:
         try:
             yield
+        except KeyboardInterrupt:
+            if lost:
+                self.progress(f"Warning: {lost}")
+            raise
         except Exception as exc:
-            raise SubmitError(name, self.report, exc) from exc
+            if lost:
+                self.report["warnings"].append(lost)
+            raise SubmitError(name, self.report, exc, lost) from exc
 
 
 def _report(config: ProjectConfig) -> Report:
@@ -665,6 +690,8 @@ class _Answers:
     services: tuple[_Service, ...]
     # The PCBA advanced elements the draft sends.
     advanced: tuple[Json, ...]
+    # The PCBA advanced options the config sets off the list's default.
+    changed: tuple[str, ...]
     # The material list for an example order, and its entry of the config's
     # material.
     materials: tuple[limits.Material, ...]
@@ -764,6 +791,7 @@ def _check_before_upload(
         report_minimum=report_minimum,
         services=services,
         advanced=advanced.elements,
+        changed=advanced.changed,
         materials=materials,
         material=material,
         stackup=stackup,
@@ -1199,6 +1227,8 @@ class _Advanced:
     refused: tuple[str, ...]
     # Where the list and the CLI's table disagree.
     unmatched: tuple[str, ...]
+    # The options whose child is not the list's default for the PCBA type.
+    changed: tuple[str, ...]
 
 
 def _advanced_elements(
@@ -1227,6 +1257,7 @@ def _advanced_elements(
     warnings: list[str] = []
     refused: list[str] = []
     unmatched: list[str] = []
+    changed: list[str] = []
     for code, key in ADVANCED_KEYS.items():
         if code in listed:
             continue
@@ -1325,8 +1356,14 @@ def _advanced_elements(
         if child.remark:
             element["personalRemark"] = remark
         elements.append(element)
+        if known is not None and child != _default_child(item, pcba_type):
+            changed.append(known)
     return _Advanced(
-        tuple(elements), tuple(warnings), tuple(refused), tuple(unmatched)
+        tuple(elements),
+        tuple(warnings),
+        tuple(refused),
+        tuple(unmatched),
+        tuple(changed),
     )
 
 
@@ -2204,6 +2241,7 @@ def _analyse(
     cpl_no: str,
     build_time: JsonValue,
     auto_confirm: JsonValue,
+    advanced: JsonValue,
     rails: limits.Rails,
 ) -> _Analysis:
     """Run JLCPCB's BOM matching on the uploaded BOM and CPL.
@@ -2233,7 +2271,8 @@ def _analyse(
     sent = _object(body, SMT_GOODS, _ANALYSIS_TEMPLATE)
     # The smt-order page's bundle cdcad91d846a50f33bee.js (~4083) sends the
     # draft's autoConfirmDfmFlag, which the draft request carries only in
-    # pcbGoods.
+    # pcbGoods. The analysis carries the same PCBA advanced elements as the
+    # draft, as the smt-order page's analysis carries them.
     sent.update(
         config.payload[SMT_GOODS]
         | files
@@ -2242,6 +2281,7 @@ def _analyse(
             "bomParsingTaskId": task_id,
             "pcbAchieveTime": build_time,
             "autoConfirmDfmFlag": auto_confirm,
+            ADVANCED: advanced,
         }
     )
     problems: list[BomProblem] = []
@@ -2467,9 +2507,11 @@ def _price(
     goods_id: str,
     bom_no: str,
     cpl_no: str,
+    advanced: JsonValue,
     rails: limits.Rails,
 ) -> None:
-    """Quote the PCB and the assembly for the draft as it stands.
+    """Quote the PCB and the assembly for the draft as it stands, its PCBA
+    advanced elements included.
 
     Adds the price and build-time options to the report, and a warning
     unless the build time the draft sent is JLCPCB's default for the board.
@@ -2489,6 +2531,7 @@ def _price(
             "coordinateFileNo": cpl_no,
             "pasteNumber": config.payload[SMT_GOODS]["pasteNumber"],
             "selectList": selected,
+            ADVANCED: advanced,
         }
     )
     response = client.api_post(_PRICE_PATH, body, host=CART_HOST)
