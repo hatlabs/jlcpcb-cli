@@ -1217,6 +1217,57 @@ _UNKEYED_SERVICES: tuple[tuple[str, Callable[[Selection], bool]], ...] = (
 )
 
 
+UNKEYED_SERVICES = frozenset(code for code, _ in _UNKEYED_SERVICES)
+# Services the draft never sends for the orders the CLI makes: the 2D
+# barcode's QRCPT and 2DBS go only with mark type 4 (~32759, ~32771), the
+# humidity card not at the draft template's typeNum 4 (~32768), and
+# impedance control and its report only with a specified stackup
+# (~32760-32761), which the config cannot choose.
+_UNSENT_SERVICES = ("QRCPT", "2DBS", "HIC", "IM_TR", "ITR")
+
+
+def _option_services(option: Option) -> set[str]:
+    """The codes of the services an option sends for any of its values."""
+    values = option.values
+    sets: list[Fields] = []
+    if isinstance(values, Choices):
+        sets += values.by_value.values()
+    if isinstance(values, Reports):
+        sets.append(values.encode((), {}))
+    if option.when:
+        sets.append(option.when.otherwise)
+    prefix = f"{SERVICES}."
+    return {
+        path.removeprefix(prefix)
+        for fields in sets
+        for path in fields
+        if path.startswith(prefix)
+    }
+
+
+# The services some option or the board decides on, by code.
+KNOWN_SERVICES = frozenset(
+    {code for option in OPTIONS for code in _option_services(option)}
+    | UNKEYED_SERVICES
+    | set(_UNSENT_SERVICES)
+)
+
+
+def service_value(key: str, label: str) -> ConfigValue | None:
+    """The value of service option ``key`` that chooses the service's option
+    with this label alone; None when the CLI has none."""
+    (values,) = [option.values for option in OPTIONS if option.key == key]
+    if isinstance(values, Reports):
+        if label == _NO:
+            return ()
+        return (label,) if label in values.labels else None
+    if isinstance(values, Choices):
+        for value, fields in values.by_value.items():
+            if list(fields.values()) == [[label]]:
+                return value
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class EncodedOptions:
     """The config's options and the payload fields they set."""
