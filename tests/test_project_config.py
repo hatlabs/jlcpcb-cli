@@ -2,8 +2,10 @@
 
 import copy
 import hashlib
+import io
 import json
 import os
+import zipfile
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -180,38 +182,85 @@ def _write(path: Path, text: str | bytes, mtime: int) -> Path:
     return path
 
 
+_JOB = "gerber/HALSPA-panel.gbrjob"
+
+
+def _functions(layers: int) -> dict[str, str]:
+    """HALSPA's gerbers at a layer count and the function KiCad's job file
+    gives each, listed as KiCad lists them: not in layer order."""
+    inner = {
+        f"HALSPA-panel-inner{n}.g{n}": f"Copper,L{n + 1},Inr"
+        for n in range(1, layers - 1)
+    }
+    return {
+        "HALSPA-panel-CuTop.gtl": "Copper,L1,Top",
+        "HALSPA-panel-CuBottom.gbl": f"Copper,L{layers},Bot",
+        "HALSPA-panel-SilkTop.gto": "Legend,Top",
+        **inner,
+    }
+
+
+def _gerbers(functions: dict[str, str], folder: str = "gerber/") -> dict[str, str]:
+    """KiKit's gerber zip by member: the gerbers and KiCad's job file, which
+    names each by its path from the job file's folder."""
+    job = {
+        "FilesAttributes": [
+            {"Path": path, "FileFunction": function}
+            for path, function in functions.items()
+        ]
+    }
+    return {f"{folder}HALSPA-panel.gbrjob": json.dumps(job)} | {
+        f"{folder}{path}": "G04 gerber*\n" for path in functions
+    }
+
+
+def _zip(members: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, text in members.items():
+            archive.writestr(name, text)
+    return buffer.getvalue()
+
+
 def _project(
     root: Path,
     config: dict[str, Table] | None = None,
     *,
     cpl: str = _CPL,
     bom: str = _BOM,
+    gerbers: dict[str, str] | None = None,
 ) -> Path:
-    """Write a HALSPA-like KiCad project with fresh KiKit outputs."""
+    """Write a HALSPA-like KiCad project with fresh KiKit outputs: by
+    default, gerbers of the config's layer count."""
+    config = config or _HALSPA
+    layers = config.get("pcb", {}).get("layers")
+    if gerbers is None:
+        gerbers = _gerbers(_functions(layers if isinstance(layers, int) else 4))
     _write(root / "HALSPA.kicad_pcb", "(kicad_pcb)\n", _SOURCE_TIME)
     _write(root / "HALSPA.kicad_sch", _ROOT_SCH, _SOURCE_TIME)
     _write(root / "power.kicad_sch", _POWER_SCH, _SOURCE_TIME)
     _write(root / "sub" / "buck.kicad_sch", _LEAF_SCH, _SOURCE_TIME)
     out = root / "assembly-panel"
-    _write(out / "gerbers.zip", b"PK\x05\x06" + bytes(18), _OUTPUT_TIME)
+    _write(out / "gerbers.zip", _zip(gerbers), _OUTPUT_TIME)
     _write(out / "bom.csv", bom, _OUTPUT_TIME)
     _write(out / "pos.csv", cpl, _OUTPUT_TIME)
-    return _write(root / "jlcpcb.toml", _toml(config or _HALSPA), _SOURCE_TIME)
+    return _write(root / "jlcpcb.toml", _toml(config), _SOURCE_TIME)
 
 
 def _halspa() -> dict[str, Table]:
     return copy.deepcopy(_HALSPA)
 
 
-def _load_error(tmp_path: Path, config: dict[str, Table]) -> str:
+def _load_error(tmp_path: Path, config: dict[str, Table], **files) -> str:
     with pytest.raises(ConfigError) as exc:
-        load_project_config(_project(tmp_path, config))
+        load_project_config(_project(tmp_path, config, **files))
     return str(exc.value)
 
 
-def _problems(tmp_path: Path, config: dict[str, Table]) -> list[str]:
+def _problems(tmp_path: Path, config: dict[str, Table], **files) -> list[str]:
     """The problem lines of the error, after the line naming the file."""
-    return [line.strip() for line in _load_error(tmp_path, config).splitlines()[1:]]
+    error = _load_error(tmp_path, config, **files)
+    return [line.strip() for line in error.splitlines()[1:]]
 
 
 def _board(
@@ -1559,8 +1608,186 @@ class TestOutputFiles:
         assert loaded.bom.modified == datetime.fromtimestamp(
             _OUTPUT_TIME, UTC
         ).isoformat()
-        assert loaded.gerbers.size == 22
+        assert loaded.gerbers.size == len(_zip(_gerbers(_functions(4))))
         assert loaded.cpl.sha256 == hashlib.sha256(_CPL.encode()).hexdigest()
+
+
+def _gerbers_path(tmp_path: Path) -> Path:
+    return tmp_path / "assembly-panel" / "gerbers.zip"
+
+
+class TestLayerSequence:
+    def test_halspa_gives_its_copper_files_in_layer_order(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path))
+
+        assert loaded.copper_files == (
+            "HALSPA-panel-CuTop.gtl",
+            "HALSPA-panel-inner1.g1",
+            "HALSPA-panel-inner2.g2",
+            "HALSPA-panel-CuBottom.gbl",
+        )
+
+    def test_six_layers_give_six_files_in_layer_order(self, tmp_path):
+        loaded = load_project_config(_project(tmp_path, _board(6, 1.6)))
+
+        assert loaded.copper_files == (
+            "HALSPA-panel-CuTop.gtl",
+            "HALSPA-panel-inner1.g1",
+            "HALSPA-panel-inner2.g2",
+            "HALSPA-panel-inner3.g3",
+            "HALSPA-panel-inner4.g4",
+            "HALSPA-panel-CuBottom.gbl",
+        )
+
+    def test_job_file_at_the_zip_root_names_files_beside_it(self, tmp_path):
+        path = _project(tmp_path, gerbers=_gerbers(_functions(4), folder=""))
+
+        assert load_project_config(path).copper_files[0] == "HALSPA-panel-CuTop.gtl"
+
+    def test_two_layer_board_needs_no_job_file(self, tmp_path):
+        gerbers = {"gerber/HALSPA-panel-CuTop.gtl": "G04 gerber*\n"}
+
+        loaded = load_project_config(_project(tmp_path, _board(2, 1.6), gerbers=gerbers))
+
+        assert loaded.copper_files == ()
+
+    def test_two_layer_board_does_not_read_the_job_file(self, tmp_path):
+        gerbers = _gerbers(_functions(2)) | {_JOB: "not JSON"}
+
+        loaded = load_project_config(_project(tmp_path, _board(2, 1.6), gerbers=gerbers))
+
+        assert loaded.copper_files == ()
+
+    def test_four_layer_zip_without_a_job_file_is_rejected(self, tmp_path):
+        gerbers = _gerbers(_functions(4))
+        del gerbers[_JOB]
+
+        problems = _problems(tmp_path, _halspa(), gerbers=gerbers)
+
+        assert problems == [
+            f"files.gerbers: {_gerbers_path(tmp_path)} holds no Gerber job file "
+            "(.gbrjob); boards of 4 or more layers need KiCad's job file to "
+            "give the layer sequence"
+        ]
+
+    def test_job_file_of_another_layer_count_is_rejected(self, tmp_path):
+        gerbers = _gerbers(_functions(6))
+
+        problems = _problems(tmp_path, _halspa(), gerbers=gerbers)
+
+        assert problems == [
+            f"pcb.layers: the config gives 4, but the job file {_JOB} in "
+            f"{_gerbers_path(tmp_path)} lists 6 copper layers"
+        ]
+
+    def test_two_job_files_are_rejected_by_name(self, tmp_path):
+        gerbers = _gerbers(_functions(4))
+        gerbers["gerber/old.gbrjob"] = gerbers[_JOB]
+
+        problems = _problems(tmp_path, _halspa(), gerbers=gerbers)
+
+        assert problems == [
+            f"files.gerbers: {_gerbers_path(tmp_path)} holds more than one Gerber "
+            f"job file: {_JOB}, gerber/old.gbrjob"
+        ]
+
+    def test_job_file_that_is_not_json_is_rejected(self, tmp_path):
+        gerbers = _gerbers(_functions(4)) | {_JOB: "%TF.FileFunction*%"}
+
+        problems = _problems(tmp_path, _halspa(), gerbers=gerbers)
+
+        assert problems == [
+            f"files.gerbers: the job file {_JOB} in {_gerbers_path(tmp_path)} "
+            "is not JSON"
+        ]
+
+    @pytest.mark.parametrize(
+        "job",
+        [
+            [],
+            {},
+            {"FilesAttributes": {}},
+            {"FilesAttributes": ["HALSPA-panel-CuTop.gtl"]},
+            {"FilesAttributes": [{"Path": "HALSPA-panel-CuTop.gtl"}]},
+            {"FilesAttributes": [{"Path": 1, "FileFunction": "Copper,L1,Top"}]},
+        ],
+    )
+    def test_job_file_without_file_attributes_is_rejected(self, tmp_path, job):
+        gerbers = _gerbers(_functions(4)) | {_JOB: json.dumps(job)}
+
+        problems = _problems(tmp_path, _halspa(), gerbers=gerbers)
+
+        assert problems == [
+            f"files.gerbers: the job file {_JOB} in {_gerbers_path(tmp_path)} has "
+            "no FilesAttributes list of objects with text Path and FileFunction"
+        ]
+
+    @pytest.mark.parametrize(
+        ("bottom", "inner2", "found"),
+        [(5, 3, "1, 2, 3, 5"), (4, 2, "1, 2, 2, 4")],
+    )
+    def test_copper_layers_not_numbered_1_to_n_are_rejected(
+        self, tmp_path, bottom, inner2, found
+    ):
+        functions = _functions(4) | {
+            "HALSPA-panel-CuBottom.gbl": f"Copper,L{bottom},Bot",
+            "HALSPA-panel-inner2.g2": f"Copper,L{inner2},Inr",
+        }
+
+        problems = _problems(tmp_path, _halspa(), gerbers=_gerbers(functions))
+
+        assert problems == [
+            f"files.gerbers: the job file {_JOB} in {_gerbers_path(tmp_path)} "
+            f"numbers its copper layers {found}; they must run from 1 to 4, "
+            "each once"
+        ]
+
+    def test_one_file_named_for_two_layers_is_rejected(self, tmp_path):
+        gerbers = _gerbers(_functions(4))
+        job = json.loads(gerbers[_JOB])
+        for entry in job["FilesAttributes"]:
+            if entry["FileFunction"] == "Copper,L3,Inr":
+                entry["Path"] = "HALSPA-panel-inner1.g1"
+        gerbers[_JOB] = json.dumps(job)
+
+        problems = _problems(tmp_path, _halspa(), gerbers=gerbers)
+
+        assert problems == [
+            f"files.gerbers: the job file {_JOB} in {_gerbers_path(tmp_path)} "
+            "names HALSPA-panel-inner1.g1 for copper layers 2, 3"
+        ]
+
+    def test_copper_file_missing_from_the_zip_is_rejected(self, tmp_path):
+        gerbers = _gerbers(_functions(4))
+        del gerbers["gerber/HALSPA-panel-inner1.g1"]
+
+        problems = _problems(tmp_path, _halspa(), gerbers=gerbers)
+
+        assert problems == [
+            f"files.gerbers: {_gerbers_path(tmp_path)} holds no "
+            f"gerber/HALSPA-panel-inner1.g1, which the job file {_JOB} names "
+            "for copper layer 2"
+        ]
+
+    def test_copper_file_outside_the_job_files_folder_is_missing(self, tmp_path):
+        gerbers = _gerbers(_functions(4))
+        gerbers["HALSPA-panel-CuTop.gtl"] = gerbers.pop("gerber/HALSPA-panel-CuTop.gtl")
+
+        problems = _problems(tmp_path, _halspa(), gerbers=gerbers)
+
+        assert problems == [
+            f"files.gerbers: {_gerbers_path(tmp_path)} holds no "
+            f"gerber/HALSPA-panel-CuTop.gtl, which the job file {_JOB} names "
+            "for copper layer 1"
+        ]
+
+    def test_job_file_problem_is_reported_with_the_others(self, tmp_path):
+        gerbers = _gerbers(_functions(4))
+        del gerbers[_JOB]
+
+        problems = _problems(tmp_path, _halspa(), gerbers=gerbers, bom="")
+
+        assert [p.split(":")[0] for p in problems] == ["files.gerbers", "files.bom"]
 
 
 class TestStaleness:

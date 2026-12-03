@@ -368,6 +368,47 @@ class TestCompareReadback:
 
         assert compare_readback(sent, _STORED).unverified == ("pcbGoods.adornColor",)
 
+    def test_layer_sequence_missing_from_the_read_back_is_not_compared(self):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"]["laminationLevels"] = ["gerber\\a.gtl", "gerber\\b.gbl"]
+
+        check = compare_readback(sent, _STORED)
+
+        assert (check.mismatches, check.unknown, check.unverified) == ((), (), ())
+
+    def test_layer_sequence_the_read_back_carries_is_compared(self):
+        sent = copy.deepcopy(_SENT)
+        sequence = ["gerber\\a.gtl", "gerber\\b.g1", "gerber\\c.g2", "gerber\\d.gbl"]
+        sent["pcbGoods"]["laminationLevels"] = sequence
+        stored = _stored()
+        stored["pcbGoods"]["laminationLevels"] = sequence[::-1]
+
+        check = compare_readback(sent, stored)
+
+        assert check.mismatches == (
+            Mismatch("pcbGoods.laminationLevels", sequence, sequence, sequence[::-1]),
+        )
+
+    def test_null_layer_sequence_is_not_compared(self):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"]["laminationLevels"] = ["gerber\\a.gtl", "gerber\\b.gbl"]
+        stored = _stored()
+        stored["pcbGoods"]["laminationLevels"] = None
+
+        check = compare_readback(sent, stored)
+
+        assert (check.mismatches, check.unknown, check.unverified) == ((), (), ())
+
+    def test_layer_sequence_stored_as_sent_matches(self):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"]["laminationLevels"] = ["gerber\\a.gtl", "gerber\\b.gbl"]
+        stored = _stored()
+        stored["pcbGoods"]["laminationLevels"] = ["gerber\\a.gtl", "gerber\\b.gbl"]
+
+        check = compare_readback(sent, stored)
+
+        assert (check.mismatches, check.unknown, check.unverified) == ((), (), ())
+
 
 def _option_fields(option) -> set[str]:
     values = option.values

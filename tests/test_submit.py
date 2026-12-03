@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
@@ -448,12 +449,36 @@ def _bom_csv(lines: list[dict]) -> str:
     return "\r\n".join(rows) + "\r\n"
 
 
+def _copper(layers: int) -> list[str]:
+    """HALSPA's copper gerbers at a layer count, L1 first, as KiCad names
+    them and gerber detection lists them in the fixture."""
+    inner = [f"HALSPA-panel-inner{n}.g{n}" for n in range(1, layers - 1)]
+    return ["HALSPA-panel-CuTop.gtl", *inner, "HALSPA-panel-CuBottom.gbl"]
+
+
+def _write_gerbers(path: Path, layers: int) -> None:
+    """KiKit's gerber zip: the copper gerbers and KiCad's job file, which
+    gives each its layer."""
+    names = _copper(layers)
+    sides = ["Top", *["Inr"] * (layers - 2), "Bot"]
+    job = {
+        "FilesAttributes": [
+            {"Path": name, "FileFunction": f"Copper,L{n},{side}"}
+            for n, (name, side) in enumerate(zip(names, sides, strict=True), 1)
+        ]
+    }
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("gerber/HALSPA-panel.gbrjob", json.dumps(job))
+        for name in names:
+            archive.writestr(f"gerber/{name}", "G04 gerber*\n")
+
+
 def _project(root: Path, lines: list[dict], cpl: str = _CPL):
     """A HALSPA-like project whose BOM gives the lines' parts."""
     (root / "HALSPA.kicad_pcb").write_text("(kicad_pcb)\n")
     out = root / "assembly-panel"
     out.mkdir()
-    (out / "gerbers.zip").write_bytes(b"PK\x05\x06" + bytes(18))
+    _write_gerbers(out / "gerbers.zip", 4)
     (out / "bom.csv").write_text(_bom_csv(lines))
     (out / "pos.csv").write_text(cpl)
     (root / "jlcpcb.toml").write_text(_CONFIG)
@@ -607,8 +632,14 @@ def _board_run(tmp_path: Path, layers: int, config_text: str, **stored):
     """A clean run of another board: its config, layer count and stored fields."""
     client, config = _clean_run(tmp_path)
     config.path.write_text(config_text)
+    _write_gerbers(config.gerbers.path, layers)
     detection = _fixture("analysis_gerber_done")
     detection["data"]["stencilLayer"] = str(layers)
+    # The fixture lists HALSPA's gerbers, 4 copper layers among them.
+    listed = detection["data"]["gerberFileNameList"]
+    listed += [
+        name for name in (f"gerber\\{c}" for c in _copper(layers)) if name not in listed
+    ]
     client.responses[_DETECT] = [detection]
     client.responses[_READ_BACK]["data"]["pcbGoods"].update(
         stencilLayer=layers, **stored
@@ -669,7 +700,7 @@ class TestCleanRun:
                 {"hours": 72, "label": "3 - 4 days", "expeditedFee": 310.0},
             ],
         }
-        assert report["warnings"] == []
+        assert report["warnings"] == [_SEQUENCE_UNCHECKED]
         assert json.loads(json.dumps(report)) == report
 
     def test_report_gives_the_options_jlcpcb_stored(self, tmp_path):
@@ -837,7 +868,7 @@ class TestCleanRun:
             "pcba.fixture_storage": {"smtGoodsCache.fixtureBackOrderFlag": True},
         }
         assert result.report["defaultedOptions"] == {}
-        assert result.report["warnings"] == []
+        assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
         assert result.ready
 
     def test_report_describes_the_config_and_its_files(self, tmp_path):
@@ -1124,6 +1155,188 @@ class TestDraftForm:
         assert [
             v for v in _leaves(form) if _is_placeholder(v) and v not in run_values
         ] == []
+
+
+# Gerber detection's names of HALSPA's copper files, L1 first.
+_HALSPA_SEQUENCE = [
+    "gerber\\HALSPA-panel-CuTop.gtl",
+    "gerber\\HALSPA-panel-inner1.g1",
+    "gerber\\HALSPA-panel-inner2.g2",
+    "gerber\\HALSPA-panel-CuBottom.gbl",
+]
+
+
+_SEQUENCE_UNCHECKED = (
+    "pcbGoods.laminationLevels: JLCPCB returns the layer sequence in no read, "
+    "so the sequence sent could not be checked"
+)
+
+
+def _naming_the_sequence(warnings: list[str]) -> list[str]:
+    return [w for w in warnings if "laminationLevels" in w or "layer sequence" in w]
+
+
+def _detection_listing(client: FakeClient, names: object) -> None:
+    detection = _fixture("analysis_gerber_done")
+    detection["data"]["gerberFileNameList"] = names
+    client.responses[_DETECT] = [detection]
+
+
+class TestLayerSequence:
+    def test_halspa_sends_detections_copper_names_in_layer_order(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["laminationLevels"] == _HALSPA_SEQUENCE
+        assert result.report["layerSequence"] == _HALSPA_SEQUENCE
+
+    def test_six_layers_send_six_names_in_layer_order(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            6,
+            _SIX_LAYERS,
+            adornPut="ENIG-RoHS",
+            adornBestrow="过孔开窗",
+            goldThickness=2.0,
+        )
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["laminationLevels"] == [
+            "gerber\\HALSPA-panel-CuTop.gtl",
+            "gerber\\HALSPA-panel-inner1.g1",
+            "gerber\\HALSPA-panel-inner2.g2",
+            "gerber\\HALSPA-panel-inner3.g3",
+            "gerber\\HALSPA-panel-inner4.g4",
+            "gerber\\HALSPA-panel-CuBottom.gbl",
+        ]
+        assert result.ready
+
+    def test_two_layers_send_no_layer_sequence(self, tmp_path):
+        client, config = _board_run(
+            tmp_path, 2, _TWO_LAYERS, insideCuprumThickness=None
+        )
+
+        result = submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["laminationLevels"] == []
+        assert "layerSequence" not in result.report
+        assert _naming_the_sequence(result.report["warnings"]) == []
+        assert result.ready
+
+    def test_copper_file_detection_does_not_list_stops_before_the_draft(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        _detection_listing(client, [n for n in _HALSPA_SEQUENCE if "inner2" not in n])
+
+        with pytest.raises(ConfigError) as raised:
+            submit.submit(client, config)
+
+        assert (
+            "files.gerbers: JLCPCB's gerber detection lists no "
+            f"HALSPA-panel-inner2.g2 in {config.gerbers.path}, which the job "
+            "file names for copper layer 3"
+        ) in str(raised.value)
+        assert client.paths() == [*_BEFORE_UPLOAD, _UPLOAD_GERBER, _DETECT]
+
+    def test_copper_file_detection_lists_twice_stops_before_the_draft(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        twice = "panel\\HALSPA-panel-CuTop.gtl"
+        _detection_listing(client, [*_HALSPA_SEQUENCE, twice])
+
+        with pytest.raises(ConfigError) as raised:
+            submit.submit(client, config)
+
+        assert (
+            "files.gerbers: JLCPCB's gerber detection lists more than one "
+            f"HALSPA-panel-CuTop.gtl in {config.gerbers.path}: "
+            f"gerber\\HALSPA-panel-CuTop.gtl, {twice}"
+        ) in str(raised.value)
+        assert client.paths() == [*_BEFORE_UPLOAD, _UPLOAD_GERBER, _DETECT]
+
+    @pytest.mark.parametrize("names", [None, "gerber\\HALSPA-panel-CuTop.gtl", [1]])
+    def test_detection_without_a_list_of_names_stops_before_the_draft(
+        self, tmp_path, names
+    ):
+        client, config = _clean_run(tmp_path)
+        _detection_listing(client, names)
+
+        with pytest.raises(JlcpcbAPIError, match="gerberFileNameList"):
+            submit.submit(client, config)
+
+        assert _ADD not in client.paths()
+
+    def test_failing_draft_still_reports_the_sequence(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ADD] = JlcpcbAPIError("JLCPCB refused the draft")
+
+        error = _submit_error(client, config)
+
+        assert error.step == "draft"
+        assert error.report["layerSequence"] == _HALSPA_SEQUENCE
+
+    def test_read_back_without_the_sequence_warns_it_went_unchecked(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert _naming_the_sequence(result.report["warnings"]) == [_SEQUENCE_UNCHECKED]
+
+    def test_null_sequence_in_the_read_back_warns_it_went_unchecked(self, tmp_path):
+        # JLCPCB's cart reads hold null even where the form set the sequence.
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["pcbGoods"]["laminationLevels"] = None
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert _naming_the_sequence(result.report["warnings"]) == [_SEQUENCE_UNCHECKED]
+
+    def test_null_sequence_in_a_two_layer_read_back_passes_quietly(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            2,
+            _TWO_LAYERS,
+            insideCuprumThickness=None,
+            laminationLevels=None,
+        )
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert _naming_the_sequence(result.report["warnings"]) == []
+
+    def test_read_back_carrying_another_sequence_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        stored = client.responses[_READ_BACK]["data"]["pcbGoods"]
+        stored["laminationLevels"] = _HALSPA_SEQUENCE[::-1]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            f"pcbGoods.laminationLevels: sent {json.dumps(_HALSPA_SEQUENCE)}; "
+            f"JLCPCB stored {json.dumps(_HALSPA_SEQUENCE[::-1])}"
+        ) in str(error)
+        assert error.report["layerSequence"] == _HALSPA_SEQUENCE
+
+    def test_read_back_carrying_the_sequence_passes_without_warning(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        stored = client.responses[_READ_BACK]["data"]["pcbGoods"]
+        stored["laminationLevels"] = _HALSPA_SEQUENCE
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert _naming_the_sequence(result.report["warnings"]) == []
 
 
 class TestBuildTime:
@@ -1479,10 +1692,12 @@ _SIX_LAYERS = (
 )
 
 
-def _limited_run(tmp_path: Path, config_text: str = _CONFIG):
-    """A clean run of a config whose answers a test changes."""
+def _limited_run(tmp_path: Path, config_text: str = _CONFIG, layers: int = 4):
+    """A clean run of a config whose answers a test changes, with gerbers of
+    its layer count."""
     client, config = _clean_run(tmp_path)
     config.path.write_text(config_text)
+    _write_gerbers(config.gerbers.path, layers)
     return client, load_project_config(config.path)
 
 
@@ -1514,7 +1729,7 @@ class TestLimitsBeforeUpload:
         self, tmp_path
     ):
         client, config = _limited_run(
-            tmp_path, _SIX_LAYERS.replace("thickness = 1.6", "thickness = 0.6")
+            tmp_path, _SIX_LAYERS.replace("thickness = 1.6", "thickness = 0.6"), 6
         )
         entries = client.responses[_THICKNESSES]["data"]
         (six,) = [e for e in entries if e["stencilLayer"] == 6]
@@ -1590,7 +1805,7 @@ class TestLimitsBeforeUpload:
         )
 
     def test_gold_thickness_switch_off_rules_out_2_u(self, tmp_path):
-        client, config = _limited_run(tmp_path, _SIX_LAYERS)
+        client, config = _limited_run(tmp_path, _SIX_LAYERS, 6)
         client.responses[_ORDER_LIMITS]["data"]["goldThicknessSwitch"] = False
 
         message = _refused_before_upload(client, config)
@@ -2217,7 +2432,8 @@ class TestOrderLimitCheck:
 
         assert result.ready
         assert result.report["warnings"] == [
-            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}"
+            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}",
+            _SEQUENCE_UNCHECKED,
         ]
 
     def test_standard_ruled_out_is_only_a_warning(self, tmp_path):
@@ -2230,7 +2446,8 @@ class TestOrderLimitCheck:
 
         assert result.ready
         assert result.report["warnings"] == [
-            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}"
+            f"pcba.type: JLCPCB notes for this order: {_TIPS_TEXT}",
+            _SEQUENCE_UNCHECKED,
         ]
 
     @pytest.mark.parametrize(("ruled_out", "warned"), [(["0"], True), (["1"], False)])
@@ -2243,7 +2460,8 @@ class TestOrderLimitCheck:
         result = submit.submit(client, config)
 
         assert result.ready
-        assert bool(result.report["warnings"]) is warned
+        tips = [w for w in result.report["warnings"] if w.startswith("pcba.type:")]
+        assert bool(tips) is warned
 
     @pytest.mark.parametrize(
         ("data", "named"),
@@ -2557,7 +2775,7 @@ class TestAfterTheDraft:
         result = submit.submit(client, config)
 
         assert result.ready
-        assert result.report["warnings"] == []
+        assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
         assert result.report["storedOptions"]["pcb.via_covering"] == {
             "pcbGoods.adornBestrow": "\u8fc7\u5b54\u5f00\u7a97"
         }
@@ -2665,7 +2883,8 @@ class TestAfterTheDraft:
 
         assert result.ready
         assert result.report["warnings"] == [
-            "smtGoodsCache.confirmFile: could not be checked against what was sent"
+            "smtGoodsCache.confirmFile: could not be checked against what was sent",
+            _SEQUENCE_UNCHECKED,
         ]
 
     def test_template_field_missing_from_the_read_back_warns(self, tmp_path):
@@ -2676,7 +2895,8 @@ class TestAfterTheDraft:
 
         assert result.ready
         assert result.report["warnings"] == [
-            "pcbGoods.goodsType: could not be checked against what was sent"
+            "pcbGoods.goodsType: could not be checked against what was sent",
+            _SEQUENCE_UNCHECKED,
         ]
 
     def test_refusal_carries_the_step_the_draft_and_the_report(self, tmp_path):
@@ -2904,10 +3124,11 @@ class TestSubmitCommand:
 
         result = _invoke(monkeypatch, client, "--config", str(config.path))
 
-        (warning,) = json.loads(result.stdout)["warnings"]
-        assert "pcbGoods.newOption" in warning
+        unknown, unchecked = json.loads(result.stdout)["warnings"]
+        assert "pcbGoods.newOption" in unknown
+        assert unchecked == _SEQUENCE_UNCHECKED
         lines = result.stderr.splitlines()
-        assert lines[-2] == f"Warning: {warning}"
+        assert lines[-3:-1] == [f"Warning: {unknown}", f"Warning: {unchecked}"]
         assert lines[-1] == (
             f"Stopped on 20 BOM problems, listed in the report. Draft: {_DRAFT_URL}"
             if problems

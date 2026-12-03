@@ -1306,6 +1306,10 @@ READBACK: dict[str, Readback] = {
         "reorderSceneDesc",
         "relevanceOrderId",
     ),
+    # Not in the HALSPA read-back: temp/info lacks the layer sequence, and the
+    # cart's reads hold null even where the form set it, so neither a
+    # missing nor a null one is compared.
+    **_null_or_echoed("laminationLevels"),
 }
 
 

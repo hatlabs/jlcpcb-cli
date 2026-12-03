@@ -169,6 +169,8 @@ fiducials = "Added by Customer"
 confirm_parts_placement = false
 ```
 
+At 4 or more layers the gerber zip must also hold KiCad's Gerber job file (`.gbrjob`), which KiCad's gerber export writes when its job file option is on and which KiKit's output includes. The draft sends the copper files the job file lists, in its layer order from L1 (top), as JLCPCB's layer sequence, by the names gerber detection gives them. A zip without exactly one job file, a job file that is not JSON or lacks its `FilesAttributes` list, copper layers not numbered from 1 without gaps or repeats, or a copper file named for two layers or missing from the zip is an error naming `files.gerbers`, and a copper count other than `pcb.layers` is one naming `pcb.layers`; either stops the run before anything is uploaded. A copper file that gerber detection does not list exactly once stops the run before the draft.
+
 `pcb.remark` goes out with every order made from the config, and `jlcpcb.toml` is usually committed with the board: keep personal data out of it.
 
 These are the options, with the order form's label for each. An option that does not apply to the board must be left out; the draft then sends what the form sends, except that below 4 layers `pcb.specify_stackup` sends `"no"` where the form sends null.
@@ -259,8 +261,9 @@ The JSON report on stdout holds:
 - `config`, `board`: the config file and the board it names.
 - `files`: the gerbers, BOM and CPL, each with its path, size, modification time and SHA-256.
 - `defaultedOptions`: each option the config left out, with the default sent for it.
-- `warnings`: outputs older than the board or its schematic, unsaved KiCad edits to either, tips from JLCPCB's order limit check that do not stop the order, fields JLCPCB stores that the CLI does not know (its order form may have changed), stored fields that could not be checked against what was sent and belong to no option that changes the board, a PCB build time in the draft other than JLCPCB's default for the board, and, when making the draft failed (`step` is `draft`), that the draft at `draftUrl` may not exist.
+- `warnings`: outputs older than the board or its schematic, unsaved KiCad edits to either, tips from JLCPCB's order limit check that do not stop the order, fields JLCPCB stores that the CLI does not know (its order form may have changed), stored fields that could not be checked against what was sent and belong to no option that changes the board, the layer sequence sent, which the read-back cannot check, a PCB build time in the draft other than JLCPCB's default for the board, and, when making the draft failed (`step` is `draft`), that the draft at `draftUrl` may not exist.
 - `detected`: the layer count and size gerber detection found. The size is that of the gerbers, so for a KiKit panel it is the panel's.
+- `layerSequence`: at 4 or more layers, the layer sequence the draft sent: gerber detection's name of each copper file, L1 (top) first. JLCPCB returns the layer sequence in no read, so the read-back cannot check it and adds a warning saying so.
 - `orderedSize`: the size the draft orders, `lengthMm` and `widthMm`: the detected size, enlarged by JLCPCB's edge rails when they apply.
 - `draftUrl`: the draft's `smt-order` URL.
 - `storedOptions`: for each option the config set or that took its default, the fields JLCPCB stored, read back after setting them. A stored value that differs from the one sent fails the run. So does a stored field that could not be checked against what was sent, if its option changes the board or what is delivered: every required option except `pcba.confirm_parts_placement`.
