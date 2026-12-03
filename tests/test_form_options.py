@@ -12,6 +12,7 @@ from jlcpcb_cli.core.form_options import (
     Choices,
     Count,
     DesignCount,
+    MinViaHole,
     Mismatch,
     PcbQuantity,
     Reports,
@@ -551,6 +552,28 @@ class TestCompareReadback:
 
         assert (check.mismatches, check.unknown, check.unverified) == ((), (), ())
 
+    def test_via_flags_missing_from_the_read_back_are_not_compared(self):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"].update(
+            advancedOptionsDisabled1=True, advancedOptionsDisabled2=True
+        )
+
+        check = compare_readback(sent, _STORED)
+
+        assert (check.mismatches, check.unknown, check.unverified) == ((), (), ())
+
+    def test_via_flag_the_read_back_carries_is_compared(self):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"]["advancedOptionsDisabled1"] = True
+        stored = _stored()
+        stored["pcbGoods"]["advancedOptionsDisabled1"] = False
+
+        check = compare_readback(sent, stored)
+
+        assert check.mismatches == (
+            Mismatch("pcbGoods.advancedOptionsDisabled1", True, True, False),
+        )
+
 
 def _option_fields(option) -> set[str]:
     values = option.values
@@ -568,11 +591,22 @@ def _option_fields(option) -> set[str]:
         fields.add("smtGoodsParam.pasteNumber")
     elif isinstance(values, Reports):
         fields |= set(values.encode((), {}))
+    elif isinstance(values, MinViaHole):
+        for label in values.labels.by_value:
+            fields |= set(values.encode(label, {"pcb.layers": 2}))
     else:
         pytest.fail(f"{option.key}: no fields known for {type(values).__name__}")
     if option.when:
         fields |= set(option.when.otherwise)
     return fields
+
+
+# Fields an option sets that no recorded read-back returns; the option is
+# checked through the service it also sends.
+_NOT_READ_BACK = {
+    "pcbGoods.advancedOptionsDisabled1",
+    "pcbGoods.advancedOptionsDisabled2",
+}
 
 
 def test_every_option_is_checked_by_the_read_back():
@@ -583,7 +617,11 @@ def test_every_option_is_checked_by_the_read_back():
     }
     for option in OPTIONS:
         # READBACK holds no services.
-        fields = {f for f in _option_fields(option) if not f.startswith(SERVICES)}
+        fields = {
+            f
+            for f in _option_fields(option)
+            if not f.startswith(SERVICES) and f not in _NOT_READ_BACK
+        }
         if not fields:
             continue
         assert any(

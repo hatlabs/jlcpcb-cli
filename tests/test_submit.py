@@ -824,7 +824,9 @@ class TestCleanRun:
     ):
         client, config = _clean_run(tmp_path)
         config.path.write_text(
-            _CONFIG.replace('"Industrial/Consumer electronics"', '"Medical"')
+            _CONFIG.replace(
+                '"Industrial/Consumer electronics"', '"Medical"\nkelvin_test = true'
+            )
             .replace(
                 'different_design = 1\ndelivery_format = "Single PCB"\n',
                 'different_design = 2\ndelivery_format = "Panel by Customer"\n'
@@ -860,6 +862,7 @@ class TestCleanRun:
             fixtureBackOrderFlag=True,
         )
         _store(client, "OU_BO", "Accept")
+        _store(client, "4WKT", "Yes")
         # E-Test Fixture needs a batch order above the test rack area.
         _test_rack(client)
         _quoted(client, "batch")
@@ -928,7 +931,11 @@ class TestCleanRun:
             "pcba.stencil_storage": {"smtGoodsCache.steelBackOrderFlag": True},
             "pcba.fixture_storage": {"smtGoodsCache.fixtureBackOrderFlag": True},
         }
-        assert result.report["defaultedOptions"] == _SERVICE_DEFAULTS
+        assert result.report["defaultedOptions"] == {
+            key: value
+            for key, value in _SERVICE_DEFAULTS.items()
+            if key != "pcb.kelvin_test"
+        }
         assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
         assert result.ready
 
@@ -2145,13 +2152,14 @@ class TestServiceList:
             2,
             _TWO_LAYERS.replace('"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"').replace(
                 "edge_plating = false\n",
-                "edge_plating = false\ninspection_report = "
-                '["Final Inspection Report", "ROHS Test Report"]\n',
+                "edge_plating = false\nkelvin_test = true\ninspection_report = "
+                '["Final Inspection Report", "SEM Inspection Report"]\n',
             ),
             insideCuprumThickness=None,
         )
         _store(client, "MVHC", "0.2mm/(0.3/0.35mm)")
-        _store(client, "IR", "Final Inspection Report", "ROHS Test Report")
+        _store(client, "4WKT", "Yes")
+        _store(client, "IR", "Final Inspection Report", "SEM Inspection Report")
 
         assert submit.submit(client, config).ready
 
@@ -2163,7 +2171,7 @@ class TestServiceList:
         assert [entry for entry in active if entry[0] in ("MVHC", "IR", "BKDG")] == [
             ("MVHC", "0.2mm/(0.3/0.35mm)"),
             ("IR", "Final Inspection Report"),
-            ("IR", "ROHS Test Report"),
+            ("IR", "SEM Inspection Report"),
             ("BKDG", "No"),
         ]
         assert not {"N2B", "QRCPT", "2DBS"} & {code for code, _ in active}
@@ -2187,6 +2195,52 @@ class TestServiceList:
         assert ("4WKT", "需要", "Yes") in sent
         assert ("CKHE", "不需要", "No") in sent
         assert "BKDG" not in _sent_codes(client)
+
+    @pytest.mark.parametrize(
+        ("layers", "via", "flags"),
+        [
+            (2, "0.2mm/(0.3/0.35mm)", (True, True)),
+            (4, "0.2mm/(0.3/0.35mm)", (True, False)),
+            (2, "0.3mm/(0.4/0.45mm)", (False, False)),
+        ],
+    )
+    def test_min_via_hole_sets_the_forms_advanced_option_flags(
+        self, tmp_path, layers, via, flags
+    ):
+        two_layers = layers == 2
+        client, config = _board_run(
+            tmp_path,
+            layers,
+            (_TWO_LAYERS if two_layers else _CONFIG).replace(
+                '"0.3mm/(0.4/0.45mm)"', f'"{via}"\nkelvin_test = true'
+            ),
+            **({"insideCuprumThickness": None} if two_layers else {}),
+        )
+        _store(client, "MVHC", via)
+        _store(client, "4WKT", "Yes")
+
+        assert submit.submit(client, config).ready
+
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
+        assert (
+            goods["advancedOptionsDisabled1"],
+            goods["advancedOptionsDisabled2"],
+        ) == flags
+
+    def test_one_layer_board_sends_the_forms_initial_advanced_option_flags(
+        self, tmp_path
+    ):
+        client, config = _one_layer_run(tmp_path, _HALSPA_SIZE)
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
+        assert (
+            goods["advancedOptionsDisabled1"],
+            goods["advancedOptionsDisabled2"],
+        ) == (False, False)
 
     def test_one_layer_board_sends_no_via_hole_outline_or_kelvin_test(
         self, tmp_path
@@ -2496,15 +2550,19 @@ def _assembly_run(tmp_path: Path, config_text: str, *, cpl: str = _CPL, **cache)
 def _heavy_copper_run(
     tmp_path: Path, copper: float = 2.5, *, stored: float | None = None
 ):
-    """A 2-layer 1.6 mm run of heavy copper, which JLCPCB stores as ``stored``
-    or else as sent."""
-    return _board_run(
+    """A 2-layer 1.6 mm run of heavy copper, with the via plating method it
+    takes, which JLCPCB stores as ``stored`` or else as sent."""
+    client, config = _board_run(
         tmp_path,
         2,
-        _TWO_LAYERS.replace("outer_copper_weight = 1", f"outer_copper_weight = {copper}"),
+        _TWO_LAYERS.replace(
+            "outer_copper_weight = 1", f"outer_copper_weight = {copper}"
+        ).replace('"Not Specified"', '"Conductive Adhesive"'),
         insideCuprumThickness=None,
         cuprumThickness=copper if stored is None else stored,
     )
+    _store(client, "VAPG", "Conductive Adhesive")
+    return client, config
 
 
 def _not_permitted(key: str, value: str, permission: str, instead: str) -> str:
@@ -2733,7 +2791,9 @@ class TestEconomicList:
     def test_entry_judges_the_configs_min_via_hole(self, tmp_path):
         client, config = _economic_run(
             tmp_path,
-            _ECONOMIC.replace('"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"'),
+            _ECONOMIC.replace(
+                '"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"\nkelvin_test = true'
+            ),
         )
 
         assert _NO_ECONOMIC in _refused_before_upload(client, config)
@@ -3798,6 +3858,27 @@ class TestElectricalTestByOrder:
 
         assert _quoted_tests(client) == [2, 1]
         assert report["forcedOptions"] == {"pcb.electrical_test": _RANDOM}
+
+    def test_electrical_test_report_keeps_fully_test_on_a_batch_order(
+        self, tmp_path
+    ):
+        # The report needs Fully Test, whose button the order leaves enabled.
+        client, config = _two_layer_run(
+            tmp_path,
+            _HALSPA_SIZE,
+            _TWO_LAYERS.replace(
+                "gold_fingers = false\n",
+                'gold_fingers = false\ninspection_report = ["Electrical Test Report"]\n',
+            ),
+        )
+        _store(client, "IR", "Electrical Test Report")
+        _quoted(client, "batch")
+
+        result = submit.submit(client, config)
+
+        assert _quoted_tests(client) == [2]
+        assert result.report["forcedOptions"] == {}
+        assert result.ready
 
     def test_fully_test_stated_on_a_small_two_layer_batch_order_fails(
         self, tmp_path

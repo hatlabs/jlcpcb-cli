@@ -91,6 +91,8 @@ _HALSPA_PCB_GOODS = {
     "impedanceFlag": "no",
     "impedanceTemplateCode": None,
     "goldFingerBevel": 0,
+    "advancedOptionsDisabled1": False,
+    "advancedOptionsDisabled2": False,
     "flyingTest": 2,
     "testProduct": 2,
     "remark": "",
@@ -593,7 +595,8 @@ class TestOptionValues:
     @pytest.mark.parametrize(("product", "code"), [("Aerospace", 2), ("Medical", 3)])
     def test_product_type_label_maps_to_its_code(self, tmp_path, product, code):
         config = _halspa()
-        config["pcb"]["product_type"] = product
+        # Aerospace and Medical need the 4-wire Kelvin test.
+        config["pcb"].update(product_type=product, kelvin_test=True)
 
         loaded = load_project_config(_project(tmp_path, config))
 
@@ -1040,7 +1043,11 @@ class TestFormDisables:
 
     def test_capped_vias_are_not_offered_on_thin_two_layer_boards(self, tmp_path):
         config = _board(
-            2, 0.6, via_covering="Epoxy Filled & Capped", surface_finish="ENIG"
+            2,
+            0.6,
+            via_covering="Epoxy Filled & Capped",
+            via_plating_method="Horizontal Electroless Copper Plating",
+            surface_finish="ENIG",
         )
 
         assert _problems(tmp_path, config) == [
@@ -1069,9 +1076,14 @@ class TestFormDisables:
         ]
 
 
+# efabb viaPlatingOptionDisabled() (~35804-35812) leaves heavy copper this
+# via plating method alone.
+_HEAVY_PLATING = {"via_plating_method": "Conductive Adhesive"}
+
+
 class TestHeavyCopper:
     def test_two_and_a_half_oz_on_a_two_layer_1_6_mm_board_is_sent(self, tmp_path):
-        config = _board(2, 1.6, outer_copper_weight=2.5)
+        config = _board(2, 1.6, outer_copper_weight=2.5, **_HEAVY_PLATING)
 
         loaded = load_project_config(_project(tmp_path, config))
 
@@ -1085,7 +1097,11 @@ class TestHeavyCopper:
     ):
         # HASL(with lead) is not offered on 2 layers at 0.6 mm.
         config = _board(
-            2, thickness, outer_copper_weight=copper, surface_finish="LeadFree HASL"
+            2,
+            thickness,
+            outer_copper_weight=copper,
+            surface_finish="LeadFree HASL",
+            **_HEAVY_PLATING,
         )
 
         loaded = load_project_config(_project(tmp_path, config))
@@ -1119,7 +1135,11 @@ class TestHeavyCopper:
     @pytest.mark.parametrize("copper", [2.5, 3.5, 4.5])
     def test_heavy_copper_rules_out_capped_vias(self, tmp_path, copper):
         config = _board(
-            2, 1.6, outer_copper_weight=copper, via_covering="Epoxy Filled & Capped"
+            2,
+            1.6,
+            outer_copper_weight=copper,
+            via_covering="Epoxy Filled & Capped",
+            **_HEAVY_PLATING,
         )
 
         assert _problems(tmp_path, config) == [
@@ -1129,7 +1149,9 @@ class TestHeavyCopper:
         ]
 
     def test_heavy_copper_loads_with_tented_vias(self, tmp_path):
-        config = _board(2, 1.6, outer_copper_weight=2.5, via_covering="Tented")
+        config = _board(
+            2, 1.6, outer_copper_weight=2.5, via_covering="Tented", **_HEAVY_PLATING
+        )
 
         loaded = load_project_config(_project(tmp_path, config))
 
@@ -1137,7 +1159,11 @@ class TestHeavyCopper:
 
     def test_two_oz_copper_loads_with_capped_vias(self, tmp_path):
         config = _board(
-            2, 1.6, outer_copper_weight=2, via_covering="Epoxy Filled & Capped"
+            2,
+            1.6,
+            outer_copper_weight=2,
+            via_covering="Epoxy Filled & Capped",
+            via_plating_method="Horizontal Electroless Copper Plating",
         )
 
         loaded = load_project_config(_project(tmp_path, config))
@@ -1430,6 +1456,15 @@ def _services(tmp_path: Path, config: dict[str, Table]) -> dict:
     return load_project_config(_project(tmp_path, config)).payload[_SERVICES]
 
 
+# What the form needs alongside some services' values (TestServiceRules).
+_NEEDED_WITH: dict[str, Table] = {
+    "min_via_hole": {"kelvin_test": True},
+    "press_fit_holes": {"surface_finish": "ENIG", "gold_thickness": '1 U"'},
+    "edge_plating": {"surface_finish": "ENIG", "gold_thickness": '1 U"'},
+    "appearance_quality": {"paper_between_pcbs": True},
+}
+
+
 class TestServiceOptions:
     @pytest.mark.parametrize(
         ("key", "value", "code", "label"),
@@ -1455,7 +1490,7 @@ class TestServiceOptions:
     )
     def test_value_sends_its_label(self, tmp_path, key, value, code, label):
         config = _halspa()
-        config["pcb"][key] = value
+        config["pcb"].update({key: value, **_NEEDED_WITH.get(key, {})})
 
         loaded = load_project_config(_project(tmp_path, config))
 
@@ -1643,6 +1678,307 @@ class TestServiceOptions:
             code for code in ("BVH", "CKHE", "BKDG") if code in services
         } == sent
         assert all(services[code] == ["No"] for code in sent)
+
+
+_SMALL_VIA = "0.2mm/(0.3/0.35mm)"
+_SMALLEST_VIA = "0.1mm/(0.2/0.25mm)"
+
+
+def _economic(**pcb: str | int | float | bool) -> dict[str, Table]:
+    """The HALSPA config with ENIG and Economic assembly of the top side."""
+    config = _board(4, 1.6, surface_finish="ENIG", **pcb)
+    del config["pcba"]["fiducials"]
+    config["pcba"].update(
+        type="Economic", side="Top Side", tooling_holes="Added by JLCPCB"
+    )
+    return config
+
+
+class TestServiceRules:
+    """One test per rule the form puts between a service and other options."""
+
+    def test_edge_plating_needs_enig(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["edge_plating"] = True
+
+        assert _problems(tmp_path, config) == [
+            'pcb.edge_plating: true needs pcb.surface_finish "ENIG"'
+        ]
+
+    def test_edge_plating_with_enig_is_sent(self, tmp_path):
+        config = _board(4, 1.6, surface_finish="ENIG", edge_plating=True)
+
+        assert _services(tmp_path, config)["ME_TR"] == ["Yes"]
+
+    def test_edge_plating_is_not_offered_on_one_layer(self, tmp_path):
+        config = _board(1, 1.6, surface_finish="ENIG", edge_plating=True)
+
+        assert _problems(tmp_path, config) == [
+            "pcb.edge_plating: true is not offered for 1-layer boards; set false"
+        ]
+
+    def test_press_fit_holes_need_enig(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["press_fit_holes"] = "Yes (Tolerance +/-0.05mm)"
+
+        assert _problems(tmp_path, config) == [
+            'pcb.press_fit_holes: "Yes (Tolerance +/-0.05mm)" needs '
+            'pcb.surface_finish "ENIG"'
+        ]
+
+    @pytest.mark.parametrize(
+        "via",
+        [
+            "0.25mm/(0.35/0.4mm)",
+            _SMALL_VIA,
+            "0.15mm/(0.25/0.3mm)",
+        ],
+    )
+    def test_via_below_0_3_mm_needs_the_kelvin_test(self, tmp_path, via):
+        config = _halspa()
+        config["pcb"]["min_via_hole"] = via
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.kelvin_test: pcb.min_via_hole "{via}" needs the 4-wire Kelvin '
+            "test; set true"
+        ]
+
+    def test_small_via_with_the_kelvin_test_is_sent(self, tmp_path):
+        config = _board(2, 1.6, min_via_hole=_SMALL_VIA, kelvin_test=True)
+
+        services = _services(tmp_path, config)
+
+        assert services["MVHC"] == [_SMALL_VIA]
+        assert services["4WKT"] == ["Yes"]
+
+    def test_small_via_on_two_layers_needs_plugged_or_capped_vias(self, tmp_path):
+        config = _board(
+            2, 1.6, min_via_hole=_SMALL_VIA, kelvin_test=True, via_covering="Tented"
+        )
+
+        assert _problems(tmp_path, config) == [
+            'pcb.via_covering: "Tented" is not offered on 2-layer boards with '
+            f'pcb.min_via_hole "{_SMALL_VIA}"; choose one of: "Plugged", '
+            '"Epoxy Filled & Capped"'
+        ]
+
+    def test_smallest_via_is_not_offered_above_1_mm(self, tmp_path):
+        config = _board(
+            4, 1.2, surface_finish="ENIG", min_via_hole=_SMALLEST_VIA, kelvin_test=True
+        )
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.min_via_hole: "{_SMALLEST_VIA}" is not offered for boards '
+            'thicker than 1.0 mm; choose "0.15mm/(0.25/0.3mm)" or larger'
+        ]
+
+    @pytest.mark.parametrize("finish", ["HASL(with lead)", "LeadFree HASL"])
+    def test_smallest_via_is_not_offered_with_hasl(self, tmp_path, finish):
+        config = _board(
+            4, 1.0, surface_finish=finish, min_via_hole=_SMALLEST_VIA, kelvin_test=True
+        )
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.min_via_hole: "{_SMALLEST_VIA}" is not offered with '
+            f'pcb.surface_finish "{finish}"; choose "0.15mm/(0.25/0.3mm)" or larger'
+        ]
+
+    def test_smallest_via_with_enig_up_to_1_mm_is_sent(self, tmp_path):
+        config = _board(
+            4, 1.0, surface_finish="ENIG", min_via_hole=_SMALLEST_VIA, kelvin_test=True
+        )
+
+        assert _services(tmp_path, config)["MVHC"] == [_SMALLEST_VIA]
+
+    def test_high_precision_silkscreen_is_not_offered_on_one_layer(self, tmp_path):
+        config = _board(
+            1, 1.6, silkscreen_technology="High-precision Printing Silkscreen"
+        )
+
+        assert _problems(tmp_path, config) == [
+            'pcb.silkscreen_technology: "High-precision Printing Silkscreen" is not '
+            'offered for 1-layer boards; set "Ink-jet Printing Silkscreen"'
+        ]
+
+    @pytest.mark.parametrize("product", ["Aerospace", "Medical"])
+    def test_aerospace_and_medical_boards_need_the_kelvin_test(
+        self, tmp_path, product
+    ):
+        config = _board(2, 1.6, product_type=product)
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.kelvin_test: pcb.product_type "{product}" needs the 4-wire '
+            "Kelvin test from 2 layers; set true"
+        ]
+
+    def test_medical_one_layer_board_needs_no_kelvin_test(self, tmp_path):
+        config = _board(1, 1.6, product_type="Medical")
+
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.options["pcb.product_type"] == "Medical"
+
+    @pytest.mark.parametrize(
+        ("layers", "covering"),
+        [(2, "Epoxy Filled & Capped"), (4, "Copper paste Filled & Capped")],
+    )
+    @pytest.mark.parametrize("method", ["Not Specified", "Conductive Adhesive"])
+    def test_capped_vias_need_horizontal_electroless_plating(
+        self, tmp_path, layers, covering, method
+    ):
+        config = _board(layers, 1.6, via_covering=covering, via_plating_method=method)
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.via_plating_method: "{method}" is not offered with '
+            f'pcb.via_covering "{covering}"; set "Horizontal Electroless Copper '
+            'Plating"'
+        ]
+
+    @pytest.mark.parametrize(
+        "method", ["Not Specified", "Horizontal Electroless Copper Plating"]
+    )
+    def test_heavy_copper_needs_conductive_adhesive(self, tmp_path, method):
+        config = _board(2, 1.6, outer_copper_weight=2.5, via_plating_method=method)
+
+        assert _problems(tmp_path, config) == [
+            f'pcb.via_plating_method: "{method}" is not offered with 2.5 oz outer '
+            'copper; set "Conductive Adhesive"'
+        ]
+
+    def test_heavy_copper_capped_vias_are_told_a_covering_and_plating_that_load(
+        self, tmp_path
+    ):
+        # The board is offered no capped covering, so the covering does not
+        # decide the plating method.
+        config = _board(
+            2,
+            1.6,
+            outer_copper_weight=2.5,
+            via_covering="Epoxy Filled & Capped",
+            via_plating_method="Not Specified",
+        )
+
+        assert _problems(tmp_path, config) == [
+            'pcb.via_covering: "Epoxy Filled & Capped" is not offered for a '
+            "2-layer board of 1.6 mm with 2.5 oz outer copper; choose one of: "
+            '"Tented", "Untented", "Plugged"',
+            'pcb.via_plating_method: "Not Specified" is not offered with 2.5 oz '
+            'outer copper; set "Conductive Adhesive"',
+        ]
+        config["pcb"].update(
+            via_covering="Plugged", via_plating_method="Conductive Adhesive"
+        )
+        loaded = load_project_config(_project(tmp_path, config))
+        assert loaded.options["pcb.via_covering"] == "Plugged"
+
+    def test_unoffered_copper_paste_is_told_the_plating_epoxy_needs(self, tmp_path):
+        # The board is offered Epoxy Filled & Capped, the covering the user
+        # will likely switch to, so its plating method is named at once.
+        config = _board(
+            2,
+            1.6,
+            via_covering="Copper paste Filled & Capped",
+            via_plating_method="Not Specified",
+        )
+
+        assert _problems(tmp_path, config) == [
+            'pcb.via_covering: "Copper paste Filled & Capped" is not offered for '
+            'a 2-layer board of 1.6 mm; choose one of: "Tented", "Untented", '
+            '"Plugged", "Epoxy Filled & Capped"',
+            'pcb.via_plating_method: "Not Specified" is not offered with '
+            'pcb.via_covering "Copper paste Filled & Capped"; set '
+            '"Horizontal Electroless Copper Plating"',
+        ]
+        config["pcb"].update(
+            via_covering="Epoxy Filled & Capped",
+            via_plating_method="Horizontal Electroless Copper Plating",
+        )
+        loaded = load_project_config(_project(tmp_path, config))
+        assert loaded.options["pcb.via_covering"] == "Epoxy Filled & Capped"
+
+    def test_superb_quality_needs_paper_between_pcbs(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["appearance_quality"] = "Superb Quality"
+
+        assert _problems(tmp_path, config) == [
+            "pcb.paper_between_pcbs: false is not offered with "
+            'pcb.appearance_quality "Superb Quality"; set true'
+        ]
+
+    def test_rohs_report_is_not_offered_with_leaded_hasl(self, tmp_path):
+        config = _halspa()
+        config["pcb"]["inspection_report"] = ["ROHS Test Report"]
+
+        assert _problems(tmp_path, config) == [
+            'pcb.inspection_report: "ROHS Test Report" is not offered with '
+            'pcb.surface_finish "HASL(with lead)"; remove it'
+        ]
+
+    @pytest.mark.parametrize("finish", ["HASL(with lead)", "LeadFree HASL", "OSP"])
+    def test_nickel_report_needs_enig(self, tmp_path, finish):
+        config = _board(4, 1.6, surface_finish=finish)
+        config["pcb"]["inspection_report"] = ["Nickel Corrosion Test Report"]
+
+        assert _problems(tmp_path, config) == [
+            'pcb.inspection_report: "Nickel Corrosion Test Report" needs '
+            'pcb.surface_finish "ENIG"'
+        ]
+
+    @pytest.mark.parametrize("test", ["Not Test", "Flying Probe Random Test"])
+    def test_electrical_test_report_needs_a_full_test(self, tmp_path, test):
+        config = _board(1, 1.6, electrical_test=test)
+        config["pcb"]["inspection_report"] = ["Electrical Test Report"]
+
+        assert _problems(tmp_path, config) == [
+            'pcb.inspection_report: "Electrical Test Report" needs '
+            'pcb.electrical_test "Flying Probe Fully Test" or "E-Test Fixture"'
+        ]
+
+    def test_one_layer_boards_offer_four_reports(self, tmp_path):
+        config = _board(1, 1.6)
+        config["pcb"]["inspection_report"] = [
+            "Final Inspection Report",
+            "Microsection Analysis Report",
+            "SEM Inspection Report",
+        ]
+
+        assert _problems(tmp_path, config) == [
+            'pcb.inspection_report: "Microsection Analysis Report", "SEM '
+            'Inspection Report" are not offered for 1-layer boards; remove them'
+        ]
+
+    def test_heavy_copper_rules_out_four_reports(self, tmp_path):
+        config = _board(
+            2, 1.6, outer_copper_weight=2.5, via_plating_method="Conductive Adhesive"
+        )
+        config["pcb"]["inspection_report"] = [
+            "Final Inspection Report",
+            "Ionic Contamination Test Report",
+        ]
+
+        assert _problems(tmp_path, config) == [
+            'pcb.inspection_report: "Ionic Contamination Test Report" is not '
+            "offered with 2.5 oz outer copper; remove it"
+        ]
+
+    @pytest.mark.parametrize(
+        ("key", "value", "shown"),
+        [
+            ("board_outline_tolerance", "±0.1mm(Precision)", '"±0.1mm(Precision)"'),
+            ("edge_plating", True, "true"),
+            ("paper_between_pcbs", True, "true"),
+        ],
+    )
+    def test_economic_assembly_is_not_offered_with_some_services(
+        self, tmp_path, key, value, shown
+    ):
+        # efabb (~27966-27997) switches to Standard with any of them.
+        config = _economic(**{key: value})
+
+        assert _problems(tmp_path, config) == [
+            f'pcba.type: "Economic" is not offered with pcb.{key} {shown}; set '
+            '"Standard"'
+        ]
 
 
 class TestConfirmProductionFile:
