@@ -3370,6 +3370,113 @@ class TestAdvancedReadBack:
         assert "read-back carries no serviceItemCode" in str(error)
 
 
+def _lead_paste(client: FakeClient, code: str | None) -> None:
+    """Have JLCPCB name ``code`` as the PCBA advanced choice an FR-4 board
+    with HASL(with lead) forces."""
+    client.responses[_ASSEMBLY_MAX]["data"]["leadSmtPersonalCode"] = code
+
+
+class TestForcedSolderPaste:
+    def test_halspa_states_the_forced_choice_and_loads(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert ("S010", "01", "High temp.") in _drafted(client)
+        assert result.report["forcedOptions"] == {}
+
+    def test_stated_choice_other_than_the_forced_one_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG.replace('"High temp."', '"Low temp."')
+        )
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcba.solder_paste: "Low temp." is not offered with '
+            'pcb.surface_finish "HASL(with lead)", which forces "High temp."'
+        ) in message
+
+    def test_left_out_option_takes_the_forced_choice(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _lead_paste(client, "S03,03")
+        _store_advanced(client, "S03", "Cardboard packaging")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert ("S03", "03", "Cardboard packaging") in _drafted(client)
+        report = result.report
+        assert report["forcedOptions"] == {"pcba.packaging": "Cardboard packaging"}
+        assert "pcba.packaging" not in report["defaultedOptions"]
+
+    def test_forced_choice_that_is_the_default_is_reported_as_the_default(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        _lead_paste(client, "S03,O1")
+
+        result = submit.submit(client, config)
+
+        assert result.report["forcedOptions"] == {}
+        assert result.report["defaultedOptions"]["pcba.packaging"] == (
+            "Antistatic bubble film"
+        )
+
+    def test_finish_other_than_leaded_hasl_forces_nothing(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG.replace('"HASL(with lead)"', '"LeadFree HASL"')
+        )
+        _lead_paste(client, "S03,03")
+        client.responses[_ADD] = JlcpcbAPIError("stop after the checks")
+
+        error = _submit_error(client, config)
+
+        assert ("S03", "O1", "Antistatic bubble film") in _drafted(client)
+        assert error.report["forcedOptions"] == {}
+
+    @pytest.mark.parametrize("code", ["", None, "S03", ",03"])
+    def test_code_naming_no_child_forces_nothing(self, tmp_path, code):
+        client, config = _limited_run(
+            tmp_path, _CONFIG + 'packaging = "ESD+Cardboard"\n'
+        )
+        _lead_paste(client, code)
+        _store_advanced(client, "S03", "ESD+Cardboard")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert ("S03", "O2", "ESD+Cardboard") in _drafted(client)
+
+    def test_forced_child_the_list_lacks_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _lead_paste(client, "S010,09")
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "\n  pcba.solder_paste: JLCPCB's PCBA advanced list has no child 09 "
+            'of item S010, which pcb.surface_finish "HASL(with lead)" forces'
+        ) in message
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            {"smtPcbMaxStencilCounts": 9999999},
+            {"smtPcbMaxStencilCounts": 9999999, "leadSmtPersonalCode": ["S010"]},
+        ],
+    )
+    def test_answer_without_a_lead_code_text_is_an_error(self, tmp_path, data):
+        client, config = _clean_run(tmp_path)
+        client.responses[_ASSEMBLY_MAX]["data"] = data
+
+        with pytest.raises(JlcpcbAPIError, match="leadSmtPersonalCode"):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
 _TWO_LAYERS = (
     _CONFIG.replace("layers = 4", "layers = 2")
     .replace("inner_copper_weight = 0.5\n", "")

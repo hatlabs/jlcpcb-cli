@@ -166,6 +166,10 @@ _ACTIVE = "advancedOptionsActive"
 # efabb's lists take a service whose plateType text contains the form's
 # plateType (~28977, ~32703), 1 for FR-4.
 _FR4 = "1"
+# The finish that forces a PCBA advanced choice on FR-4, and the field of
+# the assembly limits that names it.
+_LEADED_HASL = "HASL(with lead)"
+_LEAD_PASTE_KEY = "leadSmtPersonalCode"
 _SERVICE_LIST = "service list"
 _ADVANCED_LIST = "PCBA advanced list"
 # A PCBA advanced child's productType: the pcbAType it is offered for, or
@@ -336,8 +340,8 @@ class Report(TypedDict):
     # The default each option the config left out took, unless the order
     # forced another value.
     defaultedOptions: dict[str, JsonValue]
-    # The value the order forced on each option the config left out, where
-    # it differs from the default.
+    # The value the order or the board's finish forced on each option the
+    # config left out, where it differs from the default.
     forcedOptions: dict[str, JsonValue]
     warnings: list[str]
     detected: NotRequired[Detected]
@@ -439,8 +443,10 @@ def submit(
         rails.ordered,
     )
     options = config.options | forced
-    report["forcedOptions"] = {key: _reported(value) for key, value in forced.items()}
-    for key in forced:
+    report["forcedOptions"] = {
+        key: _reported(value) for key, value in (answers.forced | forced).items()
+    }
+    for key in report["forcedOptions"]:
         # A forced automatic confirmation did not apply to the config.
         report["defaultedOptions"].pop(key, None)
     _check_order_type(config, options, answers, quote, rails.ordered)
@@ -702,6 +708,9 @@ class _Answers:
     advanced: tuple[Json, ...]
     # The PCBA advanced options the config sets off the list's default.
     changed: tuple[str, ...]
+    # The PCBA advanced options the config left out that the board's finish
+    # forces off the list's default, with the value forced.
+    forced: dict[str, ConfigValue]
     # The material list for an example order, and its entry of the config's
     # material.
     materials: tuple[limits.Material, ...]
@@ -724,12 +733,15 @@ def _check_before_upload(
     """
     services = _service_list(client)
     items = _advanced_list(client, config)
+    order = _order_limits(client)
+    max_boards, lead = _assembly_limits(client)
+    forced = _forced_children(config, items, lead)
     defaults, problems = _listed_defaults(config, services)
-    advanced_defaults, unknown_defaults = _advanced_defaults(config, items)
+    advanced_defaults, forced_keys, unknown_defaults = _advanced_defaults(
+        config, items, forced
+    )
     _check_list(_ADVANCED_LIST, unknown_defaults)
     config = _with_defaults(config, defaults | advanced_defaults)
-    order = _order_limits(client)
-    max_boards = _assembly_max(client)
     thicknesses = _thickness_list(client)
     copper = _copper_size_limits(client)
     s = config.options
@@ -760,7 +772,7 @@ def _check_before_upload(
         _service_keys(s),
     )
     _check_list(_SERVICE_LIST, problems + unmatched)
-    advanced = _advanced_elements(items, config)
+    advanced = _advanced_elements(items, config, forced)
     _check_list(_ADVANCED_LIST, advanced.unmatched)
     # The limits judge the form the draft sends, its services' options
     # among them.
@@ -802,6 +814,7 @@ def _check_before_upload(
         services=services,
         advanced=advanced.elements,
         changed=advanced.changed,
+        forced={key: config.options[key] for key in forced_keys},
         materials=materials,
         material=material,
         stackup=stackup,
@@ -1199,19 +1212,64 @@ def _unsuited(child: _AdvancedChild | None, pcba_type: int, side: str) -> list[s
     return reasons
 
 
+def _forced_children(
+    config: ProjectConfig,
+    items: Sequence[_AdvancedItem],
+    lead: tuple[str, str] | None,
+) -> dict[str, _AdvancedChild]:
+    """The PCBA advanced child the board forces, by its item's code: on FR-4
+    with HASL(with lead), the child ``lead`` names, which efabb chooses for
+    its item (setDefaultFlag ~9369-9372, and on a change of finish
+    ~9286-9300) while disabling the item's other children
+    (isLeadSmtCondition ~9420-9426).
+
+    A list without the item forces nothing, as the form has no item to
+    force. Raises JlcpcbAPIError when the item lacks the child, which
+    leaves the form's item with every child disabled.
+    """
+    goods = config.payload[PCB_GOODS]
+    if (
+        lead is None
+        or goods["adornPut"] != _LEADED_HASL
+        or limits.js_number(goods["plateType"]) != int(_FR4)
+    ):
+        return {}
+    code, child_code = lead
+    item = next((i for i in items if i.code == code), None)
+    if item is None:
+        return {}
+    found = {code: c for c in item.children if c.code == child_code}
+    _check_list(
+        _ADVANCED_LIST,
+        []
+        if found
+        else [
+            f"{ADVANCED_KEYS.get(code, code)}: JLCPCB's {_ADVANCED_LIST} has "
+            f"no child {child_code} of item {code}, which pcb.surface_finish "
+            f"{_show(_LEADED_HASL)} forces"
+        ],
+    )
+    return found
+
+
 def _advanced_defaults(
-    config: ProjectConfig, items: Sequence[_AdvancedItem]
-) -> tuple[dict[str, ConfigValue], list[str]]:
+    config: ProjectConfig,
+    items: Sequence[_AdvancedItem],
+    forced: Mapping[str, _AdvancedChild],
+) -> tuple[dict[str, ConfigValue], tuple[str, ...], list[str]]:
     """The value of each PCBA advanced option the config left out: the child
-    the list defaults to for the order's PCBA type; and the problems with
-    those defaults."""
+    the board forces, or else the child the list defaults to for the order's
+    PCBA type; the options forced to a child other than that default; and
+    the problems with those values."""
     waiting = {o.key for o in OPTIONS if o.listed_default} - config.options.keys()
     pcba_type = int(limits.js_number(config.payload[SMT_GOODS]["pcbAType"]))
     defaults: dict[str, ConfigValue] = {}
+    off_default: list[str] = []
     problems: list[str] = []
     for item in items:
         key = ADVANCED_KEYS.get(item.code)
-        child = _default_child(item, pcba_type)
+        default = _default_child(item, pcba_type)
+        child = forced.get(item.code, default)
         if key is None or key not in waiting or child is None:
             continue
         value = advanced_value(key, child.label)
@@ -1221,9 +1279,11 @@ def _advanced_defaults(
                 "which the CLI has no value for, so the CLI's label table is out "
                 "of date"
             )
-        else:
-            defaults[key] = value
-    return defaults, problems
+            continue
+        defaults[key] = value
+        if child != default:
+            off_default.append(key)
+    return defaults, tuple(off_default), problems
 
 
 @dataclass(frozen=True, slots=True)
@@ -1242,13 +1302,16 @@ class _Advanced:
 
 
 def _advanced_elements(
-    items: Sequence[_AdvancedItem], config: ProjectConfig
+    items: Sequence[_AdvancedItem],
+    config: ProjectConfig,
+    forced: Mapping[str, _AdvancedChild],
 ) -> _Advanced:
     """The elements efabb's add sends as smtPersonalConfigs (~32128-32137),
-    in the list's order: each item at the child the config chooses or the
-    list defaults to. An item whose child does not suit the order, which
-    the form disables (~9231-9246), is left out; a child the config states
-    that does not suit it is refused.
+    in the list's order: each item at the child the config chooses, the
+    board forces or the list defaults to. An item whose child does not suit
+    the order, which the form disables (~9231-9246), is left out; a child
+    the config states that does not suit it, or that the board's forced
+    child rules out, is refused.
 
     Each element is the item as listed with the fields the panel adds on
     loading the list (~12263) and choosing a child (changeSelect
@@ -1280,8 +1343,9 @@ def _advanced_elements(
         known = ADVANCED_KEYS.get(item.code)
         name = known or f"{item.code} ({item.label})"
         label = chosen.get(item.code)
+        forcing = forced.get(item.code)
         child = (
-            _default_child(item, pcba_type)
+            (forcing or _default_child(item, pcba_type))
             if label is None
             else next((c for c in item.children if c.label == label), None)
         )
@@ -1298,6 +1362,12 @@ def _advanced_elements(
             pcba_type,
             side,
         )
+        if stated and forcing is not None and child != forcing:
+            reasons.insert(
+                0,
+                f"is not offered with pcb.surface_finish {_show(_LEADED_HASL)}, "
+                f"which forces {_show(forcing.label)}",
+            )
         if reasons and stated:
             refused += [f"{name}: {_show(s[name])} {reason}" for reason in reasons]
             continue
@@ -1698,12 +1768,23 @@ def _plate_size_limit(client: WebClient, pcba_type: str) -> limits.PlateSizeLimi
     )
 
 
-def _assembly_max(client: WebClient) -> int | None:
+def _assembly_limits(client: WebClient) -> tuple[int | None, tuple[str, str] | None]:
+    """The most boards an assembly order takes, None for no limit; and the
+    item and child codes of the PCBA advanced choice HASL(with lead) forces
+    on FR-4, None where the answer names none.
+
+    efabb (~30869) reads the choice as leadSmtPersonalCode, and its
+    smtExclusiveForcedSelections (~12030-12046) takes it only as text of
+    two codes before and after a comma.
+    """
     what, key = "assembly limits", "smtPcbMaxStencilCounts"
     data = _object(_limit(client, _ASSEMBLY_LIMIT_PATH), "data", what)
-    if _field(data, key, what) is None:
-        return None
-    return int(_number(data, key, what))
+    boards = None if _field(data, key, what) is None else int(_number(data, key, what))
+    lead = _field(data, _LEAD_PASTE_KEY, what)
+    if lead is not None and not isinstance(lead, str):
+        raise JlcpcbAPIError(f"{what} carries no text in {_LEAD_PASTE_KEY}")
+    codes = (lead or "").split(",")
+    return boards, (codes[0], codes[1]) if len(codes) >= 2 and all(codes[:2]) else None
 
 
 def _thickness_list(client: WebClient) -> tuple[Json, ...]:
