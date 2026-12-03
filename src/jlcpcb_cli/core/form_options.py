@@ -1988,8 +1988,12 @@ def encode_options(
     A left-out option that applies takes its default, or its value in
     ``defaults``: JLCPCB's default where its service list's differs. The
     rules judge the options with the defaults filled in, and a rule broken
-    by one of ``defaults`` says that JLCPCB's default has changed. Raises
-    OptionsError naming every unknown, missing or invalid option.
+    by one of ``defaults`` says that JLCPCB's default has changed. An option
+    whose default JLCPCB's list gives takes it from ``defaults`` as the
+    expected default, not a changed one; without it the option has no
+    value, and an option that depends on it keeps the value the config
+    states, to be judged once the default is known. Raises OptionsError
+    naming every unknown, missing or invalid option.
     """
     changed = defaults or {}
     problems = _unknown_keys(sections)
@@ -2000,6 +2004,8 @@ def encode_options(
     fields: dict[str, JsonValue] = {}
     # Each option off the form, with where it applies.
     not_applying: dict[str, str] = {}
+    # The left-out options that wait for the default JLCPCB's list gives.
+    waiting: set[str] = set()
     for option in OPTIONS:
         condition = option.when
         section, name = option.key.split(".")
@@ -2015,6 +2021,11 @@ def encode_options(
             and not chained
             and any(k not in selection for k in condition.depends_on)
         )
+        waits = (
+            condition is not None
+            and unjudged
+            and all(k in selection or k in waiting for k in condition.depends_on)
+        )
         if condition and (unjudged or chained or not condition.holds(selection)):
             where = f"applies only when {condition.description}"
             # A dependency off the form is named with its own condition, so
@@ -2028,12 +2039,14 @@ def encode_options(
                 # value written for another meaning of the key lists the
                 # values the key takes, and with where the option applies.
                 try:
-                    option.values.parse(table[name], selection)
+                    value = option.values.parse(table[name], selection)
                 except ValueError as exc:
                     suffix = "" if unjudged else f"; it {where}"
                     problems.append(f"{option.key}: {exc}{suffix}")
                 else:
-                    if not unjudged:
+                    if waits:
+                        selection[option.key] = value
+                    elif not unjudged:
                         problems.append(f"{option.key}: {where}")
             if unjudged:
                 continue
@@ -2060,6 +2073,7 @@ def encode_options(
             defaulted.append(option.key)
             continue
         if name not in table and option.listed_default:
+            waiting.add(option.key)
             continue
         if name not in table:
             required = (
