@@ -439,6 +439,13 @@ mark_on_pcb = "Remove Mark"
 castellated_holes = false
 specify_stackup = false
 gold_fingers = false
+via_plating_method = "Not Specified"
+min_via_hole = "0.3mm/(0.4/0.45mm)"
+board_outline_tolerance = "±0.2mm(Regular)"
+press_fit_holes = "No"
+edge_plating = false
+ul_marking = "No"
+silkscreen_technology = "Ink-jet Printing Silkscreen"
 
 [pcba]
 type = "Standard"
@@ -447,6 +454,16 @@ quantity = 5
 fiducials = "Added by Customer"
 confirm_parts_placement = false
 """
+# The services HALSPA's config leaves out, at the form's defaults; the
+# report gives a list option's value as a list.
+_SERVICE_DEFAULTS = {
+    "pcb.confirm_production_file": False,
+    "pcb.kelvin_test": False,
+    "pcb.paper_between_pcbs": False,
+    "pcb.appearance_quality": "IPC Class 2 Standard",
+    "pcb.package_box": "With JLCPCB logo",
+    "pcb.inspection_report": [],
+}
 _CPL = (
     "Designator,Mid X,Mid Y,Layer,Rotation\r\n"
     "C2,223.64,-21.10,B,270.00\r\n"
@@ -743,6 +760,7 @@ class TestCleanRun:
 
         assert report["defaultedOptions"] == {
             "pcb.electrical_test": "Flying Probe Fully Test",
+            **_SERVICE_DEFAULTS,
             "pcb.remark": "",
             "pcba.stencil_storage": False,
             "pcba.fixture_storage": False,
@@ -787,7 +805,7 @@ class TestCleanRun:
             .replace(
                 'different_design = 1\ndelivery_format = "Single PCB"\n',
                 'different_design = 2\ndelivery_format = "Panel by Customer"\n'
-                "panel_columns = 1\npanel_rows = 1\n",
+                "panel_columns = 1\npanel_rows = 1\nx_out = \"Accept\"\n",
             )
             .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
             .replace(
@@ -886,7 +904,7 @@ class TestCleanRun:
             "pcba.stencil_storage": {"smtGoodsCache.steelBackOrderFlag": True},
             "pcba.fixture_storage": {"smtGoodsCache.fixtureBackOrderFlag": True},
         }
-        assert result.report["defaultedOptions"] == {}
+        assert result.report["defaultedOptions"] == _SERVICE_DEFAULTS
         assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
         assert result.ready
 
@@ -1110,7 +1128,8 @@ class TestDraftForm:
         submit.submit(client, config)
 
         (form,) = client.bodies(_ADD)
-        for section, fields in config.payload.items():
+        for section in ("pcbGoods", "smtGoodsParam"):
+            fields = config.payload[section]
             assert {k: form[section][k] for k in fields} == fields
 
     def test_board_below_four_layers_sends_no_inner_copper(self, tmp_path):
@@ -1121,6 +1140,7 @@ class TestDraftForm:
             _CONFIG.replace("layers = 4", "layers = 2")
             .replace("inner_copper_weight = 0.5\n", "")
             .replace("specify_stackup = false\n", "")
+            .replace('press_fit_holes = "No"\n', "")
         )
         detection = _fixture("analysis_gerber_done")
         detection["data"]["stencilLayer"] = "2"
@@ -1709,6 +1729,7 @@ _SIX_LAYERS = (
     _CONFIG.replace("layers = 4", "layers = 6")
     .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
     .replace('"Plugged"', '"Epoxy Filled & Untented"')
+    .replace('via_plating_method = "Not Specified"\n', "")
 )
 
 
@@ -2004,6 +2025,7 @@ _TWO_LAYERS = (
     _CONFIG.replace("layers = 4", "layers = 2")
     .replace("inner_copper_weight = 0.5\n", "")
     .replace("specify_stackup = false\n", "")
+    .replace('press_fit_holes = "No"\n', "")
 )
 _TOP_CPL = "Designator,Mid X,Mid Y,Layer,Rotation\r\nD170,213.50,-62.85,T,270.00\r\n"
 _ECONOMIC = (
@@ -2417,7 +2439,7 @@ class TestSizeLimits:
             _CONFIG.replace(
                 'delivery_format = "Single PCB"',
                 'delivery_format = "Panel by Customer"\npanel_columns = 1\n'
-                "panel_rows = 1",
+                'panel_rows = 1\nx_out = "Accept"',
             ),
         )
         # efabb ee (~11697) takes the larger of the two maximum lengths.
@@ -2439,7 +2461,7 @@ class TestSizeLimits:
             _CONFIG.replace(
                 'delivery_format = "Single PCB"',
                 'delivery_format = "Panel by Customer"\npanel_columns = 1\n'
-                "panel_rows = 1",
+                'panel_rows = 1\nx_out = "Accept"',
             ),
         )
         client.responses[_PLATE_SIZE][0]["data"]["pcbMaxLength"] = 250
@@ -2997,7 +3019,7 @@ class TestQuote:
             _CONFIG.replace(
                 'different_design = 1\ndelivery_format = "Single PCB"\n',
                 'different_design = 6\ndelivery_format = "Panel by Customer"\n'
-                "panel_columns = 1\npanel_rows = 1\n",
+                "panel_columns = 1\npanel_rows = 1\nx_out = \"Accept\"\n",
             )
         )
         client.responses[_READ_BACK]["data"]["pcbGoods"].update(
@@ -3227,8 +3249,12 @@ def _two_layer_run(
 
 # 1 layer offers no plugged vias; JLCPCB stores tented ones so.
 _TENTED = "\u8fc7\u5b54\u76d6\u6cb9"
-_ONE_LAYER = _TWO_LAYERS.replace("layers = 2", "layers = 1").replace(
-    '"Plugged"', '"Tented"'
+_ONE_LAYER = (
+    _TWO_LAYERS.replace("layers = 2", "layers = 1")
+    .replace('"Plugged"', '"Tented"')
+    .replace('via_plating_method = "Not Specified"\n', "")
+    .replace('min_via_hole = "0.3mm/(0.4/0.45mm)"\n', "")
+    .replace('board_outline_tolerance = "±0.2mm(Regular)"\n', "")
 )
 
 
@@ -3534,7 +3560,7 @@ class TestThicknessByOrderType:
 _ECONOMIC_DESIGNS = _ECONOMIC.replace(
     'different_design = 1\ndelivery_format = "Single PCB"\n',
     'different_design = 2\ndelivery_format = "Panel by Customer"\n'
-    "panel_columns = 1\npanel_rows = 1\n",
+    "panel_columns = 1\npanel_rows = 1\nx_out = \"Accept\"\n",
 )
 
 
@@ -3753,6 +3779,7 @@ class TestAfterTheDraft:
             _CONFIG.replace("layers = 4", "layers = 2")
             .replace("inner_copper_weight = 0.5\n", "")
             .replace("specify_stackup = false\n", "")
+            .replace('press_fit_holes = "No"\n', "")
             .replace('"Plugged"', '"Tented"'),
             insideCuprumThickness=None,
             adornBestrow="\u8fc7\u5b54\u76d6\u6cb9",
@@ -3795,7 +3822,8 @@ class TestAfterTheDraft:
             6,
             _CONFIG.replace("layers = 4", "layers = 6")
             .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
-            .replace('"Plugged"', '"Epoxy Filled & Untented"'),
+            .replace('"Plugged"', '"Epoxy Filled & Untented"')
+            .replace('via_plating_method = "Not Specified"\n', ""),
             adornPut="ENIG-RoHS",
             adornBestrow="\u8fc7\u5b54\u5f00\u7a97",
             goldThickness=2.0,

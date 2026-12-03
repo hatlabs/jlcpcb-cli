@@ -7,12 +7,14 @@ import pytest
 from jlcpcb_cli.core.form_options import (
     OPTIONS,
     READBACK,
+    SERVICES,
     AssemblyQuantity,
     Choices,
     Count,
     DesignCount,
     Mismatch,
     PcbQuantity,
+    Reports,
     Stored,
     Text,
     compare_readback,
@@ -424,6 +426,8 @@ def _option_fields(option) -> set[str]:
         fields |= set(values.fields)
     elif isinstance(values, AssemblyQuantity):
         fields.add("smtGoodsParam.pasteNumber")
+    elif isinstance(values, Reports):
+        fields |= set(values.encode((), {}))
     else:
         pytest.fail(f"{option.key}: no fields known for {type(values).__name__}")
     if option.when:
@@ -438,7 +442,10 @@ def test_every_option_is_checked_by_the_read_back():
         if readback.stored in (Stored.ECHOED, Stored.RECODED) and readback.sent
     }
     for option in OPTIONS:
-        fields = _option_fields(option)
+        # READBACK holds no services.
+        fields = {f for f in _option_fields(option) if not f.startswith(SERVICES)}
+        if not fields:
+            continue
         assert any(
             sent == f or sent.startswith(f + ".") for f in fields for sent in checked
         ), option.key
