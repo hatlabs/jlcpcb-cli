@@ -1,0 +1,92 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": {
+    "orderType": "example",
+    "orderCountTolls": {
+      "dummyMoney": 48.25
+    },
+    "smtPriceInfo": {
+      "smtProjectMoney": 31.1,
+      "stencilMoney": 7.86,
+      "smtSteelMoney": 1.5,
+      "smtBigBoardMoney": 0.4
+    },
+    "serviceFeeVoList": [
+      {
+        "serviceConfigCode": "mvhc",
+        "serviceFee": 2.5
+      },
+      {
+        "serviceConfigCode": "OR_BR",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "BVH",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "VAPG",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "PTH",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "4WKT",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "FT155",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "PPBP",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "AQ",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "CPF",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "SI_TE",
+        "serviceFee": 3.75
+      },
+      {
+        "serviceConfigCode": "PK_BOX",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "IR",
+        "serviceFee": 0.65
+      },
+      {
+        "serviceConfigCode": "BOT",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "ME_TR",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "UL",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "CKHE",
+        "serviceFee": 0.0
+      },
+      {
+        "serviceConfigCode": "BKDG",
+        "serviceFee": 0.0
+      }
+    ]
+  }
+}

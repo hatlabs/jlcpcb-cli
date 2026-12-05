@@ -1238,7 +1238,11 @@ class TestElectricalTest:
             'mask; set "Flying Probe Fully Test"'
         ]
 
-    def test_random_test_with_castellated_holes_is_rejected(self, tmp_path):
+    def test_random_test_with_castellated_holes_is_left_to_the_quoted_order(
+        self, tmp_path
+    ):
+        # The form leaves Random Test on a castellated 2-layer batch order of
+        # a board with a side under 20 mm, which only the quote names.
         config = _board(
             2,
             1.6,
@@ -1247,10 +1251,9 @@ class TestElectricalTest:
             electrical_test="Flying Probe Random Test",
         )
 
-        assert _problems(tmp_path, config) == [
-            'pcb.electrical_test: "Flying Probe Random Test" is not offered with '
-            'pcb.castellated_holes true; set "Flying Probe Fully Test"'
-        ]
+        loaded = load_project_config(_project(tmp_path, config))
+
+        assert loaded.options["pcb.electrical_test"] == "Flying Probe Random Test"
 
     def test_default_the_board_rules_out_names_the_value_to_set(
         self, tmp_path, monkeypatch

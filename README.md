@@ -120,7 +120,7 @@ jlcpcb-cli billing invoice POB0202603031859897
 
 ## Submitting an order
 
-`jlcpcb-cli submit` takes a board's KiKit outputs and a `jlcpcb.toml` in the KiCad project and runs JLCPCB's PCB and assembly order steps on your account up to an assembly draft: it uploads the gerbers, sets the PCB options, uploads the BOM and CPL, and runs JLCPCB's BOM matching, stock check and price quote. You finish the order from the draft in your browser.
+`jlcpcb-cli submit` takes a board's KiKit outputs and a `jlcpcb.toml` in the KiCad project and runs JLCPCB's PCB and assembly order steps on your account up to an assembly draft: it uploads the gerbers, sets the PCB options, quotes the order, makes the draft, uploads the BOM and CPL, and runs JLCPCB's BOM matching, stock check and price quote. You finish the order from the draft in your browser.
 
 ```bash
 jlcpcb-cli submit                                # jlcpcb.toml in the working directory
@@ -129,9 +129,13 @@ jlcpcb-cli submit --config boards/HALSPA/jlcpcb.toml
 
 A run takes several minutes, gerber detection alone about two. Each step is printed to stderr as it starts, after the config's warnings. The draft step names the draft's URL before making the draft, so an interrupted run still leaves the URL on screen. Warnings the run itself finds are printed at the end, before the last line. Every run makes a new draft on the account; old drafts can be ignored or deleted. If the session has expired, the run stops before uploading anything: run `jlcpcb-cli login` and submit again.
 
+Before making the draft, the run quotes the order with the draft's options and services, as the order form does. The quote names the order type, example or batch, and the form sets the Electrical Test by it. With `pcb.electrical_test` left out, a 2-layer board takes the test the form sets: Flying Probe Fully Test on an example order, and Flying Probe Random Test on a batch order unless the board has castellated holes and is ordered with both sides of 20 mm or more. A 1-layer board keeps Flying Probe Fully Test unless the order rules it out, as a batch order of a board ordered with a side under 20 mm does; it then takes Not Test, the test the form leaves. When that changes what the run quotes, the run quotes the order again with the new value, up to three quotes in all. If the last quote's order type would still change it, the run exits 1 without a draft, naming the last two order types and the test each sets. The draft takes three things from the last quote: the order type, the total (the boards' price plus any assembly amounts the quote gives) and each service's fee. The `price` in the report comes from a later quote of the draft itself.
+
+During JLCPCB's New Year production period the form also sends, with the quote and the draft, whether the order matches JLCPCB's holiday order limits. The run does not, so check the order's build time in the browser before paying.
+
 ### The config
 
-The config names the board's `.kicad_pcb`, KiKit's gerber zip, BOM and CPL, and the order options. An option with a default in the table below may be left out and then takes that default, which the report lists under `defaultedOptions`; every other option is required. Paths are relative to the config file. An unknown key, a value the order form does not offer, a missing required option, or a combination of options the form does not allow is an error naming the key. This is the HALSPA board's config, a 4-layer board assembled on both sides, which leaves out every option that has a default:
+The config names the board's `.kicad_pcb`, KiKit's gerber zip, BOM and CPL, and the order options. An option with a default in the table below may be left out and then takes that default, which the report lists under `defaultedOptions`, or the value the quoted order forces, which it lists under `forcedOptions`; every other option is required. Paths are relative to the config file. An unknown key, a value the order form does not offer, a missing required option, or a combination of options the form does not allow is an error naming the key. This is the HALSPA board's config, a 4-layer board assembled on both sides, which leaves out every option that has a default:
 
 ```toml
 [board]
@@ -199,7 +203,7 @@ These are the options, with the order form's label for each. An option that does
 | `pcb.specify_stackup` | Specify Stackup | `false`; `true` is not supported yet | required | `layers` is 4 or more |
 | `pcb.gold_fingers` | Gold Fingers | `true`, `false` | required | always |
 | `pcb.gold_finger_chamfer` | Gold Fingers, chamfer | `"No"`, `"30°"` and `"45°"` (a board of at least JLCPCB's chamfer minimum) | required | `gold_fingers` is `true` |
-| `pcb.electrical_test` | Electrical Test | `"Not Test"` (1 layer), `"Flying Probe Random Test"` (1 or 2 layers), `"Flying Probe Fully Test"`, `"E-Test Fixture"` | `"Flying Probe Fully Test"`, also on 1 layer, where the form starts at Not Test | always |
+| `pcb.electrical_test` | Electrical Test | `"Not Test"` (1 layer), `"Flying Probe Random Test"` (1 layer, or a 2-layer batch order; with castellated holes, only a 2-layer batch order of a board ordered with a side under 20 mm), `"Flying Probe Fully Test"` (on a batch order below 4 layers, a board ordered with both sides of 20 mm or more), `"E-Test Fixture"` (while JLCPCB's E-Test Fixture switch is on; a batch order whose board area times `pcb.quantity` is above JLCPCB's test rack area) | `"Flying Probe Fully Test"`, also on 1 layer, where the form starts at Not Test; on 2 layers a batch order forces `"Flying Probe Random Test"`, unless the board has castellated holes and is ordered with both sides of 20 mm or more; on 1 layer a batch order of a board ordered with a side under 20 mm forces `"Not Test"`, which on Purple solder mask fails the run asking for a test | always |
 | `pcb.remark` | PCB Remark | text of at most 200 characters, an emoji counting 2 | `""` | always |
 | `pcba.type` | PCBA Type | `"Economic"` (not with `pcb.surface_finish = "OSP"`; a board and quantity JLCPCB's Economic list takes), `"Standard"` (needs the Standard PCBA permission; a board, edge rails included, within JLCPCB's Standard maximum) | required | always |
 | `pcba.side` | Assembly Side | `"Top Side"`, `"Bottom Side"`, `"Both Sides"` (Standard only; needs the permission for assembly on both sides) | required | always |
@@ -219,6 +223,16 @@ The form also rules out some combinations, such as HASL from 6 layers or `"Not T
 
 Some limits come from JLCPCB at run time, as the order form reads them. After the session check and before uploading anything, `submit` reads the limits that do not depend on the board's size and checks the config against them. After gerber detection it checks the board's size, and asks JLCPCB's order limit check about the order, before making the draft. Either check names every problem it finds with the key at fault, and the run exits 1 without a draft.
 
+Before uploading, the run also reads JLCPCB's service list, which holds the ids the quote names each service and option by. If the list lacks a service or option the quote sends, the run stops before uploading with an error that names each one and says the CLI's service table is out of date; the draft's N2B entry, which the quote leaves out, is not checked. After the order limit check the run quotes the order. If the quote fails, or its answer carries an error message or lacks the order type, the price or the service fees, or names an order type other than example or batch, the run exits 1 without a draft.
+
+Some of what the form offers depends on the order type, which only the quote names. Before uploading, the run judges the thickness as for an example order, as the form does before its first quote. After the last quote, it checks the options, those the order forced included, against that quote's order type, and the run exits 1 without a draft, naming the value to set, on:
+
+- a thickness the thickness list does not offer for the order type;
+- below 4 layers, an Electrical Test the form does not offer the order, unless it is the test the form itself leaves: `"Flying Probe Random Test"` on a 2-layer example order, `"Flying Probe Random Test"` with castellated holes except on a 2-layer batch order of a board ordered with a side under 20 mm, where the form leaves it, and `"Flying Probe Fully Test"` on a batch order of a board ordered with a side under 20 mm;
+- a left-out Electrical Test when the config's other options rule out the test the form leaves: `"Not Test"` on Purple solder mask, for a 1-layer batch order of a board ordered with a side under 20 mm;
+- Economic PCBA on a batch order of more than one design (`pcb.different_design` above 1);
+- `"E-Test Fixture"` on an example order, or on a batch order whose board area times `pcb.quantity` is not above JLCPCB's test rack area. The board area is the size ordered, in m², rounded to four decimals as the form rounds it.
+
 These account permissions and server switches decide what the form offers. Each is read only on a run whose config needs it.
 
 - The via covering permission: any via covering but Tented.
@@ -228,16 +242,18 @@ These account permissions and server switches decide what the form offers. Each 
 - The Confirm Parts Placement permission.
 - The stencil and fixture storage permission: either storage option.
 - The heavy copper restriction, a server switch: no 2.5 oz at 1.6 mm, nor 3.5 oz at 2.0 mm, on 2-layer boards while it is on.
+- The E-Test Fixture switch and the test rack area, two server values read together for `"E-Test Fixture"`: while the switch is off the run stops before uploading; the area is the one the order's board area times `pcb.quantity` must exceed.
 
 These are read on every run, except that the Economic list is read only for Economic and the assembly panel limits only for Panel by Customer:
 
 - The holiday restrictions: no thickness of 0.6 mm or less and no Yellow solder mask while they are on.
 - The gold thickness switch: `'2 U"'` only while it is on.
-- The thickness list: the thicknesses offered for each layer count.
+- The thickness list: the thicknesses offered for each layer count and order type.
 - The assembly maximum: the most boards JLCPCB assembles in one order, compared with `pcb.quantity`.
 - The Economic list: the boards, options and quantities Economic PCBA takes, including their size.
 - The size limits: the smallest board JLCPCB makes, the largest board JLCPCB assembles (Economic's maximum, which the form applies to either PCBA type), the largest board Standard PCBA takes, the smallest board a gold finger chamfer takes, the assembly panel limits, and the copper size limit, from which outer and inner copper weights need a board with both sides under a given size.
 - The order limit check: if JLCPCB refuses assembly for the order, or Economic for an Economic order, the run fails with JLCPCB's tip; its other tips become warnings.
+- The service list: JLCPCB's services and their options, with their ids.
 
 Assembly also needs both sides of at least 10 mm. The largest PCB JLCPCB makes is not checked: the form leaves that to a server check the CLI does not make.
 
@@ -260,13 +276,14 @@ The JSON report on stdout holds:
 
 - `config`, `board`: the config file and the board it names.
 - `files`: the gerbers, BOM and CPL, each with its path, size, modification time and SHA-256.
-- `defaultedOptions`: each option the config left out, with the default sent for it.
+- `defaultedOptions`: each option the config left out, with the default sent for it, unless the order forced another value.
+- `forcedOptions`: each option the config left out that the last quote's order type forced to a value other than its default, with the value sent. Only `pcb.electrical_test` is forced, below 4 layers.
 - `warnings`: outputs older than the board or its schematic, unsaved KiCad edits to either, tips from JLCPCB's order limit check that do not stop the order, fields JLCPCB stores that the CLI does not know (its order form may have changed), stored fields that could not be checked against what was sent and belong to no option that changes the board, the layer sequence sent, which the read-back cannot check, a PCB build time in the draft other than JLCPCB's default for the board, and, when making the draft failed (`step` is `draft`), that the draft at `draftUrl` may not exist.
 - `detected`: the layer count and size gerber detection found. The size is that of the gerbers, so for a KiKit panel it is the panel's.
 - `layerSequence`: at 4 or more layers, the layer sequence the draft sent: gerber detection's name of each copper file, L1 (top) first. JLCPCB returns the layer sequence in no read, so the read-back cannot check it and adds a warning saying so.
 - `orderedSize`: the size the draft orders, `lengthMm` and `widthMm`: the detected size, enlarged by JLCPCB's edge rails when they apply.
 - `draftUrl`: the draft's `smt-order` URL.
-- `storedOptions`: for each option the config set or that took its default, the fields JLCPCB stored, read back after setting them. A stored value that differs from the one sent fails the run. So does a stored field that could not be checked against what was sent, if its option changes the board or what is delivered: every required option except `pcba.confirm_parts_placement`.
+- `storedOptions`: for each option the config set, that took its default or that the order forced, the fields JLCPCB stored, read back after setting them. A stored value that differs from the one sent fails the run. So does a stored field that could not be checked against what was sent, if its option changes the board or what is delivered: every required option except `pcba.confirm_parts_placement`.
 - `bom`: JLCPCB's line counts and the `problems`: lines that are unmatched, have no part selected, are matched to a part other than the BOM's LCSC number, are short of stock, or have a status the CLI does not know, and CPL designators the BOM does not list ("not in the BOM"), which JLCPCB will not assemble. There is no override: mark a part to leave unplaced as DNP, or leave it out of both the BOM and the CPL, in KiCad. For a shortage, replace the part or order it into Parts Manager and wait for it to arrive.
 - `price`: the PCB, assembly and total price in USD (`currency`; the browser converts them to your account's currency), the PCB build time the draft took, and the PCB and assembly build-time options JLCPCB offers for the board, with their prices.
 - `step`, `error`: on exit 1, the step that failed and its error.
