@@ -91,6 +91,21 @@ class TestTemplates:
     def test_template_holds_no_customer_identifier(self, name):
         assert _customer_ids(submit._template(name)) == []
 
+    def test_draft_template_holds_only_the_services_the_config_cannot_choose(
+        self,
+    ):
+        template = submit._template("pcb_goods_add_request.json")
+
+        assert [e["serviceConfigCode"] for e in template["orderServiceAddCartVos"]] == [
+            "OR_BR",
+            "FT155",
+        ]
+
+    def test_draft_template_leaves_the_active_options_to_the_service_list(self):
+        template = submit._template("pcb_goods_add_request.json")
+
+        assert "advancedOptionsActive" not in template["pcbGoods"]
+
     def test_draft_template_leaves_the_quotes_values_to_the_quote(self):
         template = submit._template("pcb_goods_add_request.json")
 
@@ -354,13 +369,30 @@ _PLATE_SIZE = f"{_CORE}/newShoppingCart/getPcbPlateSizeLimit"
 _ORDER_LIMIT_CHECK = f"{_CORE}/shoppingCart/smtOrderLimitCheck"
 _SERVICES = f"{_CORE}/shoppingCart/quereyOrderService"
 _QUOTE = f"{_CORE}/shoppingCart/calculationGoodsCostsNew"
+_UL_GATE = f"{_CORE}/order/queryPcbOrderServiceExtConfig"
+_REPORT_GATE = f"{_CORE}/shoppingCart/checkInspectionReportWhiteUser"
 _RESTRICTION_KEY = "SYSTEM.open_common_set.pcb_temporary_restricted_1197098"
+_CONFIRM_MONEY_KEY = "SYSTEM.sys_common_set.pcb_confirm_file_money"
+_REPORT_MINIMUM_KEY = "SYSTEM.sys_common_set.inspection_report_support_min_num"
+_TEST_RACK_SWITCH = "SYSTEM.open_common_set.pcb_testrack_switch"
+_TEST_RACK_AREA = "SYSTEM.sys_common_set.pcb_testrack_area_config"
+# The server config values the CLI reads, in the order efabb ra() asks for
+# them (~27157-27170).
+_SERVER_KEYS = [
+    _CONFIRM_MONEY_KEY,
+    _TEST_RACK_SWITCH,
+    _TEST_RACK_AREA,
+    _REPORT_MINIMUM_KEY,
+    _RESTRICTION_KEY,
+]
 
-# A HALSPA run's calls up to the gerber upload: the session check, then the
-# limit calls the order form makes for HALSPA's options, Plugged vias among
-# them, and Standard PCBA on both sides, and the service list.
+# A HALSPA run's calls up to the gerber upload: the session check, the
+# service list, whose defaults the limits judge, then the limit calls the
+# order form makes for HALSPA's options, Plugged vias among them, and
+# Standard PCBA on both sides, and the server config.
 _BEFORE_UPLOAD = [
     _SESSION,
+    _SERVICES,
     _ORDER_LIMITS,
     _ASSEMBLY_MAX,
     _THICKNESSES,
@@ -368,7 +400,7 @@ _BEFORE_UPLOAD = [
     _VIA_GATE,
     _STANDARD_GATE,
     _BOTH_SIDES_GATE,
-    _SERVICES,
+    _SERVER_CONFIG,
 ]
 # A HALSPA run's calls: those of the recorded browser submission, up to the
 # draft and its price, with the limit calls before the upload and the
@@ -439,6 +471,13 @@ mark_on_pcb = "Remove Mark"
 castellated_holes = false
 specify_stackup = false
 gold_fingers = false
+via_plating_method = "Not Specified"
+min_via_hole = "0.3mm/(0.4/0.45mm)"
+board_outline_tolerance = "±0.2mm(Regular)"
+press_fit_holes = "No"
+edge_plating = false
+ul_marking = "No"
+silkscreen_technology = "Ink-jet Printing Silkscreen"
 
 [pcba]
 type = "Standard"
@@ -447,6 +486,16 @@ quantity = 5
 fiducials = "Added by Customer"
 confirm_parts_placement = false
 """
+# The services HALSPA's config leaves out, at the form's defaults; the
+# report gives a list option's value as a list.
+_SERVICE_DEFAULTS = {
+    "pcb.confirm_production_file": False,
+    "pcb.kelvin_test": False,
+    "pcb.paper_between_pcbs": False,
+    "pcb.appearance_quality": "IPC Class 2 Standard",
+    "pcb.package_box": "With JLCPCB logo",
+    "pcb.inspection_report": [],
+}
 _CPL = (
     "Designator,Mid X,Mid Y,Layer,Rotation\r\n"
     "C2,223.64,-21.10,B,270.00\r\n"
@@ -543,8 +592,10 @@ def _responses(analysis: dict) -> dict:
         _BOTH_SIDES_GATE: _fixture("gate_both_sides"),
         _CONFIRM_GATE: _fixture("gate_confirm_placement"),
         _STORAGE_GATE: _fixture("gate_storage"),
-        _PERMISSIONS: _fixture("gate_heavy_copper"),
-        _SERVER_CONFIG: _fixture("copper_restriction"),
+        _PERMISSIONS: _fixture("permissions"),
+        _UL_GATE: _fixture("service_ext_config"),
+        _REPORT_GATE: _fixture("gate_inspection_report"),
+        _SERVER_CONFIG: _fixture("server_config"),
         _ECONOMIC_LIST: _fixture("smt_order_config"),
         _COPPER_SIZE: _fixture("copper_size_limits"),
         _PLATE_SIZE: [
@@ -660,6 +711,14 @@ def _board_run(tmp_path: Path, layers: int, config_text: str, **stored):
     client.responses[_READ_BACK]["data"]["pcbGoods"].update(
         stencilLayer=layers, **stored
     )
+    # JLCPCB stores the services the form sends a board of this many layers.
+    unsent = {
+        "BKDG": layers < 4,
+        "VAPG": layers not in (2, 4),
+        **dict.fromkeys(("MVHC", "BOT", "4WKT", "CKHE"), layers == 1),
+    }
+    for code in (code for code, left_out in unsent.items() if left_out):
+        _store(client, code)
     return client, load_project_config(config.path)
 
 
@@ -743,6 +802,7 @@ class TestCleanRun:
 
         assert report["defaultedOptions"] == {
             "pcb.electrical_test": "Flying Probe Fully Test",
+            **_SERVICE_DEFAULTS,
             "pcb.remark": "",
             "pcba.stencil_storage": False,
             "pcba.fixture_storage": False,
@@ -783,11 +843,13 @@ class TestCleanRun:
     ):
         client, config = _clean_run(tmp_path)
         config.path.write_text(
-            _CONFIG.replace('"Industrial/Consumer electronics"', '"Medical"')
+            _CONFIG.replace(
+                '"Industrial/Consumer electronics"', '"Medical"\nkelvin_test = true'
+            )
             .replace(
                 'different_design = 1\ndelivery_format = "Single PCB"\n',
                 'different_design = 2\ndelivery_format = "Panel by Customer"\n'
-                "panel_columns = 1\npanel_rows = 1\n",
+                "panel_columns = 1\npanel_rows = 1\nx_out = \"Accept\"\n",
             )
             .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
             .replace(
@@ -818,6 +880,8 @@ class TestCleanRun:
             steelBackOrderFlag=True,
             fixtureBackOrderFlag=True,
         )
+        _store(client, "OU_BO", "Accept")
+        _store(client, "4WKT", "Yes")
         # E-Test Fixture needs a batch order above the test rack area.
         _test_rack(client)
         _quoted(client, "batch")
@@ -886,7 +950,11 @@ class TestCleanRun:
             "pcba.stencil_storage": {"smtGoodsCache.steelBackOrderFlag": True},
             "pcba.fixture_storage": {"smtGoodsCache.fixtureBackOrderFlag": True},
         }
-        assert result.report["defaultedOptions"] == {}
+        assert result.report["defaultedOptions"] == {
+            key: value
+            for key, value in _SERVICE_DEFAULTS.items()
+            if key != "pcb.kelvin_test"
+        }
         assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
         assert result.ready
 
@@ -1110,7 +1178,8 @@ class TestDraftForm:
         submit.submit(client, config)
 
         (form,) = client.bodies(_ADD)
-        for section, fields in config.payload.items():
+        for section in ("pcbGoods", "smtGoodsParam"):
+            fields = config.payload[section]
             assert {k: form[section][k] for k in fields} == fields
 
     def test_board_below_four_layers_sends_no_inner_copper(self, tmp_path):
@@ -1121,6 +1190,7 @@ class TestDraftForm:
             _CONFIG.replace("layers = 4", "layers = 2")
             .replace("inner_copper_weight = 0.5\n", "")
             .replace("specify_stackup = false\n", "")
+            .replace('press_fit_holes = "No"\n', "")
         )
         detection = _fixture("analysis_gerber_done")
         detection["data"]["stencilLayer"] = "2"
@@ -1709,6 +1779,7 @@ _SIX_LAYERS = (
     _CONFIG.replace("layers = 4", "layers = 6")
     .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
     .replace('"Plugged"', '"Epoxy Filled & Untented"')
+    .replace('via_plating_method = "Not Specified"\n', "")
 )
 
 
@@ -1756,7 +1827,9 @@ class TestLimitsBeforeUpload:
         assert paths[: paths.index(_UPLOAD_GERBER)] == _BEFORE_UPLOAD
         assert all(paths.count(path) == 1 for path in _BEFORE_UPLOAD)
         gets = [call for call in client.calls[: len(_BEFORE_UPLOAD)] if call.method == "GET"]
-        assert [call.path for call in gets] == [p for p in _BEFORE_UPLOAD if p != _SERVICES]
+        assert [call.path for call in gets] == [
+            p for p in _BEFORE_UPLOAD if p not in (_SERVICES, _SERVER_CONFIG)
+        ]
         assert all(call.body.keys() == {"_t"} for call in gets)
 
     def test_thickness_the_list_does_not_offer_names_the_offered_ones(
@@ -1923,11 +1996,136 @@ def _listed_service(client: FakeClient, code: str) -> dict:
     return service
 
 
+def _listed_option(client: FakeClient, code: str, label: str) -> dict:
+    (option,) = [
+        o
+        for o in _listed_service(client, code)["configOptionListVos"]
+        if o["configOptionShow"] == label
+    ]
+    return option
+
+
+def _make_default(client: FakeClient, code: str, label: str) -> None:
+    for option in _listed_service(client, code)["configOptionListVos"]:
+        option["defaultOption"] = option["configOptionShow"] == label
+
+
 def _out_of_date_before_upload(client: FakeClient, config) -> str:
     with pytest.raises(JlcpcbAPIError) as raised:
         submit.submit(client, config)
     assert _UPLOAD_GERBER not in client.paths()
     return str(raised.value)
+
+
+def _sent(client: FakeClient) -> list[tuple[str, str, str]]:
+    """The draft's services: code, Chinese option name and English label."""
+    (form,) = client.bodies(_ADD)
+    return [
+        (e["serviceConfigCode"], e["configOptionName"], e["configOptionShow"])
+        for e in form["orderServiceAddCartVos"]
+    ]
+
+
+def _sent_codes(client: FakeClient) -> set[str]:
+    return {code for code, _, _ in _sent(client)}
+
+
+# The services the browser's accepted HALSPA draft sent, in the service
+# list's order.
+_HALSPA_SENT = [
+    ("MVHC", "0.3mm(免费)(外径0.4/0.45)", "0.3mm/(0.4/0.45mm)"),
+    ("OR_BR", "无要求", "No"),
+    ("BVH", "不需要", "No"),
+    ("VAPG", "不指定", "Not Specified"),
+    ("PTH", "没有", "No"),
+    ("4WKT", "不需要", "No"),
+    ("FT155", "无要求", "FR4-Standard TG 135-140"),
+    ("PPBP", "不隔纸", "No"),
+    ("AQ", "按IPC二级标准", "IPC Class 2 Standard"),
+    ("CPF", "不需要", "No"),
+    ("SI_TE", "字符打印或网版印刷", "Ink-jet Printing Silkscreen"),
+    ("PK_BOX", "JLCPCB盒子", "With JLCPCB logo"),
+    ("IR", "不需要", "No"),
+    ("BOT", "普锣±0.2mm", "±0.2mm(Regular)"),
+    ("ME_TR", "不需要", "No"),
+    ("N2B", "不增加", "Don't Add"),
+    ("UL", "不需要", "No"),
+    ("CKHE", "不需要", "No"),
+    ("BKDG", "不需要", "No"),
+]
+# The browser's accepted HALSPA draft's advancedOptionsActive: each listed
+# service's default option, but the chosen ones for the services sent, and
+# none for N2B, QRCPT and 2DBS.
+_HALSPA_ACTIVE = [
+    ("MVHC", "0.3mm/(0.4/0.45mm)"),
+    ("OR_BR", "No"),
+    ("BVH", "No"),
+    ("STACKUP", "Bonded"),
+    ("IM_TR", "No requirement"),
+    ("VAPG", "Not Specified"),
+    ("PTH", "No"),
+    ("4WKT", "No"),
+    ("FT155", "FR4-Standard TG 135-140"),
+    ("OT", "±0.1mm"),
+    ("PPBP", "No"),
+    ("AQ", "IPC Class 2 Standard"),
+    ("CPF", "No"),
+    ("CS", "Direct Heatsink"),
+    ("TH_CO", "1W"),
+    ("TH_CO", "380W"),
+    ("BR_VO", "3000V"),
+    ("SI_TE", "Ink-jet Printing Silkscreen"),
+    ("HFMT", "RO4350B(Dk=3.48,Df=0.0037)"),
+    ("OU_BO", "Accept"),
+    ("PK_BOX", "With JLCPCB logo"),
+    ("CT", "Electro-deposited"),
+    ("CTC", "PI:12.5um/AD:15um"),
+    ("PCYB", "Yellow"),
+    ("PIT", "No"),
+    ("FRT", "No"),
+    ("STT", "No"),
+    ("3MT", "No"),
+    ("ESF", "Without"),
+    ("IR", "No"),
+    ("CM", "Laser Cutting"),
+    ("ST", "25µm dielectric thickness"),
+    ("BOT", "±0.2mm(Regular)"),
+    ("SC_PR", "No"),
+    ("GF_CT", "No"),
+    ("ITR", "No"),
+    ("ME_TR", "No"),
+    ("UL", "No"),
+    ("CKHE", "No"),
+    ("BKDG", "No"),
+    ("HIC", "No"),
+    ("FRT_HTP", "No"),
+    ("THREE_MT_HTP", "No"),
+    ("PIT_HTP", "No"),
+    ("PBM", "25um"),
+    ("STT_HTP", "No"),
+]
+# A service JLCPCB might add to the FR-4 list.
+_NEW_SERVICE = {
+    "serviceConfigCode": "NEW",
+    "serviceConfigAccessId": "svc-new",
+    "serviceConfigName": "新服务",
+    "serviceConfigShow": "New Service",
+    "plateType": "1,8",
+    "configOptionListVos": [
+        {
+            "configOptionAccessId": "opt-new-01",
+            "configOptionName": "不需要",
+            "configOptionShow": "No",
+            "defaultOption": False,
+        },
+        {
+            "configOptionAccessId": "opt-new-02",
+            "configOptionName": "需要",
+            "configOptionShow": "Yes",
+            "defaultOption": True,
+        },
+    ],
+}
 
 
 class TestServiceList:
@@ -1940,36 +2138,396 @@ class TestServiceList:
         assert calls == [Call("POST", _SERVICES, {}, CART_HOST)]
         assert client.paths().index(_SERVICES) < client.paths().index(_UPLOAD_GERBER)
 
-    def test_service_the_list_lacks_fails_before_upload(self, tmp_path):
+    def test_halspa_draft_sends_the_browsers_services(self, tmp_path):
         client, config = _clean_run(tmp_path)
-        client.responses[_SERVICES]["data"].remove(_listed_service(client, "BOT"))
 
-        message = _out_of_date_before_upload(client, config)
+        result = submit.submit(client, config)
 
-        assert "the CLI's service table is out of date" in message
+        assert _sent(client) == _HALSPA_SENT
+        assert _sent_services(client)["MVHC"] == {
+            "serviceConfigCode": "MVHC",
+            "serviceConfigName": "最小孔径/外径",
+            "serviceConfigShow": "Min via hole size/diameter",
+            "configOptionName": "0.3mm(免费)(外径0.4/0.45)",
+            "configOptionShow": "0.3mm/(0.4/0.45mm)",
+            "serviceFee": 2.5,
+        }
+        assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
+
+    def test_halspa_draft_marks_the_browsers_active_options(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["advancedOptionsActive"] == [
+            {"serviceConfigCode": code, "configOptionShow": label}
+            for code, label in _HALSPA_ACTIVE
+        ]
+
+    def test_active_options_are_the_chosen_ones_of_the_services_sent(
+        self, tmp_path
+    ):
+        client, config = _board_run(
+            tmp_path,
+            2,
+            _TWO_LAYERS.replace('"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"').replace(
+                "edge_plating = false\n",
+                "edge_plating = false\nkelvin_test = true\ninspection_report = "
+                '["Final Inspection Report", "SEM Inspection Report"]\n',
+            ),
+            insideCuprumThickness=None,
+        )
+        _store(client, "MVHC", "0.2mm/(0.3/0.35mm)")
+        _store(client, "4WKT", "Yes")
+        _store(client, "IR", "Final Inspection Report", "SEM Inspection Report")
+
+        assert submit.submit(client, config).ready
+
+        (form,) = client.bodies(_ADD)
+        active = [
+            (entry["serviceConfigCode"], entry["configOptionShow"])
+            for entry in form["pcbGoods"]["advancedOptionsActive"]
+        ]
+        assert [entry for entry in active if entry[0] in ("MVHC", "IR", "BKDG")] == [
+            ("MVHC", "0.2mm/(0.3/0.35mm)"),
+            ("IR", "Final Inspection Report"),
+            ("IR", "SEM Inspection Report"),
+            ("BKDG", "No"),
+        ]
+        assert not {"N2B", "QRCPT", "2DBS"} & {code for code, _ in active}
+
+    def test_two_layer_board_sends_its_via_hole_and_kelvin_test(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            2,
+            _TWO_LAYERS.replace('"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"').replace(
+                "edge_plating = false\n", "edge_plating = false\nkelvin_test = true\n"
+            ),
+            insideCuprumThickness=None,
+        )
+        _store(client, "MVHC", "0.2mm/(0.3/0.35mm)")
+        _store(client, "4WKT", "Yes")
+
+        assert submit.submit(client, config).ready
+
+        sent = _sent(client)
+        assert ("MVHC", "0.2mm(外径0.3/0.35)", "0.2mm/(0.3/0.35mm)") in sent
+        assert ("4WKT", "需要", "Yes") in sent
+        assert ("CKHE", "不需要", "No") in sent
+        assert "BKDG" not in _sent_codes(client)
+
+    @pytest.mark.parametrize(
+        ("layers", "via", "flags"),
+        [
+            (2, "0.2mm/(0.3/0.35mm)", (True, True)),
+            (4, "0.2mm/(0.3/0.35mm)", (True, False)),
+            (2, "0.3mm/(0.4/0.45mm)", (False, False)),
+        ],
+    )
+    def test_min_via_hole_sets_the_forms_advanced_option_flags(
+        self, tmp_path, layers, via, flags
+    ):
+        two_layers = layers == 2
+        client, config = _board_run(
+            tmp_path,
+            layers,
+            (_TWO_LAYERS if two_layers else _CONFIG).replace(
+                '"0.3mm/(0.4/0.45mm)"', f'"{via}"\nkelvin_test = true'
+            ),
+            **({"insideCuprumThickness": None} if two_layers else {}),
+        )
+        _store(client, "MVHC", via)
+        _store(client, "4WKT", "Yes")
+
+        assert submit.submit(client, config).ready
+
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
         assert (
-            '\n  BOT (Board Outline Tolerance), option "±0.2mm(Regular)": '
-            "JLCPCB's service list has no such service"
-        ) in message
+            goods["advancedOptionsDisabled1"],
+            goods["advancedOptionsDisabled2"],
+        ) == flags
 
-    def test_option_the_list_does_not_offer_fails_naming_the_offered_ones(
+    def test_one_layer_board_sends_the_forms_initial_advanced_option_flags(
+        self, tmp_path
+    ):
+        client, config = _one_layer_run(tmp_path, _HALSPA_SIZE)
+
+        submit.submit(client, config)
+
+        (form,) = client.bodies(_ADD)
+        goods = form["pcbGoods"]
+        assert (
+            goods["advancedOptionsDisabled1"],
+            goods["advancedOptionsDisabled2"],
+        ) == (False, False)
+
+    def test_one_layer_board_sends_no_via_hole_outline_or_kelvin_test(
+        self, tmp_path
+    ):
+        client, config = _one_layer_run(tmp_path, _HALSPA_SIZE)
+
+        submit.submit(client, config)
+
+        assert not {"MVHC", "BOT", "4WKT", "VAPG", "CKHE", "BKDG"} & _sent_codes(
+            client
+        )
+        assert ("PTH", "没有", "No") in _sent(client)
+
+    def test_six_layer_board_sends_no_via_plating_method(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            6,
+            _SIX_LAYERS,
+            adornPut="ENIG-RoHS",
+            adornBestrow="过孔开窗",
+            goldThickness=2.0,
+        )
+
+        submit.submit(client, config)
+
+        assert "VAPG" not in _sent_codes(client)
+        assert {"MVHC", "BOT", "PTH", "BKDG"} <= _sent_codes(client)
+
+    def test_single_pcb_sends_no_x_out(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert "OU_BO" not in _sent_codes(client)
+
+    def test_customer_panel_sends_its_x_out(self, tmp_path):
+        client, config = _board_run(
+            tmp_path,
+            4,
+            _CONFIG.replace(
+                'delivery_format = "Single PCB"',
+                'delivery_format = "Panel by Customer"\npanel_columns = 1\n'
+                'panel_rows = 1\nx_out = "Not Accept"',
+            ),
+            customerSestencilType=2,
+        )
+        _store(client, "OU_BO", "Not Accept")
+
+        assert submit.submit(client, config).ready
+
+        assert ("OU_BO", "不接受打叉板", "Not Accept") in _sent(client)
+
+    def test_inspection_reports_are_sent_as_one_entry_each(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "edge_plating = false\n",
+                "edge_plating = false\ninspection_report = "
+                '["Microsection Analysis Report", "Final Inspection Report"]\n',
+            ),
+        )
+        _store(client, "IR", "Final Inspection Report", "Microsection Analysis Report")
+
+        assert submit.submit(client, config).ready
+
+        assert [entry for entry in _sent(client) if entry[0] == "IR"] == [
+            ("IR", "成品检验报告", "Final Inspection Report"),
+            ("IR", "微切片检测报告", "Microsection Analysis Report"),
+        ]
+
+    def test_label_the_list_does_not_offer_fails_naming_the_offered_ones(
         self, tmp_path
     ):
         client, config = _clean_run(tmp_path)
-        (option,) = _listed_service(client, "BOT")["configOptionListVos"]
-        option["configOptionShow"] = "±0.1mm(Precision)"
+        _listed_service(client, "BOT")["configOptionListVos"].remove(
+            _listed_option(client, "BOT", "±0.2mm(Regular)")
+        )
 
         message = _out_of_date_before_upload(client, config)
 
-        assert "the CLI's service table is out of date" in message
         assert (
-            '\n  BOT (Board Outline Tolerance), option "±0.2mm(Regular)": '
-            'JLCPCB offers only "±0.1mm(Precision)"'
+            "\n  pcb.board_outline_tolerance: JLCPCB's Board Outline Tolerance "
+            'offers no "±0.2mm(Regular)", so the CLI\'s label table is out of '
+            'date; it offers "±0.1mm(Precision)"'
         ) in message
 
-    def test_service_the_form_never_quotes_may_be_missing(self, tmp_path):
+    def test_template_label_the_list_does_not_offer_fails(self, tmp_path):
         client, config = _clean_run(tmp_path)
-        client.responses[_SERVICES]["data"].remove(_listed_service(client, "N2B"))
+        _listed_option(client, "FT155", "FR4-Standard TG 135-140")[
+            "configOptionShow"
+        ] = "FR4 TG 135-140"
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "\n  FT155: JLCPCB's Material Type offers no "
+            '"FR4-Standard TG 135-140", so the CLI\'s label table is out of '
+            'date; it offers "FR4 TG 135-140", "FR-4 TG140"'
+        ) in message
+
+    @pytest.mark.parametrize(
+        ("code", "named"),
+        [("BOT", "pcb.board_outline_tolerance: "), ("FT155", "FT155: ")],
+    )
+    def test_service_the_cli_chooses_that_the_list_lacks_fails(
+        self, tmp_path, code, named
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_SERVICES]["data"].remove(_listed_service(client, code))
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            f"\n  {named}JLCPCB's service list has no FR-4 service {code}, so "
+            "the CLI's service table is out of date"
+        ) in message
+
+    @pytest.mark.parametrize("code", ["BVH", "CKHE", "BKDG", "N2B"])
+    def test_service_sent_at_no_may_be_missing(self, tmp_path, code):
+        client, config = _clean_run(tmp_path)
+        client.responses[_SERVICES]["data"].remove(_listed_service(client, code))
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert code not in _sent_codes(client)
+        assert (
+            f"{code}: JLCPCB's service list has no FR-4 service {code}, so the "
+            "draft leaves it out"
+        ) in result.report["warnings"]
+
+    def test_n2b_without_its_not_added_option_is_left_out(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _listed_option(client, "N2B", "Don't Add")["configOptionName"] = "不要"
+
+        result = submit.submit(client, config)
+
+        assert "N2B" not in _sent_codes(client)
+        assert (
+            'N2B: JLCPCB\'s Need 2D Barcode offers no option named "不增加", so '
+            "the draft leaves it out"
+        ) in result.report["warnings"]
+
+    def test_unknown_service_is_sent_at_its_default_with_a_warning(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        client.responses[_SERVICES]["data"].append(copy.deepcopy(_NEW_SERVICE))
+
+        result = submit.submit(client, config)
+
+        assert ("NEW", "需要", "Yes") in _sent(client)
+        assert {
+            "serviceConfigAccessId": "svc-new",
+            "serviceConfigShow": "New Service",
+            "configOptionAccessId": "opt-new-02",
+            "configOptionShow": "Yes",
+        } in _quote_request(client)["orderServiceConfigVos"]
+        assert (
+            "NEW (New Service): JLCPCB lists a service the CLI does not know; "
+            'the draft sends its default "Yes"'
+        ) in result.report["warnings"]
+
+    def test_unknown_service_of_another_material_is_not_sent(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        other = copy.deepcopy(_NEW_SERVICE)
+        other["plateType"] = "7"
+        client.responses[_SERVICES]["data"].append(other)
+
+        result = submit.submit(client, config)
+
+        assert "NEW" not in _sent_codes(client)
+        assert result.report["warnings"] == [_SEQUENCE_UNCHECKED]
+
+    @pytest.mark.parametrize("defaults", [0, 2])
+    def test_unknown_service_without_one_default_fails(self, tmp_path, defaults):
+        client, config = _clean_run(tmp_path)
+        new = copy.deepcopy(_NEW_SERVICE)
+        for n, option in enumerate(new["configOptionListVos"]):
+            option["defaultOption"] = n < defaults
+        client.responses[_SERVICES]["data"].append(new)
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            f"\n  NEW (New Service): JLCPCB's service list marks {defaults} of its "
+            "options as the default, where the CLI takes the one default"
+        ) in message
+
+    def test_left_out_option_takes_the_lists_default(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "PK_BOX", "Blank box")
+        _store(client, "PK_BOX", "Blank box")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert ("PK_BOX", "空白盒子", "Blank box") in _sent(client)
+        assert result.report["defaultedOptions"]["pcb.package_box"] == "Blank box"
+
+    def test_changed_default_is_encoded_as_a_stated_value(self, tmp_path):
+        # Confirming the production file brings in its box, at its default.
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "CPF", "Yes")
+        _store(client, "CPF", "Yes")
+        client.responses[_READ_BACK]["data"]["pcbGoods"][
+            "autoConfirmProductionFile"
+        ] = 1
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["autoConfirmProductionFile"] == 1
+        assert ("CPF", "需要", "Yes") in _sent(client)
+        defaulted = result.report["defaultedOptions"]
+        assert defaulted["pcb.confirm_production_file"] is True
+        assert defaulted["pcb.production_file_auto_confirm"] is True
+
+    def test_changed_default_a_rule_rules_out_fails_naming_it(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "AQ", "Superb Quality")
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            "\n  pcb.paper_between_pcbs: false is not offered with "
+            'pcb.appearance_quality "Superb Quality"; set true; JLCPCB\'s default '
+            'for pcb.appearance_quality has changed from "IPC Class 2 Standard" to '
+            '"Superb Quality", so state a value for it'
+        ) in message
+
+    def test_list_default_the_cli_has_no_value_for_fails(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        option = _listed_option(client, "PK_BOX", "Blank box")
+        option["configOptionShow"] = "Gift box"
+        _make_default(client, "PK_BOX", "Gift box")
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "\n  pcb.package_box: JLCPCB's Package Box defaults to \"Gift box\", "
+            "which the CLI has no value for, so the CLI's label table is out of "
+            "date"
+        ) in message
+
+    def test_left_out_option_needs_one_list_default(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _listed_option(client, "PK_BOX", "Blank box")["defaultOption"] = True
+
+        message = _out_of_date_before_upload(client, config)
+
+        assert (
+            "\n  pcb.package_box: JLCPCB's service list marks 2 of its options as "
+            "the default, where the CLI takes the one default"
+        ) in message
+
+    def test_stated_option_needs_no_list_default(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                "edge_plating = false\n",
+                'edge_plating = false\npackage_box = "With JLCPCB logo"\n',
+            ),
+        )
+        _listed_option(client, "PK_BOX", "Blank box")["defaultOption"] = True
 
         assert submit.submit(client, config).ready
 
@@ -1983,10 +2541,21 @@ class TestServiceList:
                 "serviceConfigAccessId",
             ),
             (
+                lambda services: services[0].pop("serviceConfigName"),
+                "serviceConfigName",
+            ),
+            (lambda services: services[0].pop("plateType"), "plateType"),
+            (
                 lambda services: services[0]["configOptionListVos"][0].pop(
                     "configOptionAccessId"
                 ),
                 "configOptionAccessId",
+            ),
+            (
+                lambda services: services[0]["configOptionListVos"][0].update(
+                    defaultOption="yes"
+                ),
+                "defaultOption",
             ),
         ],
     )
@@ -2004,6 +2573,7 @@ _TWO_LAYERS = (
     _CONFIG.replace("layers = 4", "layers = 2")
     .replace("inner_copper_weight = 0.5\n", "")
     .replace("specify_stackup = false\n", "")
+    .replace('press_fit_holes = "No"\n', "")
 )
 _TOP_CPL = "Designator,Mid X,Mid Y,Layer,Rotation\r\nD170,213.50,-62.85,T,270.00\r\n"
 _ECONOMIC = (
@@ -2033,15 +2603,30 @@ def _assembly_run(tmp_path: Path, config_text: str, *, cpl: str = _CPL, **cache)
 def _heavy_copper_run(
     tmp_path: Path, copper: float = 2.5, *, stored: float | None = None
 ):
-    """A 2-layer 1.6 mm run of heavy copper, which JLCPCB stores as ``stored``
-    or else as sent."""
-    return _board_run(
+    """A 2-layer 1.6 mm run of heavy copper, with the via plating method it
+    takes, which JLCPCB stores as ``stored`` or else as sent."""
+    client, config = _board_run(
         tmp_path,
         2,
-        _TWO_LAYERS.replace("outer_copper_weight = 1", f"outer_copper_weight = {copper}"),
+        _TWO_LAYERS.replace(
+            "outer_copper_weight = 1", f"outer_copper_weight = {copper}"
+        ).replace('"Not Specified"', '"Conductive Adhesive"'),
         insideCuprumThickness=None,
         cuprumThickness=copper if stored is None else stored,
     )
+    _store(client, "VAPG", "Conductive Adhesive")
+    return client, config
+
+
+_NO_PAPER = "edge_plating = false\n"
+_PAPER = "edge_plating = false\npaper_between_pcbs = true\n"
+_SUPERB = _CONFIG.replace(
+    _NO_PAPER, _PAPER + 'appearance_quality = "Superb Quality"\n'
+)
+_UL_MARKED = _CONFIG.replace('ul_marking = "No"', 'ul_marking = "Yes (Any Position)"')
+_REPORTED = _CONFIG.replace(
+    _NO_PAPER, _NO_PAPER + 'inspection_report = ["Final Inspection Report"]\n'
+)
 
 
 def _not_permitted(key: str, value: str, permission: str, instead: str) -> str:
@@ -2087,12 +2672,19 @@ class TestAccountGates:
         assert problem in _refused_before_upload(client, config)
 
     def test_values_that_need_no_gate_make_no_gate_call(self, tmp_path):
-        # 1 oz copper, Confirm Parts Placement false and no storage.
+        # 1 oz copper, Confirm Parts Placement false, no storage, no UL
+        # marking, the services' defaults and no inspection report.
         client, config = _clean_run(tmp_path)
 
         submit.submit(client, config)
 
-        for path in (_PERMISSIONS, _SERVER_CONFIG, _CONFIRM_GATE, _STORAGE_GATE):
+        for path in (
+            _PERMISSIONS,
+            _CONFIRM_GATE,
+            _STORAGE_GATE,
+            _UL_GATE,
+            _REPORT_GATE,
+        ):
             assert path not in client.paths()
 
     def test_tented_vias_make_no_via_covering_call(self, tmp_path):
@@ -2206,9 +2798,140 @@ class TestAccountGates:
 
         assert _UPLOAD_GERBER not in client.paths()
 
+    def test_ul_marking_needs_its_whitelist(self, tmp_path):
+        client, config = _limited_run(tmp_path, _UL_MARKED)
+        client.responses[_UL_GATE]["data"]["ulConfigInfo"]["whiteListFlag"] = False
 
-def _economic_run(tmp_path: Path):
-    return _assembly_run(tmp_path, _ECONOMIC, cpl=_TOP_CPL, **_ECONOMIC_CACHE)
+        assert _not_permitted(
+            "pcb.ul_marking", '"Yes (Any Position)"', "UL marking", 'set "No"'
+        ) in _refused_before_upload(client, config)
+
+    def test_ul_marking_on_the_whitelist_is_sent(self, tmp_path):
+        client, config = _limited_run(tmp_path, _UL_MARKED)
+        _store(client, "UL", "Yes (Any Position)")
+
+        assert submit.submit(client, config).ready
+        assert client.paths().count(_UL_GATE) == 1
+        assert ("UL", "无要求", "Yes (Any Position)") in _sent(client)
+
+    def test_ul_answer_without_its_flag_is_an_error(self, tmp_path):
+        client, config = _limited_run(tmp_path, _UL_MARKED)
+        del client.responses[_UL_GATE]["data"]["ulConfigInfo"]
+
+        with pytest.raises(JlcpcbAPIError, match="UL marking permission"):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+    def test_superb_quality_and_paper_between_pcbs_need_their_permission(
+        self, tmp_path
+    ):
+        client, config = _limited_run(tmp_path, _SUPERB)
+        client.responses[_PERMISSIONS]["data"]["smt_paper_limit"] = False
+
+        message = _refused_before_upload(client, config)
+
+        assert _not_permitted(
+            "pcb.paper_between_pcbs", "true", "Paper between PCBs", "set false"
+        ) in message
+        assert _not_permitted(
+            "pcb.appearance_quality",
+            '"Superb Quality"',
+            "Paper between PCBs",
+            'set "IPC Class 2 Standard"',
+        ) in message
+        assert client.bodies(_PERMISSIONS) == [["smt_paper_limit"]]
+
+    def test_permissions_are_asked_by_their_codes_in_one_call(self, tmp_path):
+        client, config = _heavy_copper_run(tmp_path)
+        config.path.write_text(config.path.read_text().replace(_NO_PAPER, _PAPER))
+        client.responses[_PERMISSIONS]["data"]["smt_paper_limit"] = False
+
+        _refused_before_upload(client, load_project_config(config.path))
+
+        assert client.bodies(_PERMISSIONS) == [
+            ["cuprum_thickness_limit", "smt_paper_limit"]
+        ]
+
+    def test_changed_default_needs_its_permission(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "PPBP", "Yes")
+        client.responses[_PERMISSIONS]["data"]["smt_paper_limit"] = False
+
+        assert _not_permitted(
+            "pcb.paper_between_pcbs", "true", "Paper between PCBs", "set false"
+        ) in _refused_before_upload(client, config)
+
+    def test_inspection_report_needs_its_whitelist(self, tmp_path):
+        client, config = _limited_run(tmp_path, _REPORTED)
+        client.responses[_REPORT_GATE]["data"] = False
+
+        assert _not_permitted(
+            "pcb.inspection_report",
+            '["Final Inspection Report"]',
+            "inspection report",
+            "set []",
+        ) in _refused_before_upload(client, config)
+
+    def test_inspection_report_on_the_whitelist_is_sent(self, tmp_path):
+        client, config = _limited_run(tmp_path, _REPORTED)
+        _store(client, "IR", "Final Inspection Report")
+
+        assert submit.submit(client, config).ready
+        assert client.paths().count(_REPORT_GATE) == 1
+
+
+class TestServerConfig:
+    def test_values_are_asked_in_one_call_before_upload(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        submit.submit(client, config)
+
+        assert client.bodies(_SERVER_CONFIG) == [_SERVER_KEYS]
+
+    @pytest.mark.parametrize("key", [_CONFIRM_MONEY_KEY, _REPORT_MINIMUM_KEY])
+    def test_value_that_is_not_a_number_is_an_error(self, tmp_path, key):
+        client, config = _clean_run(tmp_path)
+        client.responses[_SERVER_CONFIG]["data"][key] = "many"
+
+        named = f"server config carries no number in {key}"
+        with pytest.raises(JlcpcbAPIError, match=named):
+            submit.submit(client, config)
+
+        assert _UPLOAD_GERBER not in client.paths()
+
+
+def _stored_services(client: FakeClient) -> list[dict]:
+    return client.responses[_READ_BACK]["data"]["orderServiceAddCartVos"]
+
+
+def _stored_service(client: FakeClient, code: str) -> dict:
+    (entry,) = [e for e in _stored_services(client) if e["serviceConfigCode"] == code]
+    return entry
+
+
+def _store(client: FakeClient, code: str, *labels: str) -> None:
+    """Have JLCPCB store service ``code`` with the listed options of these
+    labels, or not at all."""
+    stored = _stored_services(client)
+    stored[:] = [e for e in stored if e["serviceConfigCode"] != code]
+    service = _listed_service(client, code)
+    stored += [
+        {
+            "serviceConfigCode": code,
+            "serviceConfigName": service["serviceConfigName"],
+            "serviceConfigShow": service["serviceConfigShow"],
+            "configOptionName": _listed_option(client, code, label)["configOptionName"],
+            "configOptionShow": label,
+            "serviceFee": 0.0,
+            "configOptionAccessId": None,
+        }
+        for label in labels
+    ]
+
+
+def _economic_run(tmp_path: Path, config_text: str = _ECONOMIC):
+    return _assembly_run(tmp_path, config_text, cpl=_TOP_CPL, **_ECONOMIC_CACHE)
 
 
 def _four_layer_economic(client: FakeClient) -> dict:
@@ -2237,6 +2960,16 @@ class TestEconomicList:
         paths = client.paths()
         assert paths.count(_ECONOMIC_LIST) == 1
         assert paths.index(_ECONOMIC_LIST) < paths.index(_UPLOAD_GERBER)
+
+    def test_entry_judges_the_configs_min_via_hole(self, tmp_path):
+        client, config = _economic_run(
+            tmp_path,
+            _ECONOMIC.replace(
+                '"0.3mm/(0.4/0.45mm)"', '"0.2mm/(0.3/0.35mm)"\nkelvin_test = true'
+            ),
+        )
+
+        assert _NO_ECONOMIC in _refused_before_upload(client, config)
 
     def test_standard_makes_no_economic_list_call(self, tmp_path):
         client, config = _clean_run(tmp_path)
@@ -2417,7 +3150,7 @@ class TestSizeLimits:
             _CONFIG.replace(
                 'delivery_format = "Single PCB"',
                 'delivery_format = "Panel by Customer"\npanel_columns = 1\n'
-                "panel_rows = 1",
+                'panel_rows = 1\nx_out = "Accept"',
             ),
         )
         # efabb ee (~11697) takes the larger of the two maximum lengths.
@@ -2439,7 +3172,7 @@ class TestSizeLimits:
             _CONFIG.replace(
                 'delivery_format = "Single PCB"',
                 'delivery_format = "Panel by Customer"\npanel_columns = 1\n'
-                "panel_rows = 1",
+                'panel_rows = 1\nx_out = "Accept"',
             ),
         )
         client.responses[_PLATE_SIZE][0]["data"]["pcbMaxLength"] = 250
@@ -2769,14 +3502,13 @@ class TestHeavyCopperRestriction:
         client, config = _heavy_copper_run(tmp_path)
 
         assert submit.submit(client, config).ready
-        assert client.bodies(_SERVER_CONFIG) == [[_RESTRICTION_KEY]]
+        assert client.bodies(_SERVER_CONFIG) == [_SERVER_KEYS]
 
-    def test_weight_the_restriction_does_not_hide_makes_no_call(self, tmp_path):
+    def test_restriction_does_not_judge_a_weight_it_does_not_hide(self, tmp_path):
         client, config = _heavy_copper_run(tmp_path, 3.5)
         client.responses[_SERVER_CONFIG]["data"][_RESTRICTION_KEY] = "yes"
 
         assert submit.submit(client, config).ready
-        assert _SERVER_CONFIG not in client.paths()
 
     def test_answer_other_than_code_200_is_an_error(self, tmp_path):
         client, config = _heavy_copper_run(tmp_path)
@@ -2963,29 +3695,27 @@ class TestQuote:
         assert (pcb["impedanceFlag"], pcb["impedanceTemplateCode"]) == (None, None)
         assert form["pcbGoods"]["impedanceFlag"] == "no"
 
-    def test_services_carry_the_lists_ids_for_the_drafts_services(self, tmp_path):
+    def test_services_are_the_drafts_but_n2b_with_the_lists_ids(self, tmp_path):
+        # efabb fr() (~28921-28937) drops N2B from the quote's services,
+        # which otherwise match the add's (~32700-32800).
         client, config = _clean_run(tmp_path)
 
         submit.submit(client, config)
 
-        (form,) = client.bodies(_ADD)
-        sent = [e["serviceConfigCode"] for e in form["orderServiceAddCartVos"]]
-        listed = {
-            s["serviceConfigCode"].upper(): s
-            for s in client.responses[_SERVICES]["data"]
-        }
         assert _quote_request(client)["orderServiceConfigVos"] == [
             {
-                "serviceConfigAccessId": listed[code]["serviceConfigAccessId"],
-                "serviceConfigShow": listed[code]["serviceConfigShow"],
-                "configOptionAccessId": option["configOptionAccessId"],
-                "configOptionShow": option["configOptionShow"],
+                "serviceConfigAccessId": _listed_service(client, code)[
+                    "serviceConfigAccessId"
+                ],
+                "serviceConfigShow": _listed_service(client, code)["serviceConfigShow"],
+                "configOptionAccessId": _listed_option(client, code, label)[
+                    "configOptionAccessId"
+                ],
+                "configOptionShow": label,
             }
-            for code in sent
+            for code, _, label in _HALSPA_SENT
             if code != "N2B"
-            for option in listed[code]["configOptionListVos"]
         ]
-        assert "N2B" in sent
 
     def test_more_than_four_designs_quote_their_count_as_the_form_does(
         self, tmp_path
@@ -2997,12 +3727,13 @@ class TestQuote:
             _CONFIG.replace(
                 'different_design = 1\ndelivery_format = "Single PCB"\n',
                 'different_design = 6\ndelivery_format = "Panel by Customer"\n'
-                "panel_columns = 1\npanel_rows = 1\n",
+                "panel_columns = 1\npanel_rows = 1\nx_out = \"Accept\"\n",
             )
         )
         client.responses[_READ_BACK]["data"]["pcbGoods"].update(
             stencilNumber=6, customerSestencilType=2
         )
+        _store(client, "OU_BO", "Accept")
 
         submit.submit(client, load_project_config(config.path))
 
@@ -3227,8 +3958,12 @@ def _two_layer_run(
 
 # 1 layer offers no plugged vias; JLCPCB stores tented ones so.
 _TENTED = "\u8fc7\u5b54\u76d6\u6cb9"
-_ONE_LAYER = _TWO_LAYERS.replace("layers = 2", "layers = 1").replace(
-    '"Plugged"', '"Tented"'
+_ONE_LAYER = (
+    _TWO_LAYERS.replace("layers = 2", "layers = 1")
+    .replace('"Plugged"', '"Tented"')
+    .replace('via_plating_method = "Not Specified"\n', "")
+    .replace('min_via_hole = "0.3mm/(0.4/0.45mm)"\n', "")
+    .replace('board_outline_tolerance = "±0.2mm(Regular)"\n', "")
 )
 
 
@@ -3287,6 +4022,27 @@ class TestElectricalTestByOrder:
         assert _quoted_tests(client) == [2, 1]
         assert report["forcedOptions"] == {"pcb.electrical_test": _RANDOM}
 
+    def test_electrical_test_report_keeps_fully_test_on_a_batch_order(
+        self, tmp_path
+    ):
+        # The report needs Fully Test, whose button the order leaves enabled.
+        client, config = _two_layer_run(
+            tmp_path,
+            _HALSPA_SIZE,
+            _TWO_LAYERS.replace(
+                "gold_fingers = false\n",
+                'gold_fingers = false\ninspection_report = ["Electrical Test Report"]\n',
+            ),
+        )
+        _store(client, "IR", "Electrical Test Report")
+        _quoted(client, "batch")
+
+        result = submit.submit(client, config)
+
+        assert _quoted_tests(client) == [2]
+        assert result.report["forcedOptions"] == {}
+        assert result.ready
+
     def test_fully_test_stated_on_a_small_two_layer_batch_order_fails(
         self, tmp_path
     ):
@@ -3301,6 +4057,29 @@ class TestElectricalTestByOrder:
             f'the board is 50 x 18 mm; set "{_RANDOM}"'
         ) in message
         assert client.paths().count(_QUOTE) == 1
+
+    def test_electrical_test_report_on_a_small_two_layer_batch_order_fails(
+        self, tmp_path
+    ):
+        # The report rules out Random Test, the only test the order leaves.
+        client, config = _two_layer_run(
+            tmp_path,
+            _SMALL,
+            _TWO_LAYERS.replace(
+                "gold_fingers = false\n",
+                'gold_fingers = false\ninspection_report = ["Electrical Test Report"]\n',
+            ),
+        )
+        _quoted(client, "batch")
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            'pcb.inspection_report: "Electrical Test Report" rules out '
+            f'"{_RANDOM}", the only electrical test the form leaves this order; '
+            "remove it"
+        ) in message
+        assert "pcb.electrical_test" not in message
 
     @pytest.mark.parametrize("size", [(20.0, 20.0), _HALSPA_SIZE])
     def test_fully_test_stated_on_a_two_layer_batch_order_of_20_mm_stays(
@@ -3534,7 +4313,7 @@ class TestThicknessByOrderType:
 _ECONOMIC_DESIGNS = _ECONOMIC.replace(
     'different_design = 1\ndelivery_format = "Single PCB"\n',
     'different_design = 2\ndelivery_format = "Panel by Customer"\n'
-    "panel_columns = 1\npanel_rows = 1\n",
+    "panel_columns = 1\npanel_rows = 1\nx_out = \"Accept\"\n",
 )
 
 
@@ -3544,6 +4323,7 @@ def _economic_designs_run(tmp_path: Path, config_text: str = _ECONOMIC_DESIGNS):
     client.responses[_READ_BACK]["data"]["pcbGoods"].update(
         stencilNumber=2, customerSestencilType=2
     )
+    _store(client, "OU_BO", "Accept")
     return client, load_project_config(config.path)
 
 
@@ -3573,8 +4353,352 @@ class TestEconomicByOrderType:
         assert submit.submit(client, config).ready
 
 
-_TEST_RACK_SWITCH = "SYSTEM.open_common_set.pcb_testrack_switch"
-_TEST_RACK_AREA = "SYSTEM.sys_common_set.pcb_testrack_area_config"
+# A board with a side under the 50 mm from which efabb offers Superb
+# Quality, Paper between PCBs, Precision outline and the ionic report
+# (~25907-25937, ~35519-35524, ~27136).
+_UNDER_50_MM = (60.0, 40.0)
+_UNDER_50_MM_BOARD = "for boards with a side under 50 mm; the board is 60 x 40 mm"
+
+
+_BLANK_BOX = _CONFIG.replace(_NO_PAPER, f'{_NO_PAPER}package_box = "Blank box"\n')
+
+
+def _reporting(*reports: str) -> str:
+    listed = ", ".join(f'"{report}"' for report in reports)
+    return _CONFIG.replace(_NO_PAPER, f"{_NO_PAPER}inspection_report = [{listed}]\n")
+
+
+def _report_minimum(client: FakeClient, minimum: str) -> None:
+    client.responses[_SERVER_CONFIG]["data"][_REPORT_MINIMUM_KEY] = minimum
+
+
+def _sent_reports(client: FakeClient) -> list[str]:
+    return [label for code, _, label in _sent(client) if code == "IR"]
+
+
+class TestServicesByOrder:
+    def test_superb_quality_stated_on_an_example_order_fails(self, tmp_path):
+        client, config = _limited_run(tmp_path, _SUPERB)
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            '\n  pcb.appearance_quality: "Superb Quality" is not offered when '
+            'JLCPCB quotes the order as "example"; set "IPC Class 2 Standard"'
+        ) in message
+        assert (
+            "\n  pcb.paper_between_pcbs: true is not offered when JLCPCB quotes "
+            'the order as "example"; set false'
+        ) in message
+        # The service list's batch-only Superb Quality is named once.
+        assert message.count("pcb.appearance_quality:") == 1
+
+    def test_superb_quality_stated_on_a_batch_order_is_sent(self, tmp_path):
+        client, config = _limited_run(tmp_path, _SUPERB)
+        _store(client, "AQ", "Superb Quality")
+        _store(client, "PPBP", "Yes")
+        _quoted(client, "batch")
+
+        assert submit.submit(client, config).ready
+        sent = _sent_services(client)
+        assert sent["AQ"]["configOptionShow"] == "Superb Quality"
+        assert sent["PPBP"]["configOptionShow"] == "Yes"
+
+    def test_superb_quality_stated_on_a_board_under_50_mm_fails(self, tmp_path):
+        client, config = _limited_run(tmp_path, _SUPERB)
+        _detected_as(client, *_UNDER_50_MM)
+        _quoted(client, "batch")
+
+        message = _refused_before_draft(client, config)
+
+        assert (
+            '\n  pcb.appearance_quality: "Superb Quality" is not offered '
+            f'{_UNDER_50_MM_BOARD}; set "IPC Class 2 Standard"'
+        ) in message
+        assert (
+            "\n  pcb.paper_between_pcbs: true is not offered "
+            f"{_UNDER_50_MM_BOARD}; set false"
+        ) in message
+
+    def test_left_out_superb_quality_is_forced_off_on_an_example_order(
+        self, tmp_path
+    ):
+        # JLCPCB's defaults: Superb Quality and the paper it needs.
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "AQ", "Superb Quality")
+        _make_default(client, "PPBP", "Yes")
+        _quoted(client, "example", "example")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert client.paths().count(_QUOTE) == 2
+        assert result.report["forcedOptions"] == {
+            "pcb.appearance_quality": "IPC Class 2 Standard",
+            "pcb.paper_between_pcbs": False,
+        }
+        assert "pcb.appearance_quality" not in result.report["defaultedOptions"]
+        sent = _sent_services(client)
+        assert sent["AQ"]["configOptionShow"] == "IPC Class 2 Standard"
+        assert sent["PPBP"]["configOptionShow"] == "No"
+
+    def test_left_out_superb_quality_is_forced_off_on_a_board_under_50_mm(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(tmp_path, _UNDER_50_MM, testProduct="1")
+        _make_default(client, "AQ", "Superb Quality")
+        _make_default(client, "PPBP", "Yes")
+        _quoted(client, "batch", "batch")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {
+            "pcb.electrical_test": _RANDOM,
+            "pcb.appearance_quality": "IPC Class 2 Standard",
+            "pcb.paper_between_pcbs": False,
+        }
+
+    def test_reports_at_the_server_minimum_are_sent(self, tmp_path):
+        reports = ("Final Inspection Report", "Microsection Analysis Report")
+        client, config = _limited_run(tmp_path, _reporting(*reports))
+        _report_minimum(client, "5")
+        _store(client, "IR", *reports)
+
+        assert submit.submit(client, config).ready
+        assert _sent_reports(client) == list(reports)
+
+    def test_report_below_the_server_minimum_fails_before_upload(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _reporting("Final Inspection Report", "Microsection Analysis Report"),
+        )
+        _report_minimum(client, "6")
+
+        message = _refused_before_upload(client, config)
+
+        assert (
+            '\n  pcb.inspection_report: "Microsection Analysis Report" is not '
+            "offered for fewer than 6 boards; pcb.quantity is 5; remove it"
+        ) in message
+
+    @pytest.mark.parametrize("minimum", ["", "0"])
+    def test_reports_without_a_server_minimum_are_sent(self, tmp_path, minimum):
+        client, config = _limited_run(
+            tmp_path, _reporting("Microsection Analysis Report")
+        )
+        _report_minimum(client, minimum)
+        _store(client, "IR", "Microsection Analysis Report")
+
+        assert submit.submit(client, config).ready
+
+    def test_ionic_report_on_a_board_under_50_mm_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _reporting("Ionic Contamination Test Report")
+        )
+        _report_minimum(client, "")
+        _detected_as(client, *_UNDER_50_MM)
+
+        assert (
+            '\n  pcb.inspection_report: "Ionic Contamination Test Report" is not '
+            f"offered {_UNDER_50_MM_BOARD}; remove it"
+        ) in _refused_before_draft(client, config)
+
+    def test_left_out_reports_the_quantity_rules_out_are_forced_off(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        _make_default(client, "IR", "Microsection Analysis Report")
+        _report_minimum(client, "6")
+        _quoted(client, "example", "example")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {"pcb.inspection_report": []}
+        assert _sent_reports(client) == ["No"]
+
+    def test_precision_outline_on_a_board_under_50_mm_fails_before_the_quote(
+        self, tmp_path
+    ):
+        client, config = _limited_run(
+            tmp_path, _CONFIG.replace('"±0.2mm(Regular)"', '"±0.1mm(Precision)"')
+        )
+        _detected_as(client, *_UNDER_50_MM)
+
+        assert (
+            '\n  pcb.board_outline_tolerance: "±0.1mm(Precision)" is not offered '
+            f'{_UNDER_50_MM_BOARD}; set "±0.2mm(Regular)"'
+        ) in _refused_before_draft(client, config)
+        assert _QUOTE not in client.paths()
+
+    def test_option_the_list_offers_other_orders_fails(self, tmp_path):
+        client, config = _limited_run(tmp_path, _BLANK_BOX)
+        _listed_option(client, "PK_BOX", "Blank box")["orderType"] = "batch"
+
+        assert (
+            '\n  pcb.package_box: "Blank box" is offered only for "batch" orders, '
+            'and JLCPCB quotes this one as "example"; choose one of: "With JLCPCB '
+            'logo"'
+        ) in _refused_before_draft(client, config)
+
+    def test_option_whose_order_types_include_the_quotes_is_sent(self, tmp_path):
+        client, config = _limited_run(tmp_path, _BLANK_BOX)
+        _listed_option(client, "PK_BOX", "Blank box")["orderType"] = "batch,example"
+        _store(client, "PK_BOX", "Blank box")
+
+        assert submit.submit(client, config).ready
+
+    def test_report_the_list_offers_other_orders_fails(self, tmp_path):
+        client, config = _limited_run(tmp_path, _reporting("Final Inspection Report"))
+        _listed_option(client, "IR", "Final Inspection Report")["orderType"] = "batch"
+
+        assert (
+            '\n  pcb.inspection_report: "Final Inspection Report" is offered only '
+            'for "batch" orders, and JLCPCB quotes this one as "example"; remove it'
+        ) in _refused_before_draft(client, config)
+
+    def test_left_out_option_the_list_offers_other_orders_is_sent(self, tmp_path):
+        # The form sends the list's default whatever its orderType.
+        client, config = _clean_run(tmp_path)
+        _listed_option(client, "PK_BOX", "With JLCPCB logo")["orderType"] = "batch"
+
+        assert submit.submit(client, config).ready
+
+    def test_option_order_type_of_another_shape_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _listed_option(client, "PK_BOX", "Blank box")["orderType"] = ["batch"]
+
+        with pytest.raises(JlcpcbAPIError, match="service list carries no orderType"):
+            submit.submit(client, config)
+
+
+# The quote fixture's total, as wr() sums it.
+_QUOTED_TOTAL = 89.11
+_CPF_STATED_FALSE = _CONFIG.replace(
+    _NO_PAPER, f"{_NO_PAPER}confirm_production_file = false\n"
+)
+_CPF_STATED = "confirm_production_file = true\n"
+
+
+def _confirm_threshold(client: FakeClient, threshold: str) -> None:
+    client.responses[_SERVER_CONFIG]["data"][_CONFIRM_MONEY_KEY] = threshold
+
+
+def _store_confirmed(client: FakeClient, auto_confirm: int) -> None:
+    _store(client, "CPF", "Yes")
+    goods = client.responses[_READ_BACK]["data"]["pcbGoods"]
+    goods["autoConfirmProductionFile"] = auto_confirm
+
+
+def _reached(threshold: str) -> str:
+    return (
+        "is not offered when the quoted total reaches JLCPCB's threshold of "
+        f"{threshold} USD; the total is {_QUOTED_TOTAL} USD"
+    )
+
+
+class TestProductionFilePrice:
+    def test_left_out_confirmation_is_forced_at_the_threshold(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _confirm_threshold(client, str(_QUOTED_TOTAL))
+        _store_confirmed(client, 0)
+        _quoted(client, "example", "example")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {
+            "pcb.confirm_production_file": True,
+            "pcb.production_file_auto_confirm": False,
+        }
+        assert "pcb.confirm_production_file" not in result.report["defaultedOptions"]
+        assert client.paths().count(_QUOTE) == 2
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["autoConfirmProductionFile"] == 0
+        assert ("CPF", "需要", "Yes") in _sent(client)
+
+    @pytest.mark.parametrize("threshold", ["89.12", ""])
+    def test_total_below_the_threshold_forces_nothing(self, tmp_path, threshold):
+        client, config = _clean_run(tmp_path)
+        _confirm_threshold(client, threshold)
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {}
+        assert client.paths().count(_QUOTE) == 1
+
+    def test_stated_false_at_the_threshold_fails_naming_it(self, tmp_path):
+        client, config = _limited_run(tmp_path, _CPF_STATED_FALSE)
+        _confirm_threshold(client, "80")
+
+        assert (
+            f"\n  pcb.confirm_production_file: false {_reached('80.00')}; set true"
+        ) in _refused_before_draft(client, config)
+
+    def test_stated_automatic_confirmation_at_the_threshold_fails(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path,
+            _CONFIG.replace(
+                _NO_PAPER,
+                f"{_NO_PAPER}{_CPF_STATED}production_file_auto_confirm = true\n",
+            ),
+        )
+        _confirm_threshold(client, "80")
+
+        assert (
+            f"\n  pcb.production_file_auto_confirm: true {_reached('80.00')}; set false"
+        ) in _refused_before_draft(client, config)
+
+    def test_left_out_automatic_confirmation_is_forced_off(self, tmp_path):
+        client, config = _limited_run(
+            tmp_path, _CONFIG.replace(_NO_PAPER, f"{_NO_PAPER}{_CPF_STATED}")
+        )
+        _confirm_threshold(client, "80")
+        _store_confirmed(client, 0)
+        _quoted(client, "example", "example")
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {
+            "pcb.production_file_auto_confirm": False
+        }
+        (form,) = client.bodies(_ADD)
+        assert form["pcbGoods"]["autoConfirmProductionFile"] == 0
+
+    def test_confirmation_is_forced_on_the_second_quote_of_a_requote(
+        self, tmp_path
+    ):
+        # The batch order forces Random Test, and the order quoted again
+        # reaches the threshold.
+        client, config = _two_layer_run(tmp_path, (100, 100), testProduct="1")
+        _store_confirmed(client, 0)
+        _confirm_threshold(client, "1000")
+        answers = _quoted(client, "batch", "batch", "batch")
+        for answer in answers[1:]:
+            answer["data"]["orderCountTolls"]["dummyMoney"] = 1000
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["forcedOptions"] == {
+            "pcb.electrical_test": _RANDOM,
+            "pcb.confirm_production_file": True,
+            "pcb.production_file_auto_confirm": False,
+        }
+        cpf = _listed_service(client, "CPF")["serviceConfigAccessId"]
+        assert [
+            [
+                entry["configOptionShow"]
+                for entry in body["orderServiceConfigVos"]
+                if entry["serviceConfigAccessId"] == cpf
+            ]
+            for body in client.bodies(_QUOTE)
+        ] == [["No"], ["No"], ["Yes"]]
+
+
 _STATING_FIXTURE = 'gold_fingers = false\nelectrical_test = "E-Test Fixture"\n'
 _TEST_FIXTURE = _CONFIG.replace("gold_fingers = false\n", _STATING_FIXTURE)
 
@@ -3582,11 +4706,9 @@ _TEST_FIXTURE = _CONFIG.replace("gold_fingers = false\n", _STATING_FIXTURE)
 def _test_rack(client: FakeClient, **values: str | None) -> None:
     """The server's E-Test Fixture values: the fixture's, open with a test
     rack area of 0.2 m², and ``switch`` and ``area`` besides."""
-    answer = _fixture("test_rack")
     keys = {"switch": _TEST_RACK_SWITCH, "area": _TEST_RACK_AREA}
     for name, value in values.items():
-        answer["data"][keys[name]] = value
-    client.responses[_SERVER_CONFIG] = answer
+        client.responses[_SERVER_CONFIG]["data"][keys[name]] = value
 
 
 def _test_fixture_run(tmp_path: Path, **rack: str | None):
@@ -3622,7 +4744,7 @@ class TestTestFixture:
 
         submit.submit(client, config)
 
-        assert client.bodies(_SERVER_CONFIG) == [[_TEST_RACK_SWITCH, _TEST_RACK_AREA]]
+        assert client.bodies(_SERVER_CONFIG) == [_SERVER_KEYS]
         paths = client.paths()
         assert paths.index(_SERVER_CONFIG) < paths.index(_UPLOAD_GERBER)
 
@@ -3670,6 +4792,26 @@ class TestTestFixture:
         _quoted(client, "batch")
 
         assert f'm²; set "{_RANDOM}"' in _refused_before_draft(client, config)
+
+    def test_small_two_layer_order_is_told_the_report_that_rules_out_its_test(
+        self, tmp_path
+    ):
+        client, config = _two_layer_run(
+            tmp_path,
+            _SMALL,
+            _TWO_LAYERS.replace(
+                "gold_fingers = false\n",
+                f'{_STATING_FIXTURE}inspection_report = ["Electrical Test Report"]\n',
+            ),
+        )
+        _test_rack(client)
+        _quoted(client, "batch")
+
+        assert (
+            'pcb.inspection_report: "Electrical Test Report" rules out '
+            f'"{_RANDOM}", the only electrical test the form leaves this order; '
+            "remove it"
+        ) in _refused_before_draft(client, config)
 
     def test_one_layer_order_of_20_mm_is_told_the_default_it_keeps(self, tmp_path):
         # The form leaves Not Test at 1 layer, but a left-out test keeps
@@ -3753,6 +4895,7 @@ class TestAfterTheDraft:
             _CONFIG.replace("layers = 4", "layers = 2")
             .replace("inner_copper_weight = 0.5\n", "")
             .replace("specify_stackup = false\n", "")
+            .replace('press_fit_holes = "No"\n', "")
             .replace('"Plugged"', '"Tented"'),
             insideCuprumThickness=None,
             adornBestrow="\u8fc7\u5b54\u76d6\u6cb9",
@@ -3795,7 +4938,8 @@ class TestAfterTheDraft:
             6,
             _CONFIG.replace("layers = 4", "layers = 6")
             .replace('"HASL(with lead)"', '"ENIG"\ngold_thickness = \'2 U"\'')
-            .replace('"Plugged"', '"Epoxy Filled & Untented"'),
+            .replace('"Plugged"', '"Epoxy Filled & Untented"')
+            .replace('via_plating_method = "Not Specified"\n', ""),
             adornPut="ENIG-RoHS",
             adornBestrow="\u8fc7\u5b54\u5f00\u7a97",
             goldThickness=2.0,
@@ -3927,6 +5071,100 @@ class TestAfterTheDraft:
             "pcbGoods.goodsType: could not be checked against what was sent",
             _SEQUENCE_UNCHECKED,
         ]
+
+    def test_report_gives_each_services_stored_entries(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+
+        stored = submit.submit(client, config).report["storedOptions"]
+
+        assert stored["pcb.board_outline_tolerance"] == {
+            "orderServiceAddCartVos.BOT": [_stored_service(client, "BOT")]
+        }
+        assert stored["pcb.inspection_report"] == {
+            "orderServiceAddCartVos.IR": [_stored_service(client, "IR")]
+        }
+
+    def test_service_stored_with_another_option_fails_naming_its_key(
+        self, tmp_path
+    ):
+        client, config = _clean_run(tmp_path)
+        _stored_service(client, "BOT")["configOptionName"] = "精锣±0.1mm"
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "  pcb.board_outline_tolerance (orderServiceAddCartVos.BOT): sent "
+            '["±0.2mm(Regular)"], stored as ["普锣±0.2mm"]; JLCPCB stored '
+            '["精锣±0.1mm"]'
+        ) in str(error)
+        assert _STOCK not in client.paths()
+
+    def test_board_service_missing_from_the_read_back_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _stored_services(client).remove(_stored_service(client, "MVHC"))
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert (
+            "  pcb.min_via_hole (orderServiceAddCartVos.MVHC): could not be "
+            "checked against what was sent"
+        ) in str(error)
+
+    @pytest.mark.parametrize("code", ["PK_BOX", "BVH"])
+    def test_other_service_missing_from_the_read_back_warns(self, tmp_path, code):
+        client, config = _clean_run(tmp_path)
+        _stored_services(client).remove(_stored_service(client, code))
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert result.report["warnings"] == [
+            f"orderServiceAddCartVos.{code}: could not be checked against what "
+            "was sent",
+            _SEQUENCE_UNCHECKED,
+        ]
+
+    def test_stored_service_that_was_not_sent_warns(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        _stored_services(client).append(
+            {
+                "serviceConfigCode": "OU_BO",
+                "serviceConfigName": "不接受打叉板",
+                "serviceConfigShow": "X-out board",
+                "configOptionName": "接受打叉板",
+                "configOptionShow": "Accept",
+                "serviceFee": 0.0,
+                "configOptionAccessId": None,
+            }
+        )
+
+        result = submit.submit(client, config)
+
+        assert result.ready
+        assert (
+            "orderServiceAddCartVos.OU_BO: JLCPCB stores a service the draft did "
+            "not send"
+        ) in result.report["warnings"]
+
+    def test_read_back_without_services_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        client.responses[_READ_BACK]["data"]["orderServiceAddCartVos"] = None
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert "the read-back has no orderServiceAddCartVos" in str(error)
+
+    def test_stored_service_of_another_shape_is_an_error(self, tmp_path):
+        client, config = _clean_run(tmp_path)
+        del _stored_service(client, "BOT")["configOptionName"]
+
+        error = _submit_error(client, config)
+
+        assert error.step == "read-back"
+        assert "configOptionName" in str(error)
 
     def test_refusal_carries_the_step_the_draft_and_the_report(self, tmp_path):
         client, config = _clean_run(tmp_path)

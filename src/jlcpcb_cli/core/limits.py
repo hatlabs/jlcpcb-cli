@@ -18,12 +18,19 @@ from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import StrEnum
 
 from jlcpcb_cli.core.form_options import (
+    ELECTRICAL_REPORT,
+    NICKEL_REPORT,
     ConfigValue,
     JsonValue,
     Selection,
+    chosen_reports,
+    number,
     outer_copper_weights,
+    remove_reports,
     ruled_out_by,
+    whole,
 )
+from jlcpcb_cli.core.smt import CURRENCY
 
 # The order types JLCPCB's quote names, the only ones efabb compares
 # orderType with (~29350-29365, ba() ~27349).
@@ -71,6 +78,20 @@ class Gate(StrEnum):
     # efabb checkWhiteList/smt_fixture_storage (~12191): closed, both the
     # Stencil Storage and Fixture Storage rows are hidden (~13669).
     STORAGE = "stencil and fixture storage"
+    # efabb queryPcbOrderServiceExtConfig's ulConfigInfo.whiteListFlag
+    # (~31247), isUlMarkWhite: closed, the UL Marking row is hidden
+    # (~25554, ~42811). The row also needs the plate brand gate, which
+    # Material Type needs for every board.
+    UL_MARKING = "UL marking"
+    # efabb checkWhiteByCodeList smt_paper_limit (~29836), isOpenSmtPpbp:
+    # closed, with PCBA on, Superb Quality and Paper between PCBs "Yes" are
+    # disabled on batch orders (~43814-43832) and reset (~27938-27961); on
+    # example orders they are disabled whatever the gate.
+    PAPER = "Paper between PCBs"
+    # efabb checkInspectionReportWhiteUser (~26948), openInspectReport:
+    # closed, the Inspection Report row is hidden on FR-4 (~25173-25180,
+    # ~35477).
+    INSPECTION_REPORT = "inspection report"
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +115,7 @@ _GATED = (
     _Gated(
         "pcb.outer_copper_weight",
         Gate.HEAVY_COPPER,
-        lambda s: float(s["pcb.outer_copper_weight"]) >= _HEAVY_COPPER,
+        lambda s: number(s, "pcb.outer_copper_weight") >= _HEAVY_COPPER,
         "set 1 or 2",
     ),
     _Gated(
@@ -126,6 +147,30 @@ _GATED = (
         Gate.STORAGE,
         lambda s: s["pcba.fixture_storage"] is True,
         "set false",
+    ),
+    _Gated(
+        "pcb.ul_marking",
+        Gate.UL_MARKING,
+        lambda s: s["pcb.ul_marking"] != "No",
+        'set "No"',
+    ),
+    _Gated(
+        "pcb.appearance_quality",
+        Gate.PAPER,
+        lambda s: s["pcb.appearance_quality"] == "Superb Quality",
+        'set "IPC Class 2 Standard"',
+    ),
+    _Gated(
+        "pcb.paper_between_pcbs",
+        Gate.PAPER,
+        lambda s: s["pcb.paper_between_pcbs"] is True,
+        "set false",
+    ),
+    _Gated(
+        "pcb.inspection_report",
+        Gate.INSPECTION_REPORT,
+        lambda s: s["pcb.inspection_report"] != (),
+        "set []",
     ),
 )
 
@@ -232,11 +277,13 @@ def _quoted(text: str) -> str:
 
 
 def _value(key: str, s: Selection) -> str:
-    value = s[key]
     if key == "pcb.outer_copper_weight":
-        return f"{float(value):g} oz"
+        return f"{number(s, key):g} oz"
+    value = s[key]
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, tuple):
+        return json.dumps(list(value), ensure_ascii=False)
     return _quoted(str(value))
 
 
@@ -257,14 +304,14 @@ def gate_problems(open_gates: Mapping[Gate, bool], s: Selection) -> list[str]:
 
 def _restricted_weights(s: Selection) -> tuple[float, ...]:
     return _RESTRICTED_OUTER_COPPER.get(
-        (int(s["pcb.layers"]), float(s["pcb.thickness"])), ()
+        (whole(s, "pcb.layers"), number(s, "pcb.thickness")), ()
     )
 
 
 def copper_restriction_applies(s: Selection) -> bool:
     """Whether the heavy copper restriction would hide the config's weight,
     so that its server switch decides."""
-    return float(s["pcb.outer_copper_weight"]) in _restricted_weights(s)
+    return number(s, "pcb.outer_copper_weight") in _restricted_weights(s)
 
 
 def copper_restriction_problems(restricted: bool, s: Selection) -> list[str]:
@@ -274,10 +321,10 @@ def copper_restriction_problems(restricted: bool, s: Selection) -> list[str]:
     """
     if not (restricted and copper_restriction_applies(s)):
         return []
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
     hidden = _restricted_weights(s)
     offered = [w for w in outer_copper_weights(layers, thickness) if w not in hidden]
-    copper = float(s["pcb.outer_copper_weight"])
+    copper = number(s, "pcb.outer_copper_weight")
     return [
         f"pcb.outer_copper_weight: {copper:g} oz is not offered for a {layers}-layer "
         f"board of {thickness:.1f} mm while JLCPCB restricts heavy copper; "
@@ -585,14 +632,13 @@ def board_size_problems(
         ("pcb.outer_copper_weight", copper.outer),
         ("pcb.inner_copper_weight", copper.inner),
     ):
-        weight = s.get(key)
         if (
-            weight is not None
-            and float(weight) >= limit.copper_oz
+            key in s
+            and number(s, key) >= limit.copper_oz
             and ordered.longer >= limit.side_mm
         ):
             problems.append(
-                f"{key}: {float(weight):g} oz needs both board sides under "
+                f"{key}: {number(s, key):g} oz needs both board sides under "
                 f"{limit.side_mm:g} mm; {board}; choose a weight under "
                 f"{limit.copper_oz:g} oz"
             )
@@ -701,7 +747,7 @@ def _order_test(order_type: str, ordered: Size, s: Selection) -> ConfigValue:
     Fully Test on a board with castellated holes unless a side is under
     20 mm (~27286-27299). From 4 layers it keeps Fully Test.
     """
-    layers = int(s["pcb.layers"])
+    layers = whole(s, "pcb.layers")
     if layers == 1:
         return _NOT_TEST
     if layers != 2 or order_type == EXAMPLE:
@@ -717,10 +763,10 @@ def _test_buttons(
     """Each test button efabb shows a quoted order below 4 layers
     (~41634-41850), with why it is not offered, or None when it is.
 
-    The inspection report, which also disables Random Test and Not Test, is
-    "No" in the draft.
+    The Electrical Test Report, which also disables Random Test and Not Test
+    (~41654-41811), is a rule between options that _ruled_out_by applies.
     """
-    layers = int(s["pcb.layers"])
+    layers = whole(s, "pcb.layers")
     random: str | None = None
     if not (layers == 1 or (layers == 2 and order_type == BATCH)):
         random = (
@@ -757,7 +803,7 @@ def _left_out_test(order_type: str, ordered: Size, s: Selection) -> ConfigValue:
     """The test a left-out key takes: the test the form leaves the quoted
     order, except that at 1 layer, where the form starts at Not Test, it
     keeps the CLI's default, Fully Test, wherever the order allows it."""
-    if int(s["pcb.layers"]) == 1 and _test_allowed(
+    if whole(s, "pcb.layers") == 1 and _test_allowed(
         _FULLY_TEST, order_type, ordered, s
     ):
         return _FULLY_TEST
@@ -788,23 +834,240 @@ def _test_to_set(order_type: str, ordered: Size, s: Selection) -> str:
     )
 
 
+def _no_test_left(order_type: str, ordered: Size, s: Selection) -> list[str]:
+    """Where the config's other options rule out every test the form leaves
+    the quoted order, a problem for each option that rules some out;
+    otherwise none."""
+    left = [
+        t
+        for t in _test_buttons(order_type, ordered, s)
+        if _test_allowed(t, order_type, ordered, s)
+    ]
+    ruling: dict[str, list[str]] = {}
+    for test in left:
+        keys = _ruled_out_by(test, s)
+        if not keys:
+            return []
+        for key in keys:
+            ruling.setdefault(key, []).append(test)
+    problems: list[str] = []
+    for key, tests in ruling.items():
+        named = " and ".join(_quoted(t) for t in tests)
+        if tests == left:
+            only = "test" if len(tests) == 1 else "tests"
+            named += f", the only electrical {only} the form leaves this order"
+        else:
+            named += ", which the form leaves this order"
+        # Of the reports, the Electrical Test Report alone rules out a test.
+        if key == _REPORT_KEY:
+            problems.append(
+                f"{key}: {_quoted(ELECTRICAL_REPORT)} rules out {named}; remove it"
+            )
+        else:
+            problems.append(
+                f"{key}: {_value(key, s)} rules out {named}; choose another"
+            )
+    return problems
+
+
+# efabb hi (~25907-25937), the form's minSizePPBP: a side of the size
+# ordered under this many mm disables Paper between PCBs "Yes" (~43825) and
+# Superb Quality (~35446-35447), which the form also switches off
+# (~28998-29012), the Precision outline (~41323-41324) and the ionic report
+# (~26994-26998).
+_SMALL_SIDE = 50
+_QUALITY_KEY = "pcb.appearance_quality"
+_PAPER_KEY = "pcb.paper_between_pcbs"
+_REPORT_KEY = "pcb.inspection_report"
+_SUPERB = "Superb Quality"
+_STANDARD_QUALITY = "IPC Class 2 Standard"
+_PRECISION = "±0.1mm(Precision)"
+_RELIABILITY_REPORT = "Reliability Test Report"
+_IONIC_REPORT = "Ionic Contamination Test Report"
+# efabb Ki() (~26966-27000): an order of fewer boards than the server's
+# inspection report minimum is offered no Reliability Test Report at 1
+# layer, and none of these from 2 layers.
+_FEW_BOARDS_REPORTS = (
+    _RELIABILITY_REPORT,
+    "Microsection Analysis Report",
+    NICKEL_REPORT,
+    "SEM Inspection Report",
+    _IONIC_REPORT,
+)
+
+
+def _small_board(ordered: Size) -> str:
+    return f"for boards with a side under {_SMALL_SIDE} mm; the board is {ordered}"
+
+
+def _paper_ruled_out(order_type: str, ordered: Size) -> str | None:
+    """Why the form offers neither Superb Quality nor Paper between PCBs
+    "Yes" on the quoted order, or None.
+
+    On the CLI's PCBA orders of FR-4 efabb disables both on an example
+    order (~43814-43832); the order type watcher also switches Superb
+    Quality off where its option's orderType excludes the quote's
+    (~29318-29340). Without the Paper between PCBs gate a batch order
+    disables them too, which stage B checks.
+    """
+    if order_type == EXAMPLE:
+        return f'when JLCPCB quotes the order as "{EXAMPLE}"'
+    if ordered.shorter < _SMALL_SIDE:
+        return _small_board(ordered)
+    return None
+
+
+def _few_boards_reports(report_minimum: float | None, s: Selection) -> dict[str, str]:
+    """Each chosen inspection report efabb Ki() (~26966-27000) does not
+    offer an order of pcb.quantity boards, with why. ``report_minimum`` is
+    the server's; Ki() applies none when it is missing or 0."""
+    quantity = whole(s, "pcb.quantity")
+    if not report_minimum or quantity >= report_minimum:
+        return {}
+    few = (
+        (_RELIABILITY_REPORT,) if whole(s, "pcb.layers") == 1 else _FEW_BOARDS_REPORTS
+    )
+    why = f"for fewer than {report_minimum:g} boards; pcb.quantity is {quantity}"
+    return {report: why for report in chosen_reports(s) if report in few}
+
+
+def _ionic_ruled_out(ordered: Size, s: Selection) -> bool:
+    """Whether efabb Ki() (~26994-26998) does not offer the chosen ionic
+    report on a board of the size ordered."""
+    return _IONIC_REPORT in chosen_reports(s) and ordered.shorter < _SMALL_SIDE
+
+
+def _unoffered_reports(
+    ordered: Size, report_minimum: float | None, s: Selection
+) -> dict[str, str]:
+    """Each chosen inspection report efabb Ki() (~26966-27000) does not
+    offer the order, with why."""
+    unoffered = _few_boards_reports(report_minimum, s)
+    if _ionic_ruled_out(ordered, s):
+        unoffered.setdefault(_IONIC_REPORT, _small_board(ordered))
+    return unoffered
+
+
+def report_quantity_problems(
+    report_minimum: float | None, s: Selection, left_out: Collection[str]
+) -> list[str]:
+    """The stated inspection reports against the server's fewest boards for
+    some of them, which needs no board size. A left-out list is left to
+    order_forced, as the form drops those reports from it."""
+    if _REPORT_KEY in left_out:
+        return []
+    unoffered = _few_boards_reports(report_minimum, s)
+    return [remove_reports(list(unoffered), why) for why in set(unoffered.values())]
+
+
 def order_forced(
-    order_type: str, ordered: Size, s: Selection, left_out: Collection[str]
+    order_type: str,
+    ordered: Size,
+    report_minimum: float | None,
+    s: Selection,
+    left_out: Collection[str],
 ) -> dict[str, ConfigValue]:
     """The values the quoted order forces on the options the config left
     out, where they differ from the defaults ``s`` holds.
 
     Below 4 layers a left-out test takes the test _left_out_test gives. A
     forced test the config's other options rule out is left for
-    electrical_test_problems to name.
+    electrical_test_problems to name. Superb Quality and Paper between
+    PCBs "Yes" are switched off where the order rules them out, and the
+    inspection reports the order is not offered are dropped; a left-out
+    key holds such a value only where JLCPCB's default differs from the
+    CLI's.
     ``ordered`` is the size the draft orders, which the form judges.
     """
     forced: dict[str, ConfigValue] = {}
-    if _TEST_KEY in left_out and int(s["pcb.layers"]) < 4:
+    if _TEST_KEY in left_out and whole(s, "pcb.layers") < 4:
         test = _left_out_test(order_type, ordered, s)
         if test != s[_TEST_KEY] and not _ruled_out_by(test, s):
             forced[_TEST_KEY] = test
+    if _paper_ruled_out(order_type, ordered) is not None:
+        if _QUALITY_KEY in left_out and s[_QUALITY_KEY] == _SUPERB:
+            forced[_QUALITY_KEY] = _STANDARD_QUALITY
+        if _PAPER_KEY in left_out and s[_PAPER_KEY] is True:
+            forced[_PAPER_KEY] = False
+    if _REPORT_KEY in left_out:
+        unoffered = _unoffered_reports(ordered, report_minimum, s)
+        if unoffered:
+            kept = tuple(r for r in chosen_reports(s) if r not in unoffered)
+            forced[_REPORT_KEY] = kept
     return forced
+
+
+def order_service_problems(order_type: str, ordered: Size, s: Selection) -> list[str]:
+    """Superb Quality, Paper between PCBs and the ionic report against what
+    the form offers the quoted order of this size; report_quantity_problems
+    judges the reports against the quantity before upload."""
+    problems: list[str] = []
+    paper = _paper_ruled_out(order_type, ordered)
+    if paper is not None and s[_QUALITY_KEY] == _SUPERB:
+        problems.append(
+            f"{_QUALITY_KEY}: {_quoted(_SUPERB)} is not offered {paper}; set "
+            f"{_quoted(_STANDARD_QUALITY)}"
+        )
+    if paper is not None and s[_PAPER_KEY] is True:
+        problems.append(f"{_PAPER_KEY}: true is not offered {paper}; set false")
+    if _ionic_ruled_out(ordered, s):
+        problems.append(remove_reports([_IONIC_REPORT], _small_board(ordered)))
+    return problems
+
+
+_CONFIRM_KEY = "pcb.confirm_production_file"
+_AUTO_CONFIRM_KEY = "pcb.production_file_auto_confirm"
+
+
+def price_forced(
+    total: float, threshold: float | None, s: Selection, left_out: Collection[str]
+) -> dict[str, ConfigValue]:
+    """The values the quoted total forces on the options the config left
+    out: once wr()'s total reaches the server's threshold, efabb's watcher
+    on the total (~34924-34962) chooses Confirm Production file "Yes" and
+    sets autoConfirmProductionFile 0. ``threshold`` is None where the
+    server sets none, as the watcher then does nothing."""
+    if threshold is None or total < threshold:
+        return {}
+    forced: dict[str, ConfigValue] = {}
+    if _CONFIRM_KEY in left_out and s[_CONFIRM_KEY] is not True:
+        forced[_CONFIRM_KEY] = True
+    # Automatic confirmation applies only while the file is confirmed, so
+    # it is stated only where the confirmation is.
+    stated = _AUTO_CONFIRM_KEY in s and _AUTO_CONFIRM_KEY not in left_out
+    confirmed = forced.get(_CONFIRM_KEY, s[_CONFIRM_KEY]) is True
+    if confirmed and not stated and s.get(_AUTO_CONFIRM_KEY) is not False:
+        forced[_AUTO_CONFIRM_KEY] = False
+    return forced
+
+
+def price_problems(total: float, threshold: float | None, s: Selection) -> list[str]:
+    """Confirm Production file and its automatic confirmation against the
+    quoted total, which efabb's watcher (~34924-34962) changes once the
+    total reaches the server's threshold."""
+    if threshold is None or total < threshold:
+        return []
+    reached = (
+        "is not offered when the quoted total reaches JLCPCB's threshold of "
+        f"{threshold:.2f} {CURRENCY}; the total is {total:.2f} {CURRENCY}"
+    )
+    if s[_CONFIRM_KEY] is not True:
+        return [f"{_CONFIRM_KEY}: false {reached}; set true"]
+    if s.get(_AUTO_CONFIRM_KEY) is True:
+        return [f"{_AUTO_CONFIRM_KEY}: true {reached}; set false"]
+    return []
+
+
+def outline_problems(ordered: Size, s: Selection) -> list[str]:
+    """The Precision outline against the size ordered, as efabb disables
+    its button on a board with a side under 50 mm (~41323-41324)."""
+    precision = s.get("pcb.board_outline_tolerance") == _PRECISION
+    if precision and ordered.shorter < _SMALL_SIDE:
+        return [
+            f"pcb.board_outline_tolerance: {_quoted(_PRECISION)} is not offered "
+            f'{_small_board(ordered)}; set "±0.2mm(Regular)"'
+        ]
+    return []
 
 
 def electrical_test_problems(order_type: str, ordered: Size, s: Selection) -> list[str]:
@@ -819,12 +1082,12 @@ def electrical_test_problems(order_type: str, ordered: Size, s: Selection) -> li
     test = s[_TEST_KEY]
     buttons = _test_buttons(order_type, ordered, s)
     if (
-        int(s["pcb.layers"]) >= 4
+        whole(s, "pcb.layers") >= 4
         or str(test) not in buttons
         or _test_allowed(test, order_type, ordered, s)
     ):
         return []
-    return [
+    return _no_test_left(order_type, ordered, s) or [
         f"pcb.electrical_test: {_quoted(str(test))} is not offered "
         f"{buttons[str(test)]}; {_test_to_set(order_type, ordered, s)}"
     ]
@@ -872,14 +1135,14 @@ def fixture_area_problems(
     instead = _test_to_set(order_type, ordered, s)
     fixture = f"pcb.electrical_test: {_quoted(_TEST_FIXTURE)} needs"
     if order_type != BATCH:
-        return [
+        return _no_test_left(order_type, ordered, s) or [
             f'{fixture} a {BATCH} order, and JLCPCB quotes this one as "{order_type}"; '
             f"{instead}"
         ]
-    area, quantity = _board_area(ordered), int(s["pcb.quantity"])
+    area, quantity = _board_area(ordered), whole(s, "pcb.quantity")
     if area * quantity > rack_area:
         return []
-    return [
+    return _no_test_left(order_type, ordered, s) or [
         f"{fixture} the board area times pcb.quantity above JLCPCB's test rack "
         f"area of {rack_area:g} m²; the order has {area:g} m² x {quantity} = "
         f"{area * quantity:g} m²; {instead}"
@@ -902,7 +1165,7 @@ def thickness_problems(
     ``offered`` holds the list's thicknesses with chooseFlag; a thickness
     without it is a disabled button (~37628).
     """
-    layers, thickness = int(s["pcb.layers"]), float(s["pcb.thickness"])
+    layers, thickness = whole(s, "pcb.layers"), number(s, "pcb.thickness")
     orders = "boards" if order_type is None else f"{order_type} orders"
     boards = f"{layers}-layer {orders}"
     if not offered:
@@ -926,7 +1189,7 @@ def thickness_problems(
 def economic_design_problems(order_type: str, s: Selection) -> list[str]:
     """Economic PCBA against the quoted order type: efabb (~27989) switches
     a batch order of more than one design to Standard."""
-    designs = int(s["pcb.different_design"])
+    designs = whole(s, "pcb.different_design")
     if s["pcba.type"] == "Economic" and order_type == BATCH and designs > 1:
         return [
             'pcba.type: "Economic" is not offered for more than one design '
@@ -964,7 +1227,7 @@ def assembly_quantity_problems(max_boards: int | None, s: Selection) -> list[str
     a missing or zero limit sets none; the PCBA switch then refuses
     assembly (~12467).
     """
-    boards = int(s["pcb.quantity"])
+    boards = whole(s, "pcb.quantity")
     if max_boards and boards > max_boards:
         return [
             f"pcb.quantity: JLCPCB assembles orders of at most {max_boards} "

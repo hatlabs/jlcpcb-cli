@@ -7,12 +7,15 @@ import pytest
 from jlcpcb_cli.core.form_options import (
     OPTIONS,
     READBACK,
+    SERVICES,
     AssemblyQuantity,
     Choices,
     Count,
     DesignCount,
+    MinViaHole,
     Mismatch,
     PcbQuantity,
+    Reports,
     Stored,
     Text,
     compare_readback,
@@ -161,6 +164,36 @@ _STORED = {
 
 def _stored() -> dict:
     return copy.deepcopy(_STORED)
+
+
+def _entry(code: str, name: str, label: str) -> dict:
+    return {
+        "serviceConfigCode": code,
+        "serviceConfigName": "",
+        "serviceConfigShow": "",
+        "configOptionName": name,
+        "configOptionShow": label,
+    }
+
+
+_BOT = _entry("BOT", "普锣±0.2mm", "±0.2mm(Regular)")
+_FINAL = _entry("IR", "成品检验报告", "Final Inspection Report")
+_ROHS = _entry("IR", "ROHS测试报告", "ROHS Test Report")
+# The request's services by code, and the read-back's as JLCPCB stores
+# them: with the fee, and the code as the service list writes it.
+_SENT_SERVICES = {**_SENT, SERVICES: {"BOT": [_BOT], "IR": [_FINAL, _ROHS]}}
+_STORED_SERVICES = {
+    **_STORED,
+    SERVICES: [
+        {**_BOT, "serviceFee": 0.0, "configOptionAccessId": None},
+        {**_FINAL, "serviceFee": 0.0, "configOptionAccessId": None},
+        {**_ROHS, "serviceFee": 0.0, "configOptionAccessId": None},
+    ],
+}
+
+
+def _stored_services(*entries: dict) -> dict:
+    return {**_STORED, SERVICES: list(entries)}
 
 
 class TestCompareReadback:
@@ -368,6 +401,93 @@ class TestCompareReadback:
 
         assert compare_readback(sent, _STORED).unverified == ("pcbGoods.adornColor",)
 
+    def test_services_stored_as_sent_match(self):
+        check = compare_readback(_SENT_SERVICES, _STORED_SERVICES)
+
+        assert check.mismatches == ()
+        assert check.unknown == ()
+        assert check.unverified == ()
+        assert check.absent_sections == ()
+        assert check.unsent == ()
+
+    def test_service_stored_with_another_option_is_a_mismatch(self):
+        precise = _entry("BOT", "精锣±0.1mm", "±0.1mm(Precision)")
+
+        check = compare_readback(
+            _SENT_SERVICES, _stored_services(precise, _FINAL, _ROHS)
+        )
+
+        assert check.mismatches == (
+            Mismatch(
+                "orderServiceAddCartVos.BOT",
+                ["±0.2mm(Regular)"],
+                ["普锣±0.2mm"],
+                ["精锣±0.1mm"],
+            ),
+        )
+
+    def test_service_is_compared_on_its_option_name(self):
+        relabelled = {**_BOT, "configOptionShow": "Regular"}
+
+        check = compare_readback(
+            _SENT_SERVICES, _stored_services(relabelled, _FINAL, _ROHS)
+        )
+
+        assert check.mismatches == ()
+
+    def test_inspection_reports_compare_as_a_set(self):
+        assert (
+            compare_readback(_SENT_SERVICES, _stored_services(_ROHS, _BOT, _FINAL))
+            .mismatches
+            == ()
+        )
+        assert [
+            m.field
+            for m in compare_readback(
+                _SENT_SERVICES, _stored_services(_BOT, _FINAL)
+            ).mismatches
+        ] == ["orderServiceAddCartVos.IR"]
+
+    def test_stored_code_is_read_in_capitals(self):
+        lower = {**_BOT, "serviceConfigCode": "bot"}
+
+        check = compare_readback(_SENT_SERVICES, _stored_services(lower, _FINAL, _ROHS))
+
+        assert (check.mismatches, check.unverified, check.unsent) == ((), (), ())
+
+    def test_service_missing_from_the_read_back_is_unverified(self):
+        check = compare_readback(_SENT_SERVICES, _stored_services(_FINAL, _ROHS))
+
+        assert check.unverified == ("orderServiceAddCartVos.BOT",)
+        assert check.mismatches == ()
+
+    def test_stored_service_that_was_not_sent_is_unsent(self):
+        extra = _entry("PK_BOX", "JLCPCB盒子", "With JLCPCB logo")
+
+        check = compare_readback(
+            _SENT_SERVICES, _stored_services(_BOT, _FINAL, _ROHS, extra)
+        )
+
+        assert check.unsent == ("orderServiceAddCartVos.PK_BOX",)
+        assert check.unknown == ()
+        assert check.mismatches == ()
+
+    @pytest.mark.parametrize("stored", [None, "missing"])
+    def test_absent_or_null_services_count_as_an_absent_section(self, stored):
+        read_back = _stored()
+        if stored is None:
+            read_back[SERVICES] = None
+
+        check = compare_readback(_SENT_SERVICES, read_back)
+
+        assert check.absent_sections == (SERVICES,)
+        assert check.unverified == ()
+
+    def test_services_that_were_not_sent_are_not_compared(self):
+        check = compare_readback(_SENT, _STORED_SERVICES)
+
+        assert (check.absent_sections, check.unsent, check.unknown) == ((), (), ())
+
     def test_layer_sequence_missing_from_the_read_back_is_not_compared(self):
         sent = copy.deepcopy(_SENT)
         sent["pcbGoods"]["laminationLevels"] = ["gerber\\a.gtl", "gerber\\b.gbl"]
@@ -409,6 +529,28 @@ class TestCompareReadback:
 
         assert (check.mismatches, check.unknown, check.unverified) == ((), (), ())
 
+    def test_via_flags_missing_from_the_read_back_are_not_compared(self):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"].update(
+            advancedOptionsDisabled1=True, advancedOptionsDisabled2=True
+        )
+
+        check = compare_readback(sent, _STORED)
+
+        assert (check.mismatches, check.unknown, check.unverified) == ((), (), ())
+
+    def test_via_flag_the_read_back_carries_is_compared(self):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"]["advancedOptionsDisabled1"] = True
+        stored = _stored()
+        stored["pcbGoods"]["advancedOptionsDisabled1"] = False
+
+        check = compare_readback(sent, stored)
+
+        assert check.mismatches == (
+            Mismatch("pcbGoods.advancedOptionsDisabled1", True, True, False),
+        )
+
 
 def _option_fields(option) -> set[str]:
     values = option.values
@@ -424,11 +566,24 @@ def _option_fields(option) -> set[str]:
         fields |= set(values.fields)
     elif isinstance(values, AssemblyQuantity):
         fields.add("smtGoodsParam.pasteNumber")
+    elif isinstance(values, Reports):
+        fields |= set(values.encode((), {}))
+    elif isinstance(values, MinViaHole):
+        for label in values.labels.by_value:
+            fields |= set(values.encode(label, {"pcb.layers": 2}))
     else:
         pytest.fail(f"{option.key}: no fields known for {type(values).__name__}")
     if option.when:
         fields |= set(option.when.otherwise)
     return fields
+
+
+# Fields an option sets that no recorded read-back returns; the option is
+# checked through the service it also sends.
+_NOT_READ_BACK = {
+    "pcbGoods.advancedOptionsDisabled1",
+    "pcbGoods.advancedOptionsDisabled2",
+}
 
 
 def test_every_option_is_checked_by_the_read_back():
@@ -438,10 +593,31 @@ def test_every_option_is_checked_by_the_read_back():
         if readback.stored in (Stored.ECHOED, Stored.RECODED) and readback.sent
     }
     for option in OPTIONS:
-        fields = _option_fields(option)
+        # READBACK holds no services.
+        fields = {
+            f
+            for f in _option_fields(option)
+            if not f.startswith(SERVICES) and f not in _NOT_READ_BACK
+        }
+        if not fields:
+            continue
         assert any(
             sent == f or sent.startswith(f + ".") for f in fields for sent in checked
         ), option.key
+
+
+def test_every_service_an_option_sends_is_checked_by_the_read_back():
+    for option in OPTIONS:
+        for path in _option_fields(option):
+            code = path.removeprefix(f"{SERVICES}.")
+            if code == path:
+                continue
+            sent = {SERVICES: {code: [_entry(code, "a", "A")]}}
+            stored = {SERVICES: [_entry(code, "b", "B")]}
+
+            assert [m.field for m in compare_readback(sent, stored).mismatches] == [
+                path
+            ], option.key
 
 
 def test_every_recoded_value_an_option_sends_has_a_code():
@@ -470,6 +646,15 @@ def test_flatten_readback_names_the_stored_fields_by_path():
         "pcbGoods.adornColor": "Green",
         "pcbGoods.markOnPcb.markOnPcbType": 1,
     }
+
+
+def test_flatten_readback_groups_the_services_by_code_in_capitals():
+    mvhc = _entry("mvhc", "0.3mm(免费)(外径0.4/0.45)", "0.3mm/(0.4/0.45mm)")
+
+    fields = flatten_readback(_stored_services(mvhc, _FINAL, _ROHS))
+
+    assert fields["orderServiceAddCartVos.MVHC"] == [mvhc]
+    assert fields["orderServiceAddCartVos.IR"] == [_FINAL, _ROHS]
 
 
 def test_flatten_readback_keeps_an_object_the_table_lists_whole():
