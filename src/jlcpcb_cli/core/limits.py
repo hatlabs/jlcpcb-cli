@@ -73,6 +73,10 @@ class Gate(StrEnum):
     # efabb checkWhiteByCodeList cuprum_thickness_limit (~29813-29834),
     # which Ki (~26040) reads before offering 2.5 oz and heavier.
     HEAVY_COPPER = "heavy copper"
+    # efabb checkWhiteByCodeList impedance_tolerance_white_list (~29814,
+    # ~29835), impedanceToleranceWhite (~26796): closed, the form hides the
+    # whole Impedance Control row (~39785).
+    IMPEDANCE = "impedance tolerance"
     # efabb getSmtStandardOpenCustomer (~31276): closed, the Standard button
     # is disabled (~13215).
     STANDARD_PCBA = "Standard PCBA"
@@ -130,6 +134,12 @@ _GATED = (
         Gate.HEAVY_COPPER,
         lambda s: number(s, "pcb.outer_copper_weight") >= _HEAVY_COPPER,
         "set 1 or 2",
+    ),
+    _Gated(
+        "pcb.impedance_control",
+        Gate.IMPEDANCE,
+        lambda s: "pcb.impedance_control" in s,
+        "order this board in the browser",
     ),
     _Gated(
         "pcba.type",
