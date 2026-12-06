@@ -1208,8 +1208,10 @@ READBACK: dict[str, Readback] = {
             5: "过孔塞铜浆",
         },
     ),
+    # efabb (~16714) reads a stored goodsType of 1 as an example order and
+    # any other as a batch order; the drafts of 2026-12-06 stored 1 and 0.
     f"{PCB_GOODS}.goodsType": Readback(
-        Stored.RECODED, f"{PCB_GOODS}.goodsType", {4: 1}
+        Stored.RECODED, f"{PCB_GOODS}.orderType", {"example": 1, "batch": 0}
     ),
     **_null_or_echoed(
         "agreeShrinkHole",

@@ -119,6 +119,7 @@ _SENT = {
         "adornBestrow": 3,
         "isAddCustomerCode": "no",
         "goodsType": 4,
+        "orderType": "example",
         "agreeShrinkHole": False,
         "technicsSize": None,
         "markOnPcb": {"markOnPcbType": 1},
@@ -237,6 +238,28 @@ class TestCompareReadback:
         assert check.mismatches == ()
         assert check.unverified == ()
 
+
+    # efabb (~16714) reads a stored goodsType of 1 as an example order and
+    # any other as a batch order; the drafts of 2026-12-06 stored 1 and 0.
+    @pytest.mark.parametrize(("order_type", "code"), [("example", 1), ("batch", 0)])
+    def test_goods_type_is_compared_with_the_order_types_code(self, order_type, code):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"]["orderType"] = order_type
+        stored = _stored()
+        stored["pcbGoods"]["goodsType"] = code
+
+        check = compare_readback(sent, stored)
+
+        assert check.mismatches == ()
+        assert check.unverified == ()
+
+    def test_goods_type_of_the_other_order_type_is_a_mismatch(self):
+        sent = copy.deepcopy(_SENT)
+        sent["pcbGoods"]["orderType"] = "batch"
+
+        check = compare_readback(sent, _stored())
+
+        assert check.mismatches == (Mismatch("pcbGoods.goodsType", "batch", 0, 1),)
     def test_heavy_copper_stored_as_sent_matches(self):
         sent = copy.deepcopy(_SENT)
         sent["pcbGoods"]["cuprumThickness"] = 2.5

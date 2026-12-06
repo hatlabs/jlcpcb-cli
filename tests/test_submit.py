@@ -3091,6 +3091,7 @@ class TestDraftFromTheQuote:
     def test_draft_carries_the_quotes_order_type(self, tmp_path):
         client, config = _clean_run(tmp_path)
         client.responses[_QUOTE]["data"]["orderType"] = "batch"
+        _stores_order_type(client, "batch")
 
         assert submit.submit(client, config).ready
 
@@ -3180,14 +3181,22 @@ class TestDraftFromTheQuote:
 
 def _quoted(client: FakeClient, *order_types: str) -> list[dict]:
     """The answers to successive quotes: the fixture's, each with its order
-    type."""
+    type. The read-back stores the last one's goodsType, as the draft takes
+    the last quote's order type."""
     answers = []
     for order_type in order_types:
         answer = _fixture("goods_costs")
         answer["data"]["orderType"] = order_type
         answers.append(answer)
     client.responses[_QUOTE] = answers
+    _stores_order_type(client, order_types[-1])
     return answers
+
+
+def _stores_order_type(client: FakeClient, order_type: str) -> None:
+    client.responses[_READ_BACK]["data"]["pcbGoods"]["goodsType"] = (
+        1 if order_type == "example" else 0
+    )
 
 
 # A board with a side under the 20 mm from which efabb offers Fully Test on
