@@ -1,0 +1,12 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": {
+    "pcbMinLength": 70,
+    "pcbMinWidth": 70,
+    "pcbMaxLength": 500,
+    "pcbMaxWidth": 460
+  }
+}

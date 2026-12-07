@@ -1,0 +1,11 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": {
+    "cuprum_thickness_limit": true,
+    "impedance_tolerance_white_list": true,
+    "smt_paper_limit": true
+  }
+}

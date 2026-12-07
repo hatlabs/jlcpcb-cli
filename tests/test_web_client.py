@@ -422,6 +422,23 @@ class TestJlcpcbRequestShape:
             "Secretkey": "secret",
         }
 
+    def test_post_with_a_json_array_body(self):
+        _, call = self._requests(
+            lambda c: c.api_post("/clientAuth/checkWhiteByCodeList", ["a_list"])
+        )
+
+        assert call.get_method() == "POST"
+        assert json.loads(call.data) == ["a_list"]
+        assert call.get_header("Content-type") == "application/json"
+
+    def test_post_without_a_body(self):
+        _, call = self._requests(
+            lambda c: c.api_post("/shoppingCart/checkOrderPlateBrand", None)
+        )
+
+        assert call.get_method() == "POST"
+        assert call.data == b""
+
 
 class TestCartHost:
     def test_calls_go_to_cart_with_domain_cookies_and_the_one_key(self):

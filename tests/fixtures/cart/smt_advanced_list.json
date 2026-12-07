@@ -1,0 +1,584 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": [
+    {
+      "serviceItemCode": "S15",
+      "serviceItemNameEn": "Bake Components",
+      "personalizationServiceConfigAccessId": "advanced-s15",
+      "childNames": [
+        {
+          "childCode": "O1",
+          "childNameEn": "No",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "O2",
+          "childNameEn": "Yes",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": true,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    },
+    {
+      "serviceItemCode": "S06",
+      "serviceItemNameEn": "Photo Confirmation",
+      "personalizationServiceConfigAccessId": "advanced-s06",
+      "childNames": [
+        {
+          "childCode": "O1",
+          "childNameEn": "No",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "O2",
+          "childNameEn": "Yes",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    },
+    {
+      "serviceItemCode": "S02",
+      "serviceItemNameEn": "Board Cleaning",
+      "personalizationServiceConfigAccessId": "advanced-s02",
+      "childNames": [
+        {
+          "childCode": "O1",
+          "childNameEn": "No",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "O2",
+          "childNameEn": "Dry-ice cleaning",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "O3",
+          "childNameEn": "Caution for Special Parts",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": true,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "04",
+          "childNameEn": "Solvent‑based Cleaning",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    },
+    {
+      "serviceItemCode": "S01",
+      "serviceItemNameEn": "Conformal Coating (cleaning included)",
+      "personalizationServiceConfigAccessId": "advanced-s01",
+      "childNames": [
+        {
+          "childCode": "O1",
+          "childNameEn": "No",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "O2",
+          "childNameEn": "Single Side（50-200um）",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": true,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "O3",
+          "childNameEn": "Double Sides（50-200um）",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": true,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "04",
+          "childNameEn": "Customized Thickness",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": true,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    },
+    {
+      "serviceItemCode": "S03",
+      "serviceItemNameEn": "Packaging",
+      "personalizationServiceConfigAccessId": "advanced-s03",
+      "childNames": [
+        {
+          "childCode": "O1",
+          "childNameEn": "Antistatic bubble film",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": true,
+          "exclusiveTriggers": [
+            {
+              "triggerServiceCode": "S010",
+              "triggerChildCode": "02",
+              "patchNumMin": null,
+              "patchNumMax": null,
+              "triggerNameEn": "Solder Paste-Medium temp."
+            },
+            {
+              "triggerServiceCode": "S010",
+              "triggerChildCode": "03",
+              "patchNumMin": null,
+              "patchNumMax": null,
+              "triggerNameEn": "Solder Paste-Low temp."
+            }
+          ]
+        },
+        {
+          "childCode": "03",
+          "childNameEn": "Cardboard packaging",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "O2",
+          "childNameEn": "ESD+Cardboard",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    },
+    {
+      "serviceItemCode": "S016",
+      "serviceItemNameEn": "Special stencil",
+      "personalizationServiceConfigAccessId": "advanced-s016",
+      "childNames": [
+        {
+          "childCode": "01",
+          "childNameEn": "No",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "02",
+          "childNameEn": "Step stencil",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "04",
+          "childNameEn": "Add openings for unpopulated pads",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "03",
+          "childNameEn": "Nano-coated stencil",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "05",
+          "childNameEn": "User-specified stencil file(Gerber)",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": true,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    },
+    {
+      "serviceItemCode": "S05",
+      "serviceItemNameEn": "Depanel boards & edge rail before delivery",
+      "personalizationServiceConfigAccessId": "advanced-s05",
+      "childNames": [
+        {
+          "childCode": "O1",
+          "childNameEn": "No",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "O2",
+          "childNameEn": "Yes",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    },
+    {
+      "serviceItemCode": "S010",
+      "serviceItemNameEn": "Solder Paste",
+      "personalizationServiceConfigAccessId": "advanced-s010",
+      "childNames": [
+        {
+          "childCode": "01",
+          "childNameEn": "High temp.",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "02",
+          "childNameEn": "Medium temp.",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "03",
+          "childNameEn": "Low temp.",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    },
+    {
+      "serviceItemCode": "S20",
+      "serviceItemNameEn": "Flying Probe Test",
+      "personalizationServiceConfigAccessId": "advanced-s20",
+      "childNames": [
+        {
+          "childCode": "O1",
+          "childNameEn": "No",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": true,
+          "exclusiveTriggers": [
+            {
+              "triggerServiceCode": "S01",
+              "triggerChildCode": "O2",
+              "patchNumMin": null,
+              "patchNumMax": null,
+              "triggerNameEn": "Conformal Coating (cleaning included)-Single Side（50-200um）"
+            },
+            {
+              "triggerServiceCode": "S01",
+              "triggerChildCode": "O3",
+              "patchNumMin": null,
+              "patchNumMax": null,
+              "triggerNameEn": "Conformal Coating (cleaning included)-Double Sides（50-200um）"
+            },
+            {
+              "triggerServiceCode": "S01",
+              "triggerChildCode": "04",
+              "patchNumMin": null,
+              "patchNumMax": null,
+              "triggerNameEn": "Conformal Coating (cleaning included)-Customized Thickness"
+            }
+          ]
+        },
+        {
+          "childCode": "O2",
+          "childNameEn": "Yes(Other Design)",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "O3",
+          "childNameEn": "Yes(Easy EDA Design)",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    },
+    {
+      "serviceItemCode": "S19",
+      "serviceItemNameEn": "Nitrogen reflow soldering",
+      "personalizationServiceConfigAccessId": "advanced-s19",
+      "childNames": [
+        {
+          "childCode": "01",
+          "childNameEn": "No",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "02",
+          "childNameEn": "Yes (for Standard)",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "03",
+          "childNameEn": "Yes (for Economic)",
+          "productType": 1,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": false,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    },
+    {
+      "serviceItemCode": "S25",
+      "serviceItemNameEn": "Function test",
+      "personalizationServiceConfigAccessId": "advanced-s25",
+      "childNames": [
+        {
+          "childCode": "O1",
+          "childNameEn": "No",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "O2",
+          "childNameEn": "Yes",
+          "productType": 0,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": false,
+          "uploadFlag": true,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    },
+    {
+      "serviceItemCode": "S07",
+      "serviceItemNameEn": "Assembly remark",
+      "personalizationServiceConfigAccessId": "advanced-s07",
+      "childNames": [
+        {
+          "childCode": "O1",
+          "childNameEn": "No",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": true,
+          "illustrationFlag": false,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        },
+        {
+          "childCode": "O2",
+          "childNameEn": "Yes",
+          "productType": 2,
+          "orderRuleFlag": true,
+          "doubleFaceFlag": true,
+          "defaultCheckedFlag": false,
+          "illustrationFlag": true,
+          "uploadFlag": false,
+          "uploadRemark": null,
+          "mustSelect": false,
+          "exclusiveTriggers": []
+        }
+      ]
+    }
+  ]
+}

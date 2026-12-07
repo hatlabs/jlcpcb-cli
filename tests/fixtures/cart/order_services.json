@@ -1,0 +1,1296 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": [
+    {
+      "serviceConfigCode": "mvhc",
+      "serviceConfigAccessId": "svc-mvhc",
+      "serviceConfigName": "最小孔径/外径",
+      "serviceConfigShow": "Min via hole size/diameter",
+      "plateType": "1,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-mvhc-01",
+          "configOptionName": "0.3mm(免费)(外径0.4/0.45)",
+          "configOptionShow": "0.3mm/(0.4/0.45mm)",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-mvhc-02",
+          "configOptionName": "0.25mm(外径0.35/0.4)",
+          "configOptionShow": "0.25mm/(0.35/0.4mm)",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-mvhc-03",
+          "configOptionName": "0.2mm(外径0.3/0.35)",
+          "configOptionShow": "0.2mm/(0.3/0.35mm)",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-mvhc-04",
+          "configOptionName": "0.15mm(外径0.25/0.3)",
+          "configOptionShow": "0.15mm/(0.25/0.3mm)",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-mvhc-05",
+          "configOptionName": "0.1mm(外径0.2/0.25)",
+          "configOptionShow": "0.1mm/(0.2/0.25mm)",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "OR_BR",
+      "serviceConfigAccessId": "svc-or-br",
+      "serviceConfigName": "指定板材品牌",
+      "serviceConfigShow": "order_plate_brand",
+      "plateType": "1,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-or-br-01",
+          "configOptionName": "KB",
+          "configOptionShow": "KB",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-or-br-02",
+          "configOptionName": "生益",
+          "configOptionShow": "生益",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-or-br-03",
+          "configOptionName": "台湾南亚",
+          "configOptionShow": "台湾南亚",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-or-br-04",
+          "configOptionName": "无要求",
+          "configOptionShow": "No",
+          "defaultOption": true
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "WT_GR",
+      "serviceConfigAccessId": "svc-wt-gr",
+      "serviceConfigName": "是否接地",
+      "serviceConfigShow": "Grounding",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-wt-gr-01",
+          "configOptionName": "电磁屏蔽膜接地",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-wt-gr-02",
+          "configOptionName": "电磁屏蔽膜不接地",
+          "configOptionShow": "No",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "BVH",
+      "serviceConfigAccessId": "svc-bvh",
+      "serviceConfigName": "盲槽",
+      "serviceConfigShow": "Blind Slots",
+      "plateType": "1,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-bvh-01",
+          "configOptionName": "需要",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-bvh-02",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "STACKUP",
+      "serviceConfigAccessId": "svc-stackup",
+      "serviceConfigName": "是否分层",
+      "serviceConfigShow": "Stackup Type",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-stackup-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "Bonded",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-stackup-02",
+          "configOptionName": "需要",
+          "configOptionShow": "Unbonded",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "IM_TR",
+      "serviceConfigAccessId": "svc-im-tr",
+      "serviceConfigName": "阻抗管控",
+      "serviceConfigShow": "Impedance Control",
+      "plateType": "1,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-im-tr-01",
+          "configOptionName": "无要求",
+          "configOptionShow": "No requirement",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-im-tr-02",
+          "configOptionName": "+/-10%（小于50Ω±5Ω）",
+          "configOptionShow": "±10% (±5Ω if value≤50Ω)",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "VAPG",
+      "serviceConfigAccessId": "svc-vapg",
+      "serviceConfigName": "过孔沉铜方式",
+      "serviceConfigShow": "Via Plating Method",
+      "plateType": "1,8,6,5",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-vapg-01",
+          "configOptionName": "不指定",
+          "configOptionShow": "Not Specified",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-vapg-02",
+          "configOptionName": "导电胶",
+          "configOptionShow": "Conductive Adhesive",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-vapg-03",
+          "configOptionName": "沉铜",
+          "configOptionShow": "Horizontal Electroless Copper Plating",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "PTH",
+      "serviceConfigAccessId": "svc-pth",
+      "serviceConfigName": "压接孔",
+      "serviceConfigShow": "Press-Fit Hole",
+      "plateType": "1,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-pth-01",
+          "configOptionName": "没有",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-pth-02",
+          "configOptionName": "有（孔径公差+/-0.05mm）",
+          "configOptionShow": "Yes (Tolerance +/-0.05mm)",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "4WKT",
+      "serviceConfigAccessId": "svc-4wkt",
+      "serviceConfigName": "四线低阻测试",
+      "serviceConfigShow": "4-Wire Kelvin Test",
+      "plateType": "1,5,6,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-4wkt-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-4wkt-02",
+          "configOptionName": "需要",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "FT155",
+      "serviceConfigAccessId": "svc-ft155",
+      "serviceConfigName": "FR-4 TG155",
+      "serviceConfigShow": "Material Type",
+      "plateType": "1,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ft155-01",
+          "configOptionName": "无要求",
+          "configOptionShow": "FR4-Standard TG 135-140",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-ft155-02",
+          "configOptionName": "TG140",
+          "configOptionShow": "FR-4 TG140",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ft155-03",
+          "configOptionName": "TG150",
+          "configOptionShow": "FR-4 TG150",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ft155-04",
+          "configOptionName": "TG155",
+          "configOptionShow": "FR-4 TG155",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ft155-05",
+          "configOptionName": "TG170",
+          "configOptionShow": "FR-4 TG170",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "OT",
+      "serviceConfigAccessId": "svc-ot",
+      "serviceConfigName": "成型公差",
+      "serviceConfigShow": "Outline Tolerance",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ot-01",
+          "configOptionName": "公差：±0.1mm",
+          "configOptionShow": "±0.1mm",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-ot-02",
+          "configOptionName": "公差：±0.05mm",
+          "configOptionShow": "±0.05mm",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "PPBP",
+      "serviceConfigAccessId": "svc-ppbp",
+      "serviceConfigName": "隔白纸服务",
+      "serviceConfigShow": "Paper between PCBs",
+      "plateType": "1,2,4,5,6,7,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ppbp-01",
+          "configOptionName": "不隔纸",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-ppbp-02",
+          "configOptionName": "隔纸",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "AQ",
+      "serviceConfigAccessId": "svc-aq",
+      "serviceConfigName": "板面外观要求",
+      "serviceConfigShow": "Appearance Quality",
+      "plateType": "1,2,4,5,6,7,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-aq-01",
+          "configOptionName": "按IPC二级标准",
+          "configOptionShow": "IPC Class 2 Standard",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-aq-02",
+          "configOptionName": "极致外观要求",
+          "configOptionShow": "Superb Quality",
+          "defaultOption": false,
+          "orderType": "batch"
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "CPF",
+      "serviceConfigAccessId": "svc-cpf",
+      "serviceConfigName": "确认生产稿",
+      "serviceConfigShow": "Confirm Production file",
+      "plateType": "1,2,4,5,6,7,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-cpf-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-cpf-02",
+          "configOptionName": "需要",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "CS",
+      "serviceConfigAccessId": "svc-cs",
+      "serviceConfigName": "铜基结构",
+      "serviceConfigShow": "Direct Heatsink",
+      "plateType": "4",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-cs-01",
+          "configOptionName": "热电分离",
+          "configOptionShow": "Direct Heatsink",
+          "defaultOption": true
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "TH_CO",
+      "serviceConfigAccessId": "svc-th-co",
+      "serviceConfigName": "导热系数",
+      "serviceConfigShow": "Thermal Conductivity",
+      "plateType": "2,4",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-th-co-01",
+          "configOptionName": "1W",
+          "configOptionShow": "1W",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-th-co-02",
+          "configOptionName": "380W",
+          "configOptionShow": "380W",
+          "defaultOption": true
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "BR_VO",
+      "serviceConfigAccessId": "svc-br-vo",
+      "serviceConfigName": "耐压值",
+      "serviceConfigShow": "Breakdown Voltage",
+      "plateType": "2",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-br-vo-01",
+          "configOptionName": "3000V",
+          "configOptionShow": "3000V",
+          "defaultOption": true
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "SI_TE",
+      "serviceConfigAccessId": "svc-si-te",
+      "serviceConfigName": "字符工艺",
+      "serviceConfigShow": "Silkscreen Technology",
+      "plateType": "1,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-si-te-01",
+          "configOptionName": "高精字符",
+          "configOptionShow": "High-precision Printing Silkscreen",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-si-te-02",
+          "configOptionName": "字符打印或网版印刷",
+          "configOptionShow": "Ink-jet Printing Silkscreen",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-si-te-03",
+          "configOptionName": "彩色丝印",
+          "configOptionShow": "EasyEDA multi-color silkscreen",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-si-te-04",
+          "configOptionName": "高清字符",
+          "configOptionShow": "High-definition Exposure Silkscreen",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "HFMT",
+      "serviceConfigAccessId": "svc-hfmt",
+      "serviceConfigName": "板材型号",
+      "serviceConfigShow": "Material Type",
+      "plateType": "5,6",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-hfmt-01",
+          "configOptionName": "RO4350B",
+          "configOptionShow": "RO4350B(Dk=3.48,Df=0.0037)",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-hfmt-02",
+          "configOptionName": "ZYF300CA-P",
+          "configOptionShow": "ZYF300CA-P(Dk=3.0,Df=0.0018)",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-hfmt-03",
+          "configOptionName": "ZYF300CA-C",
+          "configOptionShow": "ZYF300CA-C(Dk=2.94,Df=0.0016)",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-hfmt-04",
+          "configOptionName": "ZYF265D",
+          "configOptionShow": "ZYF265D(Dk=2.65,Df=0.0019)",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-hfmt-05",
+          "configOptionName": "ZYF255DA",
+          "configOptionShow": "ZYF255DA(Dk=2.55,Df=0.0018)",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "OU_BO",
+      "serviceConfigAccessId": "svc-ou-bo",
+      "serviceConfigName": "不接受打叉板",
+      "serviceConfigShow": "X-out board",
+      "plateType": "1,2,4,5,6,7,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ou-bo-01",
+          "configOptionName": "不接受打叉板",
+          "configOptionShow": "Not Accept",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ou-bo-02",
+          "configOptionName": "接受打叉板",
+          "configOptionShow": "Accept",
+          "defaultOption": true
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "PK_BOX",
+      "serviceConfigAccessId": "svc-pk-box",
+      "serviceConfigName": "包装要求",
+      "serviceConfigShow": "Package Box",
+      "plateType": "1,2,4,5,6,7,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-pk-box-01",
+          "configOptionName": "JLCPCB盒子",
+          "configOptionShow": "With JLCPCB logo",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-pk-box-02",
+          "configOptionName": "空白盒子",
+          "configOptionShow": "Blank box",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "CT",
+      "serviceConfigAccessId": "svc-ct",
+      "serviceConfigName": "铜箔类型",
+      "serviceConfigShow": "Copper Type",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ct-01",
+          "configOptionName": "无胶电解铜箔",
+          "configOptionShow": "Electro-deposited",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-ct-02",
+          "configOptionName": "压延铜箔",
+          "configOptionShow": "Rolled Annealed",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "CTC",
+      "serviceConfigAccessId": "svc-ctc",
+      "serviceConfigName": "覆盖膜厚度",
+      "serviceConfigShow": "Coverlay Thickness",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ctc-01",
+          "configOptionName": "PI:12.5um/AD:15um",
+          "configOptionShow": "PI:12.5um/AD:15um",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-ctc-02",
+          "configOptionName": "PI:25um/AD:25um",
+          "configOptionShow": "PI:25um/AD:25um",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ctc-03",
+          "configOptionName": "PET:25um/AD:25um",
+          "configOptionShow": "PET:25um/AD:25um",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "PCYB",
+      "serviceConfigAccessId": "svc-pcyb",
+      "serviceConfigName": "覆盖膜颜色",
+      "serviceConfigShow": "Coverlay Color",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-pcyb-01",
+          "configOptionName": "黄色",
+          "configOptionShow": "Yellow",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-pcyb-02",
+          "configOptionName": "黑色",
+          "configOptionShow": "Black",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-pcyb-03",
+          "configOptionName": "白色",
+          "configOptionShow": "White",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-pcyb-04",
+          "configOptionName": "透明",
+          "configOptionShow": "Transparent",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "PIT",
+      "serviceConfigAccessId": "svc-pit",
+      "serviceConfigName": "PI补强厚度",
+      "serviceConfigShow": "Polyimide Thickness",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-pit-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-pit-02",
+          "configOptionName": "0.1mm",
+          "configOptionShow": "0.1mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-pit-03",
+          "configOptionName": "0.15mm",
+          "configOptionShow": "0.15mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-pit-04",
+          "configOptionName": "0.20mm",
+          "configOptionShow": "0.20mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-pit-05",
+          "configOptionName": "0.225mm",
+          "configOptionShow": "0.225mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-pit-06",
+          "configOptionName": "0.25mm",
+          "configOptionShow": "0.25mm",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "FRT",
+      "serviceConfigAccessId": "svc-frt",
+      "serviceConfigName": "FR4补强厚度",
+      "serviceConfigShow": "FR4 Thickness",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-frt-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-frt-02",
+          "configOptionName": "0.1mm",
+          "configOptionShow": "0.1mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-frt-03",
+          "configOptionName": "0.2mm",
+          "configOptionShow": "0.2mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-frt-04",
+          "configOptionName": "0.4mm",
+          "configOptionShow": "0.4mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-frt-05",
+          "configOptionName": "0.6mm",
+          "configOptionShow": "0.6mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-frt-06",
+          "configOptionName": "0.8mm",
+          "configOptionShow": "0.8mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-frt-07",
+          "configOptionName": "1.0mm",
+          "configOptionShow": "1.0mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-frt-08",
+          "configOptionName": "1.2mm",
+          "configOptionShow": "1.2mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-frt-09",
+          "configOptionName": "1.6mm",
+          "configOptionShow": "1.6mm",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "STT",
+      "serviceConfigAccessId": "svc-stt",
+      "serviceConfigName": "钢片补强厚度",
+      "serviceConfigShow": "Stainless Steel Thickness",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-stt-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-stt-02",
+          "configOptionName": "0.1mm",
+          "configOptionShow": "0.1mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-stt-03",
+          "configOptionName": "0.2mm",
+          "configOptionShow": "0.2mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-stt-04",
+          "configOptionName": "0.3mm",
+          "configOptionShow": "0.3mm",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "3MT",
+      "serviceConfigAccessId": "svc-3mt",
+      "serviceConfigName": "3M胶型号",
+      "serviceConfigShow": "3M Tape Thickness",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-3mt-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-3mt-02",
+          "configOptionName": "3M468(不耐高温 胶厚0.13mm)",
+          "configOptionShow": "3M468 ( 0.13mm )",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-3mt-03",
+          "configOptionName": "tesa8854(耐高温 胶厚0.1mm)",
+          "configOptionShow": "tesa8854 (HT, 0.1mm)",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-3mt-04",
+          "configOptionName": "3M9077(耐高温 胶厚0.05mm)",
+          "configOptionShow": "3M9077 ( HT,0.05mm)",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "ESF",
+      "serviceConfigAccessId": "svc-esf",
+      "serviceConfigName": "电磁屏蔽膜",
+      "serviceConfigShow": "EMI Shielding Film",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-esf-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "Without",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-esf-02",
+          "configOptionName": "双面（黑色），厚度18um",
+          "configOptionShow": "Both sides ( Black ,18um )",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-esf-03",
+          "configOptionName": "单面（黑色），厚度18um",
+          "configOptionShow": "Single side ( Black ,18um )",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "IR",
+      "serviceConfigAccessId": "svc-ir",
+      "serviceConfigName": "出货报告",
+      "serviceConfigShow": "Inspection Report",
+      "plateType": "1,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ir-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-ir-02",
+          "configOptionName": "成品检验报告",
+          "configOptionShow": "Final Inspection Report",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ir-03",
+          "configOptionName": "可靠性测试报告",
+          "configOptionShow": "Reliability Test Report",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ir-04",
+          "configOptionName": "测试报告E-TEST REPORT",
+          "configOptionShow": "Electrical Test Report",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ir-05",
+          "configOptionName": "微切片检测报告",
+          "configOptionShow": "Microsection Analysis Report",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ir-06",
+          "configOptionName": "ROHS测试报告",
+          "configOptionShow": "ROHS Test Report",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ir-07",
+          "configOptionName": "镍腐蚀",
+          "configOptionShow": "Nickel Corrosion Test Report",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ir-08",
+          "configOptionName": "SEM镀层结构分析",
+          "configOptionShow": "SEM Inspection Report",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ir-09",
+          "configOptionName": "离子污染测试",
+          "configOptionShow": "Ionic Contamination Test Report",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "CM",
+      "serviceConfigAccessId": "svc-cm",
+      "serviceConfigName": "成型方式",
+      "serviceConfigShow": "Cutting Method",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-cm-01",
+          "configOptionName": "激光切割",
+          "configOptionShow": "Laser Cutting",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-cm-02",
+          "configOptionName": "模具成型",
+          "configOptionShow": "Punching",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "ST",
+      "serviceConfigAccessId": "svc-st",
+      "serviceConfigName": "特殊基材",
+      "serviceConfigShow": "Substrate Type",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-st-01",
+          "configOptionName": "常规FPC",
+          "configOptionShow": "25µm dielectric thickness",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-st-02",
+          "configOptionName": "超厚FPC",
+          "configOptionShow": "50µm dielectric thickness",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-st-03",
+          "configOptionName": "透明FPC",
+          "configOptionShow": "Transparent",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "BOT",
+      "serviceConfigAccessId": "svc-bot",
+      "serviceConfigName": "锣边外形公差",
+      "serviceConfigShow": "Board Outline Tolerance",
+      "plateType": "1,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-bot-01",
+          "configOptionName": "普锣±0.2mm",
+          "configOptionShow": "±0.2mm(Regular)",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-bot-02",
+          "configOptionName": "精锣±0.1mm",
+          "configOptionShow": "±0.1mm(Precision)",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "SC_PR",
+      "serviceConfigAccessId": "svc-sc-pr",
+      "serviceConfigName": "补强是否有丝印",
+      "serviceConfigShow": "Silkscreen on Stiffener",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-sc-pr-01",
+          "configOptionName": "有丝印",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-sc-pr-02",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "GF_CT",
+      "serviceConfigAccessId": "svc-gf-ct",
+      "serviceConfigName": "插拔金手指",
+      "serviceConfigShow": "Gold Fingers",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-gf-ct-01",
+          "configOptionName": "有",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-gf-ct-02",
+          "configOptionName": "无",
+          "configOptionShow": "No",
+          "defaultOption": true
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "ITR",
+      "serviceConfigAccessId": "svc-itr",
+      "serviceConfigName": "阻抗测试报告",
+      "serviceConfigShow": "Impedance Test Report",
+      "plateType": "8,1",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-itr-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-itr-02",
+          "configOptionName": "需要",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "ME_TR",
+      "serviceConfigAccessId": "svc-me-tr",
+      "serviceConfigName": "金属包边",
+      "serviceConfigShow": "Edge Plating",
+      "plateType": "1,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-me-tr-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-me-tr-02",
+          "configOptionName": "需要",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "N2B",
+      "serviceConfigAccessId": "svc-n2b",
+      "serviceConfigName": "二维码需求",
+      "serviceConfigShow": "Need 2D Barcode",
+      "plateType": "1,2,4,7,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-n2b-01",
+          "configOptionName": "不增加",
+          "configOptionShow": "Don't Add",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-n2b-02",
+          "configOptionName": "板内空位添加",
+          "configOptionShow": "No Requirement",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-n2b-03",
+          "configOptionName": "指定位置添加",
+          "configOptionShow": "Specify Position",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "2DBS",
+      "serviceConfigAccessId": "svc-2dbs",
+      "serviceConfigName": "二维码尺寸",
+      "serviceConfigShow": "2D Barcode Size",
+      "plateType": "1,2,4,7,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-2dbs-01",
+          "configOptionName": "5*5mm",
+          "configOptionShow": "5*5mm",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-2dbs-02",
+          "configOptionName": "8*8mm",
+          "configOptionShow": "8*8mm",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-2dbs-03",
+          "configOptionName": "10*10mm",
+          "configOptionShow": "10*10mm",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "UL",
+      "serviceConfigAccessId": "svc-ul",
+      "serviceConfigName": "UL",
+      "serviceConfigShow": "UL Marking",
+      "plateType": "1,5,6,2,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ul-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-ul-02",
+          "configOptionName": "无要求",
+          "configOptionShow": "Yes (Any Position)",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ul-03",
+          "configOptionName": "指定位置添加(立即添加)",
+          "configOptionShow": "Yes (Specify Position)",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "QRCPT",
+      "serviceConfigAccessId": "svc-qrcpt",
+      "serviceConfigName": "二维码印刷类型",
+      "serviceConfigShow": "QR Code Print Type",
+      "plateType": "1,2,4,7,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-qrcpt-01",
+          "configOptionName": "仅印刷二维码",
+          "configOptionShow": "2D barcode Only",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-qrcpt-02",
+          "configOptionName": "仅印刷明码",
+          "configOptionShow": "Number Only",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-qrcpt-03",
+          "configOptionName": "印刷二维码+明码",
+          "configOptionShow": "2D barcode & Number",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "CKHE",
+      "serviceConfigAccessId": "svc-ckhe",
+      "serviceConfigName": "沉头孔",
+      "serviceConfigShow": "Countersink Hole",
+      "plateType": "1,2,4,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-ckhe-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-ckhe-02",
+          "configOptionName": "90°",
+          "configOptionShow": "90°",
+          "defaultOption": false
+        },
+        {
+          "configOptionAccessId": "opt-ckhe-03",
+          "configOptionName": "135°",
+          "configOptionShow": "135°",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "BKDG",
+      "serviceConfigAccessId": "svc-bkdg",
+      "serviceConfigName": "背钻",
+      "serviceConfigShow": "Backdrill",
+      "plateType": "1,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-bkdg-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-bkdg-02",
+          "configOptionName": "需要",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "HIC",
+      "serviceConfigAccessId": "svc-hic",
+      "serviceConfigName": "湿度卡",
+      "serviceConfigShow": "Humidity Indicator Card",
+      "plateType": "1,2,4,5,6,7,8",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-hic-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-hic-02",
+          "configOptionName": "需要",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "FRT_HTP",
+      "serviceConfigAccessId": "svc-frt-htp",
+      "serviceConfigName": "FR4手提位",
+      "serviceConfigShow": "FR4 Stiffener Lift Tab",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-frt-htp-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-frt-htp-02",
+          "configOptionName": "需要",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "THREE_MT_HTP",
+      "serviceConfigAccessId": "svc-three-mt-htp",
+      "serviceConfigName": "手撕位",
+      "serviceConfigShow": "3M Tape Pull Tab",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-three-mt-htp-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-three-mt-htp-02",
+          "configOptionName": "需要",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "PIT_HTP",
+      "serviceConfigAccessId": "svc-pit-htp",
+      "serviceConfigName": "PI手提位",
+      "serviceConfigShow": "PI Stiffener Lift Tab",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-pit-htp-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-pit-htp-02",
+          "configOptionName": "需要",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "PBM",
+      "serviceConfigAccessId": "svc-pbm",
+      "serviceConfigName": "基材PI厚度",
+      "serviceConfigShow": "Polymide base material",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-pbm-01",
+          "configOptionName": "25um",
+          "configOptionShow": "25um",
+          "defaultOption": true
+        }
+      ]
+    },
+    {
+      "serviceConfigCode": "STT_HTP",
+      "serviceConfigAccessId": "svc-stt-htp",
+      "serviceConfigName": "钢片手提位",
+      "serviceConfigShow": "Stencil Stiffener Lift Tab",
+      "plateType": "7",
+      "configOptionListVos": [
+        {
+          "configOptionAccessId": "opt-stt-htp-01",
+          "configOptionName": "不需要",
+          "configOptionShow": "No",
+          "defaultOption": true
+        },
+        {
+          "configOptionAccessId": "opt-stt-htp-02",
+          "configOptionName": "需要",
+          "configOptionShow": "Yes",
+          "defaultOption": false
+        }
+      ]
+    }
+  ]
+}

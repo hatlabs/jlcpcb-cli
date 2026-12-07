@@ -1,0 +1,10 @@
+{
+  "success": true,
+  "code": 200,
+  "message": null,
+  "errorCode": null,
+  "data": {
+    "smtPcbMaxStencilCounts": 9999999,
+    "leadSmtPersonalCode": "S010,01"
+  }
+}
